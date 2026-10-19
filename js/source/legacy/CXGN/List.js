@@ -52,6 +52,14 @@ CXGN.List = function () {
     this.list = [];
 };
 
+// List names, descriptions, owners and items are user-entered text. Escape them before
+// they are written into HTML, so they show as typed and cannot add markup to the page.
+CXGN.List.escapeHtml = function (value) {
+    if (value === null || value === undefined) { return ''; }
+    return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+};
+
 
 
 // Keep track of the rendered lists page number and sort column between refreshes
@@ -411,20 +419,20 @@ CXGN.List.prototype = {
         html += '<thead><tr><th>List Name</th><th>Description</th><th>Date Created</th><th>Date Modified</th><th>Count</th><th>Type</th><th>Validate</th><th>View</th><th>Delete</th><th>Download</th><th>Share</th><th>Group</th></tr></thead><tbody>';
         for (var i = 0; i < lists.length; i++) {
             if ( (!type || type === lists[i][5]) && (autocreated || !(lists[i][2] || '').startsWith("Autocreated")) ) {
-                html += '<tr><td><a href="javascript:showListItems(\'list_item_dialog\','+lists[i][0]+')"><b>'+lists[i][1]+'</b></a></td>';
-                html += '<td>'+(lists[i][2] ? lists[i][2] : '')+'</td>';
+                html += '<tr><td><a href="javascript:showListItems(\'list_item_dialog\','+lists[i][0]+')"><b>'+CXGN.List.escapeHtml(lists[i][1])+'</b></a></td>';
+                html += '<td>'+CXGN.List.escapeHtml(lists[i][2])+'</td>';
                 html += '<td>'+(lists[i][7] ? new Date(lists[i][7]).toLocaleDateString('en-CA') : '')+'</td>';
                 html += '<td>'+(lists[i][8] ? new Date(lists[i][8]).toLocaleDateString('en-CA') : '')+'</td>';
                 html += '<td>'+(lists[i][3] ? lists[i][3] : '0')+'</td>';
                 html += '<td>'+(lists[i][5] ? lists[i][5] : '&lt;NOT SET&gt;')+'</td>';
                 html += '<td><a onclick="javascript:validateList(\''+lists[i][0]+'\',\''+lists[i][5]+'\')"><span class="glyphicon glyphicon-ok"></span></a></td>';
-                html += '<td><a title="View" id="view_list_'+lists[i][1]+'" href="javascript:showListItems(\'list_item_dialog\','+lists[i][0]+')"><span class="glyphicon glyphicon-th-list"></span></span></td>';
-                html += '<td><a title="Delete" id="delete_list_'+lists[i][1]+'" href="javascript:deleteList('+lists[i][0]+')"><span class="glyphicon glyphicon-remove"></span></a></td>';
-                html += '<td><a target="_blank" title="Download" id="download_list_'+lists[i][1]+'" href="/list/download?list_id='+lists[i][0]+'"><span class="glyphicon glyphicon-arrow-down"></span></a></td>';
+                html += '<td><a title="View" id="view_list_'+CXGN.List.escapeHtml(lists[i][1])+'" href="javascript:showListItems(\'list_item_dialog\','+lists[i][0]+')"><span class="glyphicon glyphicon-th-list"></span></span></td>';
+                html += '<td><a title="Delete" id="delete_list_'+CXGN.List.escapeHtml(lists[i][1])+'" href="javascript:deleteList('+lists[i][0]+')"><span class="glyphicon glyphicon-remove"></span></a></td>';
+                html += '<td><a target="_blank" title="Download" id="download_list_'+CXGN.List.escapeHtml(lists[i][1])+'" href="/list/download?list_id='+lists[i][0]+'"><span class="glyphicon glyphicon-arrow-down"></span></a></td>';
                 if (lists[i][6] == 0){
-                    html += '<td><a title="Make Public" id="share_list_'+lists[i][1]+'" href="javascript:togglePublicList('+lists[i][0]+')"><span class="glyphicon glyphicon-share-alt"></span></a></td>';
+                    html += '<td><a title="Make Public" id="share_list_'+CXGN.List.escapeHtml(lists[i][1])+'" href="javascript:togglePublicList('+lists[i][0]+')"><span class="glyphicon glyphicon-share-alt"></span></a></td>';
                 } else if (lists[i][6] == 1){
-                    html += '<td><a title="Make Private" id="share_list_'+lists[i][1]+'" href="javascript:togglePublicList('+lists[i][0]+')"><span class="glyphicon glyphicon-ban-circle"></span></a></td>';
+                    html += '<td><a title="Make Private" id="share_list_'+CXGN.List.escapeHtml(lists[i][1])+'" href="javascript:togglePublicList('+lists[i][0]+')"><span class="glyphicon glyphicon-ban-circle"></span></a></td>';
                 }
                 html += '<td><input type="checkbox" id="list_select_checkbox_'+lists[i][0]+'" name="list_select_checkbox" value="'+lists[i][0]+'"/></td></tr>';
             }
@@ -525,17 +533,17 @@ CXGN.List.prototype = {
         html += '<thead><tr><th>List Name</th><th>Description</th><th>Date Created</th><th>Date Modified</th><th>Count</th><th>Type</th><th>Validate</th><th>View</th><th>Download</th><th>Copy To Your Lists</th><th>Owner</th><th>Make Private</th></tr></thead><tbody>';
         for (var i = 0; i < lists.length; i++) {
             html += '<tr>';
-            html += '<td><a href="javascript:showPublicListItems(\'list_item_dialog\','+lists[i][0]+')"><b>'+lists[i][1]+'</b></a></td>';
-            html += '<td>'+lists[i][2]+'</td>';
+            html += '<td><a href="javascript:showPublicListItems(\'list_item_dialog\','+lists[i][0]+')"><b>'+CXGN.List.escapeHtml(lists[i][1])+'</b></a></td>';
+            html += '<td>'+CXGN.List.escapeHtml(lists[i][2])+'</td>';
             html += '<td>'+lists[i][7]+'</td>';
             html += '<td>'+lists[i][8]+'</td>';
             html += '<td>'+lists[i][3]+'</td>';
             html += '<td>'+lists[i][5]+'</td>';
             html += '<td><a onclick="(new CXGN.List()).validate(\''+lists[i][0]+'\',\''+lists[i][5]+'\')"><span class="glyphicon glyphicon-ok"></span></a></td>';
-            html += '<td><a title="View" id="view_public_list_'+lists[i][1]+'" href="javascript:showPublicListItems(\'list_item_dialog\','+lists[i][0]+')"><span class="glyphicon glyphicon-th-list"></span></a></td>';
-            html += '<td><a target="_blank" title="Download" id="download_public_list_'+lists[i][1]+'" href="/list/download?list_id='+lists[i][0]+'"><span class="glyphicon glyphicon-arrow-down"></span></a></td>';
-            html += '<td><a title="Copy to Your Lists" id="copy_public_list_'+lists[i][1]+'" href="javascript:copyPublicList('+lists[i][0]+')"><span class="glyphicon glyphicon-plus"></span></a></td>';
-            html += '<td>'+lists[i][6]+'</td>';
+            html += '<td><a title="View" id="view_public_list_'+CXGN.List.escapeHtml(lists[i][1])+'" href="javascript:showPublicListItems(\'list_item_dialog\','+lists[i][0]+')"><span class="glyphicon glyphicon-th-list"></span></a></td>';
+            html += '<td><a target="_blank" title="Download" id="download_public_list_'+CXGN.List.escapeHtml(lists[i][1])+'" href="/list/download?list_id='+lists[i][0]+'"><span class="glyphicon glyphicon-arrow-down"></span></a></td>';
+            html += '<td><a title="Copy to Your Lists" id="copy_public_list_'+CXGN.List.escapeHtml(lists[i][1])+'" href="javascript:copyPublicList('+lists[i][0]+')"><span class="glyphicon glyphicon-plus"></span></a></td>';
+            html += '<td>'+CXGN.List.escapeHtml(lists[i][6])+'</td>';
             html += '<td><a title="Make Private" href="javascript:togglePublicList('+lists[i][0]+')"><span class="glyphicon glyphicon-ban-circle"></span></a></td>';
             html += '</tr>';
         }
@@ -578,7 +586,7 @@ CXGN.List.prototype = {
             html += '<div class="well well-sm"><table id="list_cart_item_dialog_datatable" class="table table-condensed table-hover table-bordered"><thead style="display: none;"><tr><th><b>List items</b> ('+items.length+')</th><th>&nbsp;</th></tr></thead><tbody>';
 
             for(var n=0; n<items.length; n++) {
-                html = html +'<tr><td>'+ items[n][1] + '</td><td><input id="'+items[n][0]+'" type="button" class="btn btn-default btn-xs" value="Remove" /></td></tr>';
+                html = html +'<tr><td>'+ CXGN.List.escapeHtml(items[n][1]) + '</td><td><input id="'+items[n][0]+'" type="button" class="btn btn-default btn-xs" value="Remove" /></td></tr>';
             }
             html += '</tbody></table></div>';
             jQuery('#'+div+'_div').html(html);
@@ -598,9 +606,9 @@ CXGN.List.prototype = {
         }
         html += '<tr><td>List ID</td><td id="list_id_div">'+list_id+'</td></tr>'
         html += '<tr><td>List name:<br/><input type="button" class="btn btn-primary btn-xs" id="updateNameButton" value="Update" /></td>';
-        html += '<td><input class="form-control" type="text" id="updateNameField" size="10" value="'+list_name+'" /></td></tr>';
+        html += '<td><input class="form-control" type="text" id="updateNameField" size="10" value="'+CXGN.List.escapeHtml(list_name)+'" /></td></tr>';
         html += '<tr><td>Description:<br/><input type="button" class="btn btn-primary btn-xs" id="updateListDescButton" value="Update" /></td>';
-        html += '<td><input class="form-control" type="text" id="updateListDescField" size="10" value="'+list_description+'" /></td></tr>';
+        html += '<td><input class="form-control" type="text" id="updateListDescField" size="10" value="'+CXGN.List.escapeHtml(list_description)+'" /></td></tr>';
         html += '<tr><td>Type:<br/><input id="list_item_dialog_validate" type="button" class="btn btn-primary btn-xs" value="Validate" title="Validate list. Checks if elements exist with the selected type."/><div id="fuzzySearchStockListDiv"></div><div id="synonymListButtonDiv"></div><div id="availableSeedlotButtonDiv"></div></td><td>'+this.typesHtmlSelect(list_id, 'type_select', list_type)+'</td></tr>';
         html += '<tr><td>Add New Items:<br/><button class="btn btn-primary btn-xs" type="button" id="dialog_add_list_item_button" value="Add">Add</button></td><td><textarea id="dialog_add_list_item" type="text" class="form-control" placeholder="Add Item(s) To List. Separate items using a new line to add many items at once." /></textarea><p style="font-size:80%;text-align:right">After adding new items, you may want to consider re-validating your list.</p></td></tr></table>';
 
@@ -610,11 +618,11 @@ CXGN.List.prototype = {
         for(var n=0; n<items.length; n++) {
             html = html +'<tr>';
             html += '<td id="list_item_toggle_edit_div_'+items[n][0]+'" >';
-            html += '<div name="list_item_toggle_edit" data-listitemdiv="list_item_toggle_edit_div_'+items[n][0]+'" data-listitemid="'+items[n][0]+'" data-listitemname="'+items[n][1]+'" >'+ items[n][1] + '</div>';
+            html += '<div name="list_item_toggle_edit" data-listitemdiv="list_item_toggle_edit_div_'+items[n][0]+'" data-listitemid="'+items[n][0]+'" data-listitemname="'+CXGN.List.escapeHtml(items[n][1])+'" >'+ CXGN.List.escapeHtml(items[n][1]) + '</div>';
             html += '</td>'
             html += '<td>';
             html += '<span data-list-item-id="'+items[n][0]+'" class="list_item_remove btn btn-danger btn-xs"><span class="glyphicon glyphicon-trash"></span>&nbsp;&nbsp;Remove</span>'
-            if ( enable_details_link ) html += '<span data-list-item-name="'+items[n][1]+'" class="list_item_details btn btn-default btn-xs" style="margin-left: 15px"><span class="glyphicon glyphicon-new-window"></span>&nbsp;&nbsp;Details</span>';
+            if ( enable_details_link ) html += '<span data-list-item-name="'+CXGN.List.escapeHtml(items[n][1])+'" class="list_item_details btn btn-default btn-xs" style="margin-left: 15px"><span class="glyphicon glyphicon-new-window"></span>&nbsp;&nbsp;Details</span>';
             html += '</td>';
             html += '</tr>';
         }
@@ -725,7 +733,7 @@ CXGN.List.prototype = {
             var list_item_id = jQuery(this).data('listitemid');
             var list_item_name = jQuery(this).data('listitemname');
             var list_item_div = jQuery(this).data('listitemdiv');
-            var list_item_edit_html = '<div class="input-group"><input type="text" class="form-control" value="'+list_item_name+'" placeholder="'+list_item_name+'" id="list_item_edit_input_'+list_item_id+'" data-listitemid="'+list_item_id+'" /><span class="input-group-btn"><button class="btn btn-default" type="button" name="list_item_edit_submit" data-inputid="list_item_edit_input_'+list_item_id+'">Ok</button></span></div>';
+            var list_item_edit_html = '<div class="input-group"><input type="text" class="form-control" value="'+CXGN.List.escapeHtml(list_item_name)+'" placeholder="'+CXGN.List.escapeHtml(list_item_name)+'" id="list_item_edit_input_'+list_item_id+'" data-listitemid="'+list_item_id+'" /><span class="input-group-btn"><button class="btn btn-default" type="button" name="list_item_edit_submit" data-inputid="list_item_edit_input_'+list_item_id+'">Ok</button></span></div>';
             jQuery("#"+list_item_div).empty().html(list_item_edit_html);
         });
 
@@ -748,12 +756,12 @@ CXGN.List.prototype = {
         var html = '';
         html += '<table class="table"><tr><td>List ID</td><td id="list_id_div">'+list_id+'</td></tr>';
         html += '<tr><td>List name:</td>';
-        html += '<td>'+list_name+'</td></tr>';
+        html += '<td>'+CXGN.List.escapeHtml(list_name)+'</td></tr>';
         html += '<tr><td>Type:</td><td>'+list_type+'</td></tr>';
         html += '</table>';
         html += '<table id="public_list_item_dialog_datatable" class="table table-condensed table-hover table-bordered"><thead style="display: none;"><tr><th><b>List items</b> ('+items.length+')</th></tr></thead><tbody>';
         for(var n=0; n<items.length; n++) {
-            html = html +'<tr><td>'+ items[n][1] + '</td></tr>';
+            html = html +'<tr><td>'+ CXGN.List.escapeHtml(items[n][1]) + '</td></tr>';
         }
         html += '</tbody></table>';
 
@@ -911,12 +919,12 @@ CXGN.List.prototype = {
         }
         html += '<option disabled>--------YOUR LISTS BELOW--------</option>';
         for (var n=0; n<lists.length; n++) {
-            html += '<option value='+lists[n][0]+'>'+lists[n][1]+'</option>';
+            html += '<option value='+lists[n][0]+'>'+CXGN.List.escapeHtml(lists[n][1])+'</option>';
         }
         if (hide_public_lists == undefined) {
             html += '<option disabled>--------PUBLIC LISTS BELOW--------</option>';
             for (var n=0; n<public_lists.length; n++) {
-                html += '<option value='+public_lists[n][0]+'>'+public_lists[n][1]+'</option>';
+                html += '<option value='+public_lists[n][0]+'>'+CXGN.List.escapeHtml(public_lists[n][1])+'</option>';
             }
         }
 
@@ -1413,7 +1421,7 @@ function addToListMenu(listMenuDiv, dataDiv, options) {
         }
     }
 
-    html = '<div class="row"><div class="col-sm-6" style="margin-right:0px; padding-right:0px;"><input class="form-control input-sm" type="text" id="'+dataDiv+'_new_list_name" placeholder="New list..." value="'+list_name_value+'"/>';
+    html = '<div class="row"><div class="col-sm-6" style="margin-right:0px; padding-right:0px;"><input class="form-control input-sm" type="text" id="'+dataDiv+'_new_list_name" placeholder="New list..." value="'+CXGN.List.escapeHtml(list_name_value)+'"/>';
     html += '</div><div class="col-sm-6" style="margin-left:0px; padding-left:0px; margin-right:0px; padding-right:0px;"><input type="hidden" id="'+dataDiv+'_addition_type" value="'+addition_type+'" /><input type="hidden" id="'+dataDiv+'_list_type" value="'+type+'" />';
     html += '<input class="btn btn-primary btn-sm" id="'+dataDiv+'_add_to_new_list" type="button" value="add to new list" /></div></div><br />';
 
@@ -1862,9 +1870,9 @@ function createThreeColumnDiff(list_ids) {
         );
         let rows = [];
         for (let i = 0; i < maxRows; i++) {
-            let cell1 = result.only_in_list1[i] || "";
-            let cell2 = result.only_in_list2[i] || "";
-            let cell3 = result.in_both[i] || "";
+            let cell1 = CXGN.List.escapeHtml(result.only_in_list1[i]);
+            let cell2 = CXGN.List.escapeHtml(result.only_in_list2[i]);
+            let cell3 = CXGN.List.escapeHtml(result.in_both[i]);
             rows.push(
               `<tr>
                 <td>${cell1}</td>
@@ -1878,8 +1886,8 @@ function createThreeColumnDiff(list_ids) {
           <table id="list_comparison_table" class="table table-bordered">
             <thead>
               <tr>
-                <th style="width: 40%">Only in ${list_name1}</th>
-                <th style="width: 40%">Only in ${list_name2}</th>
+                <th style="width: 40%">Only in ${CXGN.List.escapeHtml(list_name1)}</th>
+                <th style="width: 40%">Only in ${CXGN.List.escapeHtml(list_name2)}</th>
                 <th style="width: 40%; background:#eeeeee">In Both</th>
               </tr>
             </thead>
@@ -1898,7 +1906,7 @@ function createThreeColumnDiff(list_ids) {
         $dropdown.empty();
         jQuery('#list_comparison_modal_div table thead th').each(function(i) {
             const title = jQuery(this).text().trim();
-            $dropdown.append(`<option value"${i}">${title}</option>`);
+            $dropdown.append(`<option value"${i}">${CXGN.List.escapeHtml(title)}</option>`);
 
         });
         jQuery('#list_comparison_modal').modal('show');
