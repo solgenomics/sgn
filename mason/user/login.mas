@@ -10,15 +10,15 @@
   max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
-  float:left;     
+  float:left;
 }
 
-.input { 
+.input {
   width: 200px;
   white-space:nowrap;
 }
 
-.form-control { 
+.form-control {
   width: 300px;
 }
 
@@ -34,13 +34,12 @@
 
 <script>
 
-  jQuery(document).ready( function() {  
-    
-    jQuery('#goto_url').val('<% $goto_url %>');
+    jQuery(document).ready( function() {
 
+    jQuery('#goto_url').val(jQuery('#login_page').attr('data-goto-url'));
 
-    jQuery('#site_login_dialog').modal('show'); 
+    jQuery('#site_login_dialog').modal('show');
 
   });
- 
+
 </script>
