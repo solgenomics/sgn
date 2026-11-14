@@ -16,7 +16,7 @@ SGN::Role::Site::I18N - choose the interface language for each request
 =head1 DESCRIPTION
 
 Off unless C<i18n_languages> (for example C<uk,es>) is set in the configuration.
-libintl-perl (C<Locale::Messages>) is loaded only then, so a site without it still starts.
+The pages use C<Locale::TextDomain>, so every site needs libintl-perl; with no language enabled they stay in English.
 The gettext catalogs are C<< <i18n_locale_dir>/<language>/LC_MESSAGES/sgn.mo >>.
 The language is C<?lang=>, then the C<lang> cookie, then Accept-Language.
 
