@@ -8,6 +8,7 @@ use URI::FromHash 'uri';
 use IO::File;
 use Data::Dumper;
 use HTML::Entities;
+use Locale::TextDomain ( 'sgn', undef );
 use CXGN::People::Roles;
 use CXGN::BreedingProgram;
 
@@ -625,6 +626,7 @@ sub get_login_button_html :Path('/ajax/user/login_button_html') Args(0) {
     eval {
 	my $production_site = $c->config->{main_production_site_url};
 	my $html = "";
+	my $login = encode_entities( __('Login') );
 	# if the site is a mirror, gray out the login/logout links
 	if( $c->config->{'is_mirror'} ) {
 	    print STDERR "generating login button for mirror site...\n";
@@ -645,7 +647,7 @@ HTML
   <li class="dropdown">
       <div class="btn-group" role="group" aria-label="..." style="height:34px; margin: 1px 0px 0px 0px" >
 	<a href="/user/login">
-          <button class="btn btn-primary" type="button" style="margin: 7px 7px 0px 0px">Login</button>
+          <button class="btn btn-primary" type="button" style="margin: 7px 7px 0px 0px">$login</button>
 	</a>
       </div>
   </li>
@@ -655,19 +657,21 @@ HTML
     print STDERR "Generate login button for logged in user...\n";
     my $sp_person_id = $c->user() ? $c->user->get_object()->get_sp_person_id() : undef;
     my $username = encode_entities($c->user->get_username());
+    my ( $my_profile, $lists, $datasets, $calendar, $your_calendar, $logout ) =
+        map { encode_entities($_) } __('My Profile'), __('Lists'), __('Datasets'), __('Calendar'), __('Your Calendar'), __('Logout');
     $html = <<HTML;
     <div class="btn-group" role="group" aria-label="..." style="height:34px; margin: 1px 3px 0px 0px">
-        <button id="navbar_profile" class="btn btn-primary" type="button" onclick='location.href="/solpeople/profile/$sp_person_id"' style="margin: 7px 0px 0px 0px" title="My Profile">$username</button>
-        <button id="navbar_lists" name="lists_link" class="btn btn-info" style="margin:7px 0px 0px 0px" type="button" title="Lists" onClick="show_lists();">
-            <span class="glyphicon glyphicon-align-justify" ></span>&nbsp;<span class="hidden-sm">Lists</span>
+        <button id="navbar_profile" class="btn btn-primary" type="button" onclick='location.href="/solpeople/profile/$sp_person_id"' style="margin: 7px 0px 0px 0px" title="$my_profile">$username</button>
+        <button id="navbar_lists" name="lists_link" class="btn btn-info" style="margin:7px 0px 0px 0px" type="button" title="$lists" onClick="show_lists();">
+            <span class="glyphicon glyphicon-align-justify" ></span>&nbsp;<span class="hidden-sm">$lists</span>
         </button>
-        <button id="navbar_datasets" name="lists_link" class="btn btn-info" style="margin:7px 0px 0px 0px" type="button" title="Datasets" onClick="window.location='/search/datasets';">
-            <span class="glyphicon glyphicon-list" style="transform: rotate(90deg)"></span>&nbsp;<span class="hidden-sm">Datasets</span>
+        <button id="navbar_datasets" name="lists_link" class="btn btn-info" style="margin:7px 0px 0px 0px" type="button" title="$datasets" onClick="window.location='/search/datasets';">
+            <span class="glyphicon glyphicon-list" style="transform: rotate(90deg)"></span>&nbsp;<span class="hidden-sm">$datasets</span>
         </button>
-        <button id="navbar_personal_calendar" name="personal_calendar_link" class="btn btn-primary" style="margin:7px 0px 0px 0px" type="button" title="Your Calendar">
-            Calendar&nbsp;<span class="glyphicon glyphicon-calendar" ></span>
+        <button id="navbar_personal_calendar" name="personal_calendar_link" class="btn btn-primary" style="margin:7px 0px 0px 0px" type="button" title="$your_calendar">
+            $calendar&nbsp;<span class="glyphicon glyphicon-calendar" ></span>
         </button>
-        <button id="navbar_logout" class="btn btn-default glyphicon glyphicon-log-out" style="margin:6px 0px 0px 0px" type="button" onclick="logout();" title="Logout"></button>
+        <button id="navbar_logout" class="btn btn-default glyphicon glyphicon-log-out" style="margin:6px 0px 0px 0px" type="button" onclick="logout();" title="$logout"></button>
       </div>
 HTML
 
@@ -676,7 +680,7 @@ HTML
       $html = qq |
       <li class="dropdown">
         <div class="btn-group" role="group" aria-label="..." style="height:34px; margin: 1px 0px 0px 0px" >
-            <button id="site_login_button" name="site_login_button" class="btn btn-primary" type="button" style="margin: 7px 7px 0px 0px; position-absolute: 10,10,100,10">Login</button>
+            <button id="site_login_button" name="site_login_button" class="btn btn-primary" type="button" style="margin: 7px 7px 0px 0px; position-absolute: 10,10,100,10">$login</button>
         </div>
       </li>
  |;
