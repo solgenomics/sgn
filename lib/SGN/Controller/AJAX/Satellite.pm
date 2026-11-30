@@ -30,6 +30,8 @@ public buckets.
   GET /ajax/satellite/sources     the satellites this server offers (never a key)
   GET /ajax/satellite/scenes      satellite scenes of an area and date range
   GET /ajax/satellite/landsat_token  a fresh read token for the Landsat images
+  GET /ajax/satellite/image          a server-made image: CBERS-4A, or an ordered PlanetScope / SkySat one (PNG)
+  POST /ajax/satellite/image         order=1: order that PlanetScope / SkySat image (Planet quota)
 
 Configuration (sgn.conf, all optional):
 
@@ -41,12 +43,16 @@ Configuration (sgn.conf, all optional):
                                PlanetScope 3 m images (paid). Prepared only: PlanetScope is
                                offered once its search is written (see CXGN::Satellite).
   satellite_max_days     731     longest date range of a search
+  satellite_cbers4a      0       1 = offer CBERS-4A (INPE, Brazil only, 2-8 m colour, view
+                               only; the server cuts each image out with GDAL)
+  satellite_skysat       0       1 = also offer SkySat (0.5 m) with the Planet key
   satellite_regional_statistics  (empty = fao)  public yield statistics used to train
                                models and as the regional reference of the yield index: a
-                               comma separated list in order of preference, FAOSTAT always the
-                               last fallback: ibge (Brazil, municipalities), nass (USA,
-                               counties), eurostat (Europe, NUTS 2), harveststat (Sub-Saharan
-                               Africa, admin units), fao (national)
+                               comma separated list in order of preference, only those
+                               listed are used (fao only when listed or empty): ibge
+                               (Brazil, municipalities), nass (USA, counties), eurostat
+                               (Europe, NUTS 2), harveststat (Sub-Saharan Africa, admin
+                               units), fao (national)
   satellite_nass_api_key       (empty)  USDA NASS Quick Stats key, needed by nass (free,
                                quickstats.nass.usda.gov/api)
 
@@ -61,6 +67,7 @@ package SGN::Controller::AJAX::Satellite;
 use Moose;
 use JSON;
 use CXGN::Satellite;
+use CXGN::Satellite::Image;
 use CXGN::Satellite::Fields;
 use CXGN::Satellite::Run;
 use CXGN::Satellite::Reference;
@@ -109,6 +116,8 @@ sub _satellite {
     $args{landsat_stac_url} = $c->config->{satellite_landsat_stac_url} if $c->config->{satellite_landsat_stac_url};
     $args{landsat_token_url} = $c->config->{satellite_landsat_token_url} if $c->config->{satellite_landsat_token_url};
     $args{planet_api_key} = $c->config->{satellite_planet_api_key} if $c->config->{satellite_planet_api_key};
+    $args{cbers} = 1 if $c->config->{satellite_cbers4a};
+    $args{skysat} = 1 if $c->config->{satellite_skysat};
     $args{max_days} = $c->config->{satellite_max_days} if ($c->config->{satellite_max_days} // '') =~ /^\d+$/;
     return CXGN::Satellite->new(\%args);
 }
@@ -355,6 +364,47 @@ sub landsat_token :Path('/ajax/satellite/landsat_token') Args(0) {
     $c->stash->{rest} = _satellite($c)->landsat_token();
 }
 
+=head2 image
+
+A server-made image of a scene (CXGN::Satellite::Image): CBERS-4A (kind
+fused / l4 / l4_2m) or an ordered PlanetScope / SkySat image (kind visual).
+Params source, kind, items (comma separated scene ids of one date), epsg,
+left, top, size (the square in UTM metres), lon, lat (its centre); POST with
+order=1 orders a Planet image (uses the organisation's quota). Answers the
+PNG (header X-Satellite-Res: pixel size) or JSON { pending, message } /
+{ not_ordered, km2 } / { outside } / { error }.
+
+=cut
+
+sub image :Path('/ajax/satellite/image') Args(0) {
+    my ($self, $c) = @_;
+    return if !_login($c);
+    my $r = $c->req;
+    my $order = ($r->param('order') // '') eq '1';
+    return _fail($c, 'Use POST to order an image.') if $order && $r->method ne 'POST';
+    my $sat = _satellite($c);
+    my $src = $r->param('source') // '';
+    return _fail($c, 'This satellite is not available on this server.') if !$sat->source_available($src);
+    my $img = CXGN::Satellite::Image->new({ sat => $sat, cache_dir => _work_dir($c) . '/images',
+        lib_dir => $c->config->{basepath} . '/lib', script => $c->config->{basepath} . '/bin/satellite_image.pl' });
+    my $spec = $img->spec({
+        source => $src,
+        items => [ grep { length } split /,/, ($r->param('items') // '') ],
+        (map { $_ => scalar $r->param($_) } qw(kind epsg left top size lon lat)),
+    });
+    return _fail($c, $spec->{error}) if $spec->{error};
+    $c->log->info("Satellite: Planet order asked by person " . (_person_id($c) // '?') . " for $src @{ $spec->{items} } ($spec->{km2} km2)") if $order;
+    my $res = $img->status($spec, { order => $order });
+    if (!$res->{png}) { $c->stash->{rest} = $res; return; }
+    $c->res->content_type('image/png');
+    $c->res->header('Content-Type', 'image/png');
+    $c->res->header('Cache-Control', 'private, max-age=86400');
+    $c->res->header('X-Satellite-Res', $res->{res});
+    $c->res->body(scalar read_file($res->{png}, binmode => ':raw'));
+    $c->stash->{rest} = undef;
+    $c->detach();
+}
+
 
 # ---------------------------------------------------------------------------
 # Models (step 5) and results (step 6)
@@ -374,7 +424,7 @@ sub _season_names {
 }
 
 # the regional statistics of the site (sgn.conf satellite_regional_statistics: a comma separated list
-# of ibge, nass, eurostat, harveststat, fao, in order of preference; FAOSTAT is always the fallback)
+# of ibge, nass, eurostat, harveststat, fao, in order of preference; only those listed, FAOSTAT when empty)
 sub _stat_providers {
     my $c = shift;
     return [ grep { /^(ibge|nass|eurostat|harveststat|fao)$/ } map { lc s/^\s+|\s+$//gr } split /,/, ($c->config->{satellite_regional_statistics} // '') ];

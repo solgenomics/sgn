@@ -24,15 +24,22 @@ const FIELD_MARGIN = 150;        // metres around the trial plots
 const M_NODATA = 0, M_CLEAR = 1, M_CLOUD = 2, M_OTHER = 3;   // other: saturated / snow, no NDVI
 const SCL_CLOUD = new Set([3, 8, 9, 10]);      // SCL: cloud shadow, cloud medium / high, cirrus
 const SCL_OTHER = new Set([1, 11]);            // SCL: saturated, snow
+// CBERS-4A has no cloud mask: a bright, grey pixel (all bands >= 110, spread <= 40) is counted as cloud (an estimate)
+const cbersCode = (r, g, b) => (!r && !g && !b ? M_NODATA : Math.min(r, g, b) >= 110 && Math.max(r, g, b) - Math.min(r, g, b) <= 40 ? M_CLOUD : M_CLEAR);
 // Landsat QA_PIXEL bits: 0 fill, 1 dilated cloud, 2 cirrus, 3 cloud, 4 cloud shadow, 5 snow
 const QA_CLOUD = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4);
 const sclCode = v => (v === 0 ? M_NODATA : SCL_CLOUD.has(v) ? M_CLOUD : SCL_OTHER.has(v) ? M_OTHER : M_CLEAR);
 const qaCode = v => (v & 1 ? M_NODATA : v & QA_CLOUD ? M_CLOUD : v & (1 << 5) ? M_OTHER : M_CLEAR);
 // What the page knows of each satellite; which ones are offered comes from /ajax/satellite/sources
 const SOURCES = {
-    sentinel2: { name: 'Sentinel-2', res: 10, mb: { rgb: 1, ndvi: 2.7 }, text: 'The sharper free view of the field.' },
-    landsat: { name: 'Landsat 8/9', res: 30, mb: { rgb: 0.5, ndvi: 0.4 }, text: 'Coarser, but more dates: fills the gaps when Sentinel-2 was cloudy.' },
-    planet: { name: 'PlanetScope', res: 3, mb: { rgb: 1, ndvi: 1 }, text: "Paid: each image uses your organisation's Planet quota." },
+    sentinel2: { name: 'Sentinel-2', res: 10, from: 'Sentinel-2 L2A, ESA Copernicus, via Element 84 Earth Search (AWS open data)', mb: { rgb: 1, ndvi: 2.7 }, text: 'The sharper free view of the field.' },
+    landsat: { name: 'Landsat 8/9', res: 30, from: 'Landsat Collection 2 Level-2, USGS, via Microsoft Planetary Computer', mb: { rgb: 0.5, ndvi: 0.4 }, text: 'Coarser, but more dates: fills the gaps when Sentinel-2 was cloudy.' },
+    cbers4a: { name: 'CBERS-4A', res: 2, from: 'CBERS-4A WPM, 2 m fused colour or L4 8 m colour / 2 m pan-sharpened (INPE, Brazil Data Cube)', viewOnly: true, server: true, mb: { rgb: 0.4, ndvi: 0 },
+        text: 'Free, Brazil only: 2 m colour (8 m on some dates, 2 m on request), at best one image a month and many are cloudy. Made by the server (seconds to a few minutes). True colour only: no NDVI, not used by the models.' },
+    planet: { name: 'PlanetScope', res: 3, from: 'PlanetScope ortho visual (Planet Labs), ordered clipped to the square', viewOnly: true, server: true, order: true, mb: { rgb: 0, ndvi: 0 },
+        text: "Paid: almost daily 3 m colour. Search is free; only the dates you order use your organisation's Planet quota (a few minutes each). True colour only." },
+    skysat: { name: 'SkySat', res: 0.5, from: 'SkySat Collect ortho visual (Planet Labs), ordered clipped to the square', viewOnly: true, server: true, order: true, mb: { rgb: 0, ndvi: 0 },
+        text: "Paid: 0.5 m colour for plot phenotyping, where Planet has taken it. Only the dates you order use your Planet quota. True colour only." },
 };
 const LANDSAT_TRUE_COLOUR_MAX = 0.25;   // reflectance shown as full brightness
 const NDVI_STOPS = [[-0.2, [120, 72, 36]], [0.1, [196, 160, 98]], [0.3, [236, 220, 120]], [0.5, [150, 196, 82]], [0.7, [62, 150, 60]], [0.9, [16, 84, 34]]];
@@ -71,6 +78,8 @@ const chosenSources = () => S.offered.map(o => o.id).filter(k => S.sources[k]);
 /** 'Sentinel-2B', 'Landsat 9' */
 const satName = sc => {
     const m = /^(sentinel-2|landsat-)(\w+)$/.exec(sc.platform || '');
+    if (sc.source === 'cbers4a') return sc.kind === 'l4' ? 'CBERS-4A WPM L4' : 'CBERS-4A WPM';
+    if (sc.source === 'skysat') return `SkySat ${(sc.platform || '').replace(/^skysat-/, '').toUpperCase()}`.trim();
     if (!m) return SOURCES[sc.source] ? SOURCES[sc.source].name : 'Satellite';
     return m[1] === 'sentinel-2' ? `Sentinel-2${m[2].toUpperCase()}` : `Landsat ${m[2]}`;
 };
@@ -746,8 +755,79 @@ async function openImage(sc, key, signal) {
     return openCog(await imageUrl(sc, key), signal);
 }
 
+const sleep = (ms, signal) => new Promise((ok, no) => {
+    const t = setTimeout(ok, ms);
+    if (signal) signal.addEventListener('abort', () => { clearTimeout(t); no(Object.assign(new Error('aborted'), { name: 'AbortError' })); }, { once: true });
+});
+const fail = (code, message, extra) => Object.assign(new Error(message), { code }, extra || {});
+
+/** The image kind the server makes for a scene: CBERS fused / l4 / l4_2m, Planet visual. */
+function serverKind(sc, info) {
+    if (sc.source !== 'cbers4a') return { kind: 'visual', items: sc.items, res: sc.res };
+    if (sc.kind === 'fused') return { kind: 'fused', items: sc.items, res: 2 };
+    return info && info.use2m ? { kind: 'l4_2m', items: sc.items, res: 2 } : { kind: 'l4', items: sc.items, res: 8 };
+}
+
+/**
+ * A server-made image (CBERS-4A, ordered PlanetScope / SkySat): asks until the PNG is there (the server works in the
+ * background), then measures the field in it. order: order it from Planet first (quota). onMsg(text): progress.
+ * Returns { canvas, win, ndvi: null }; throws code not_ordered (km2) / outside.
+ */
+async function serverImage(sc, info, signal, opt) {
+    const o = opt || {};
+    const a = S.area, g = info.g;
+    const half = a.sizeM / 2;
+    const left = +(g.e - half).toFixed(1), top = +(g.n + half).toFixed(1);
+    const sk = serverKind(sc, info);
+    const params = { source: sc.source, kind: sk.kind, items: sk.items.join(','), epsg: sc.epsg, left, top, size: a.sizeM, lon: a.lon.toFixed(6), lat: a.lat.toFixed(6) };
+    const t0 = Date.now(), maxWait = (SOURCES[sc.source] || {}).order ? 50 * 60000 : 8 * 60000;
+    let order = !!o.order;
+    for (;;) {
+        const res = order
+            ? await fetch(`${API}/image`, { method: 'POST', credentials: 'same-origin', signal, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ...params, order: 1 }).toString() })
+            : await fetch(`${API}/image?${new URLSearchParams(params)}`, { credentials: 'same-origin', signal });
+        order = false;
+        if ((res.headers.get('Content-Type') || '').includes('image/png')) return await measureServerImage(res, info, g, left, top);
+        let data;
+        try { data = await res.json(); } catch (e) { throw new Error(`The server answered ${res.status}`); }
+        if (data.error) throw new Error(data.error);
+        if (data.not_ordered) throw fail('not_ordered', 'not ordered', { km2: data.km2 });
+        if (data.outside) { info.validPct = 0; throw fail('outside', 'The field is outside this image.'); }
+        if (o.onMsg) o.onMsg(data.message || 'Working…');
+        if (Date.now() - t0 > maxWait) throw new Error('Still being made: open the images again later.');
+        await sleep(data.ordered ? 10000 : 3000, signal);
+    }
+}
+
+/** Draws the server's PNG (0 0 0 = no data, made transparent) and measures the field: cloud is estimated from brightness. */
+async function measureServerImage(res, info, g, left, top) {
+    const pix = +res.headers.get('X-Satellite-Res') || 2;
+    const bmp = await createImageBitmap(await res.blob());
+    const canvas = document.createElement('canvas');
+    canvas.width = bmp.width; canvas.height = bmp.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bmp, 0, 0);
+    const img = ctx.getImageData(0, 0, bmp.width, bmp.height);
+    const d = img.data;
+    const mask = new Uint8Array(bmp.width * bmp.height);
+    for (let i = 0; i < mask.length; i++) {
+        mask[i] = cbersCode(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]);
+        if (mask[i] === M_NODATA) d[i * 4 + 3] = 0;   // outside the image: transparent
+    }
+    ctx.putImageData(img, 0, 0);
+    const win = { x0: 0, y0: 0, w: bmp.width, h: bmp.height, left, top, res: pix };
+    const m = measureMask(g, win, mask);
+    Object.assign(info, { validPct: m.validPct, clearPct: m.clearPct, usedPolys: m.usedPolys, estimated: true, measured: true });
+    return { canvas, win, ndvi: null, ndviPixels: 0 };
+}
+
 async function analyse(scene, a, signal) {
     const g = sceneGeom(scene, a);
+    // server-made images are measured once made (renderImages); until then the scene's own cloud cover
+    if ((SOURCES[scene.source] || {}).server) {
+        const tc = scene.tile_cloud;
+        return { g, validPct: 100, clearPct: tc === null || tc === undefined ? 100 : 100 - tc, estimated: true, server: true };
+    }
     const isLandsat = scene.source === 'landsat';
     const cog = await openImage(scene, isLandsat ? 'qa' : 'scl', signal);
     const win = windowFor(cog, g.e, g.n, a.sizeM);
@@ -755,6 +835,11 @@ async function analyse(scene, a, signal) {
     const toCode = isLandsat ? qaCode : sclCode;
     const mask = new Uint8Array(win.w * win.h);
     for (let i = 0; i < mask.length; i++) mask[i] = toCode(r.data[i]);
+    return { g, mask, maskWin: win, ...measureMask(g, win, mask) };
+}
+
+/** Share of the field inside the image (validPct) and of that without cloud (clearPct), from a mask in a window. */
+function measureMask(g, win, mask) {
     const [x0, y0, x1, y1] = fieldRect(win, g);
     // only the pixels inside the fields count (clouds outside them are ignored); a field
     // smaller than one pixel falls back to the pixels under its box
@@ -775,7 +860,7 @@ async function analyse(scene, a, signal) {
       }
     }
     return {
-        g, mask, maskWin: win, usedPolys,
+        usedPolys,
         validPct: total ? Math.round(100 * valid / total) : 0,
         clearPct: valid ? Math.round(100 * (valid - cloud) / valid) : 0,
     };
@@ -943,6 +1028,8 @@ function summary() {
     if (err) parts.push(`<span class="text-danger">${err} could not be read</span>`);
     const hid = S.scenes.filter(isHidden).length;
     if (hid) parts.push(`${hid} hidden by you`);
+    const from = bySource.map(([k]) => `${esc(SOURCES[k].from || SOURCES[k].name)} (${SOURCES[k].res} m pixels)`);
+    if (from.length) parts.push(`source: ${from.join('; ')}`);
     return parts.join(' · ') + warningText();
 }
 
@@ -980,10 +1067,16 @@ function ndviColor(v) {
 }
 
 /** Build the image of a scene in the current view: { canvas (1 px = 10 or 30 m), win, ndvi (mean over field) }. */
-async function buildImage(sc, signal) {
+async function buildImage(sc, signal, opt) {
     const info = S.info[sc.id];
     const key = S.view;
     info.images = info.images || {};
+    if ((SOURCES[sc.source] || {}).server) {
+        if (key !== 'rgb') throw new Error('True colour only');
+        const k = serverKind(sc, info).kind;
+        info.images[k] = info.images[k] || await serverImage(sc, info, signal, opt);
+        return info.images[k];
+    }
     if (info.images[key]) return info.images[key];
     const a = S.area, g = info.g;
     let win, img;
@@ -1107,10 +1200,56 @@ function setHidden(sc, hide) {
     renderImages();
 }
 
+/** The clear-sky text of a tile: measured, estimated from brightness (≈), or the scene's own cloud cover. */
+function clearText(sc, info) {
+    if (!info.estimated) return `${info.clearPct}% clear`;
+    const title = info.measured ? 'Estimated from brightness: this satellite has no cloud mask' : "The whole scene's cloud cover (not measured over the field)";
+    return `<span title="${esc(title)}">≈ ${info.clearPct}% clear${info.measured ? '' : ' (scene)'}</span>`;
+}
+
+/**
+ * Loads one tile. Server-made images show their progress on the tile; a Planet image not ordered yet shows an
+ * Order button (or why it cannot be ordered); a CBERS L4 tile gets a "2 m" button.
+ */
+async function loadTile(tile, sc, signal, runId, opt) {
+    const info = S.info[sc.id];
+    const msg = tile.find('.sat-tile-msg');
+    const server = (SOURCES[sc.source] || {}).server;
+    try {
+        const built = await buildImage(sc, signal, server ? { ...(opt || {}), onMsg: t => { if (runId === S.run) msg.text(t).show(); } } : undefined);
+        if (runId !== S.run) return;
+        msg.hide();
+        paint(tile.find('canvas')[0], sc, built, 420);
+        if (server) {
+            tile.find('.sat-clear').html(clearText(sc, info));
+            tile.find('.sat-res').text(+(+built.win.res).toFixed(1));
+            tile.find('.sat-2m').remove();
+            if (sc.source === 'cbers4a' && sc.kind === 'l4' && !info.use2m) {
+                tile.append(`<button type="button" class="sat-2m btn btn-default btn-xs" title="Make a 2 m pan-sharpened copy (about 2 minutes)">2 m</button>`);
+            }
+        }
+    } catch (err) {
+        if (err.name === 'AbortError' || runId !== S.run) throw err;
+        if (err.code === 'not_ordered') {
+            const name = SOURCES[sc.source].name;
+            msg.html(sc.orderable
+                ? `<button type="button" class="btn btn-primary btn-xs sat-order">Order this ${esc(name)} image</button><br><span class="sat-small">≈ ${esc(err.km2)} km² of your Planet quota</span>`
+                : `<span class="sat-small">Your Planet plan cannot download this ${esc(name)} image (no download rights).</span>`).show();
+            return;
+        }
+        if (err.code === 'outside') {
+            msg.text('The field is outside this image.').show();
+            tile.find('.sat-clear').text('outside');
+            return;
+        }
+        throw err;
+    }
+}
+
 async function renderImages() {
     const runId = S.run;
     const signal = S.abort ? S.abort.signal : undefined;
-    S.visible = S.scenes.filter(sc => isShown(S.info[sc.id]) && (S.showHidden || !isHidden(sc)));
+    S.visible = S.scenes.filter(sc => isShown(S.info[sc.id]) && (S.showHidden || !isHidden(sc)) && !(S.view === 'ndvi' && (SOURCES[sc.source] || {}).viewOnly));
     const nHidden = S.scenes.filter(isHidden).length;
     $('#sat_hidden_box').html(nHidden ? `<label class="sat-switch sat-small"><input type="checkbox" id="sat_show_hidden"${S.showHidden ? ' checked' : ''} /><span class="sat-slider"></span>Show the ${nHidden} hidden image${nHidden === 1 ? '' : 's'}</label>` : '');
     $('#sat_legend').html(S.view === 'ndvi'
@@ -1138,7 +1277,9 @@ async function renderImages() {
         return `<div class="sat-tile${hid ? ' hid' : ''}" data-i="${i}">`
             + (hid ? `<button type="button" class="sat-unhide btn btn-default btn-xs" data-i="${i}">Use again</button>`
                 : `<button type="button" class="sat-hide" data-i="${i}" title="Hide: still cloudy (not used by the models)" aria-label="Hide the image of ${esc(fmtDate(sc.date))}">&times;</button>`)
-            + `<canvas width="10" height="10"></canvas><div class="sat-tile-cap"><span><b>${esc(fmtDate(sc.date))}</b><br><span class="sat-sat${sc.source === 'landsat' ? ' ls' : ''}">${esc(satName(sc))} · ${sc.res || 10} m</span></span><span class="sat-muted">${info.clearPct}% clear${S.view === 'ndvi' ? '<br><span class="sat-ndvi">…</span>' : ''}</span></div></div>`;
+            + `<canvas width="10" height="10"></canvas><div class="sat-tile-msg"></div>`
+            + `<div class="sat-tile-cap"><span><b>${esc(fmtDate(sc.date))}</b><br><span class="sat-sat${sc.source === 'landsat' ? ' ls' : SOURCES[sc.source] && SOURCES[sc.source].server ? ' cb' : ''}">${esc(satName(sc))} · <span class="sat-res">${sc.res || 10}</span> m</span></span>`
+            + `<span class="sat-muted sat-clear">${clearText(sc, info)}</span>${S.view === 'ndvi' ? '<br><span class="sat-ndvi">…</span>' : ''}</div></div>`;
     }).join(''));
     if (S.view === 'ndvi') { $('#sat_ndvi_block').show(); drawChart(); } else { $('#sat_ndvi_block').hide(); }
     let done = 0;
@@ -1146,13 +1287,13 @@ async function renderImages() {
         if (runId !== S.run) return;
         const tile = $(`#sat_grid .sat-tile[data-i="${i}"]`);
         try {
-            const built = await buildImage(sc, signal);
+            await loadTile(tile, sc, signal, runId);
             if (runId !== S.run) return;
-            paint(tile.find('canvas')[0], sc, built, 420);
-            if (S.view === 'ndvi') tile.find('.sat-ndvi').text(built.ndvi === null ? 'NDVI –' : `NDVI ${built.ndvi.toFixed(2)}`);
+            if (S.view === 'ndvi') tile.find('.sat-ndvi').text(((S.info[sc.id].images || {}).ndvi || {}).ndvi == null ? 'NDVI –' : `NDVI ${S.info[sc.id].images.ndvi.ndvi.toFixed(2)}`);
         } catch (err) {
             if (err.name === 'AbortError') return;
-            tile.find('.sat-tile-cap span').html('<span class="text-danger">could not be read</span>');
+            tile.find('.sat-tile-cap > span:first').append('<br><span class="text-danger">could not be read</span>');
+            tile.find('.sat-tile-msg').html(`<span class="text-danger">${esc(err.message)}</span>`).show();
         }
         done++;
         if (S.view === 'ndvi') drawChart();
@@ -1211,14 +1352,18 @@ async function showBig(i) {
     S.bigIndex = i;
     const sc = S.visible[i], info = S.info[sc.id];
     $('#sat_big_title').text(`${fmtDate(sc.date)} — ${S.view === 'ndvi' ? 'NDVI' : 'true colour'}`);
-    $('#sat_big_info').text(`${satName(sc)} · ${sc.res || 10} m pixels · ${sc.source === 'landsat' ? 'path/row' : 'tile'} ${sc.tile || ''} · ${info.clearPct}% of the field without cloud`);
+    $('#sat_big_info').text(`${satName(sc)} · ${sc.res || 10} m pixels · ${sc.source === 'landsat' ? 'path/row' : (SOURCES[sc.source] || {}).order ? 'strip' : 'tile'} ${sc.tile || ''} · ${info.estimated ? '≈ ' : ''}${info.clearPct}% of the field without cloud${info.estimated && !info.measured ? ' (whole scene)' : ''}`);
     $('#sat_prev').prop('disabled', i === 0); $('#sat_next').prop('disabled', i === S.visible.length - 1);
     $('#sat_big_hide').text(isHidden(sc) ? 'Use this image again' : 'Hide this image (still cloudy)');
     $('#sat_big_modal').modal('show');
     try {
         const built = await buildImage(sc, S.abort ? S.abort.signal : undefined);
         if (S.bigIndex === i) paint($('#sat_big canvas')[0], sc, built, 860);
-    } catch (err) { if (err.name !== 'AbortError') $('#sat_big_info').text('This image could not be read.'); }
+    } catch (err) {
+        if (err.name === 'AbortError') return;
+        $('#sat_big_info').text(err.code === 'not_ordered' ? 'This image is not ordered yet: use the Order button on its tile.'
+            : err.code === 'outside' ? 'The field is outside this image.' : `This image could not be read: ${err.message}`);
+    }
 }
 
 /* ---------- step 5: model ---------- */
@@ -2608,6 +2753,30 @@ $(async function () {
     });
     $('#sat_results').on('click', '#sat_res_season .sat-seg', function () { S.job.mapSeason = String($(this).data('v')) || null; renderResults(); });
     $('#sat_grid').on('click', '.sat-tile', function () { showBig(+$(this).data('i')); });
+    // order a PlanetScope / SkySat image (uses the organisation's Planet quota): only after confirming
+    $('#sat_grid').on('click', '.sat-order', function (ev) {
+        ev.stopPropagation();
+        const tile = $(this).closest('.sat-tile');
+        const sc = S.visible[+tile.data('i')];
+        if (!sc) return;
+        const name = SOURCES[sc.source].name;
+        const km2 = ((S.area.sizeM / 1000) ** 2).toFixed(2);
+        if (!window.confirm(`Order the ${name} image of ${fmtDate(sc.date)}?\n\nIt is clipped to the ${S.area.sizeM >= 1000 ? `${S.area.sizeM / 1000} km` : `${S.area.sizeM} m`} square (≈ ${km2} km²) and uses your organisation's Planet quota (Planet may charge a minimum area per image). It usually takes a few minutes.`)) return;
+        $(this).prop('disabled', true);
+        loadTile(tile, sc, S.abort ? S.abort.signal : undefined, S.run, { order: true })
+            .catch(err => { if (err.name !== 'AbortError') tile.find('.sat-tile-msg').html(`<span class="text-danger">${esc(err.message)}</span>`).show(); });
+    });
+    // CBERS-4A L4: make the 2 m pan-sharpened copy
+    $('#sat_grid').on('click', '.sat-2m', function (ev) {
+        ev.stopPropagation();
+        const tile = $(this).closest('.sat-tile');
+        const sc = S.visible[+tile.data('i')];
+        if (!sc) return;
+        S.info[sc.id].use2m = true;
+        $(this).remove();
+        loadTile(tile, sc, S.abort ? S.abort.signal : undefined, S.run)
+            .catch(err => { if (err.name !== 'AbortError') tile.find('.sat-tile-msg').html(`<span class="text-danger">${esc(err.message)}</span>`).show(); });
+    });
     $('#sat_grid').on('click', '.sat-hide, .sat-unhide', function (ev) {
         ev.stopPropagation();
         const sc = S.visible[+$(this).data('i')];
@@ -2635,7 +2804,7 @@ $(async function () {
     try {
         const { sources } = await getJSON('sources');
         S.offered = sources;
-        sources.forEach(o => { S.sources[o.id] = !o.paid; });   // free ones on; a paid one only when asked
+        sources.forEach(o => { S.sources[o.id] = !o.paid && !o.optional; });   // free ones on; a paid or optional one only when asked
     } catch (err) {
         $('#sat_sources').html(`<span class="text-danger sat-small">${esc(err.message)}</span>`);
     }

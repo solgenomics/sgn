@@ -56,7 +56,7 @@ has 'sidra_url' => (isa => 'Str', is => 'rw', default => 'https://apisidra.ibge.
 has 'ibge_mesh_url' => (isa => 'Str', is => 'rw', default => 'https://servicodados.ibge.gov.br/api/v3/malhas');
 has 'faostat_url' => (isa => 'Str', is => 'rw', default => 'https://bulks-faostat.fao.org/production/Production_Crops_Livestock_E_All_Data_(Normalized).zip');
 # the regional statistics of the site, in order of preference (sgn.conf satellite_regional_statistics:
-# ibge, nass, eurostat, harveststat, fao; FAOSTAT is always the last fallback), and the USDA NASS key
+# ibge, nass, eurostat, harveststat, fao; only those listed, FAOSTAT when none is), and the USDA NASS key
 has 'providers' => (isa => 'ArrayRef', is => 'rw', default => sub { [] });
 has 'nass_key' => (isa => 'Maybe[Str]', is => 'rw');
 has 'nass_url' => (isa => 'Str', is => 'rw', default => 'https://quickstats.nass.usda.gov/api/api_GET/');
@@ -358,8 +358,8 @@ sub _pick {
 =head2 Regional statistics providers
 
 The site chooses its sources (sgn.conf satellite_regional_statistics, a
-comma separated list in order of preference); FAOSTAT (national) is always
-the last fallback:
+comma separated list in order of preference). Only the sources listed are
+used; FAOSTAT (national) only when it is listed or when the list is empty:
 
   ibge         Brazil, IBGE PAM, municipalities (maize: summer / safrinha)
   nass         USA, USDA NASS Quick Stats, counties (needs satellite_nass_api_key)
@@ -427,7 +427,7 @@ my %US_COUNTRY = map { $_ => 1 } ('united states', 'united states of america', '
 
 =head2 provider_list
 
-The site's providers in order, FAOSTAT last: [ { id, label, level,
+The site's providers in the order listed (FAOSTAT alone when none is): [ { id, label, level,
 unit_label, units_max, available, why } ] (NASS is not available without its
 key).
 
@@ -436,7 +436,8 @@ key).
 sub provider_list {
     my $self = shift;
     my %seen;
-    my @ids = grep { $PROVIDER{$_} && !$seen{$_}++ } (map { lc } @{ $self->providers || [] }), 'fao';
+    my @ids = grep { $PROVIDER{$_} && !$seen{$_}++ } map { lc } @{ $self->providers || [] };
+    @ids = ('fao') if !@ids;
     return [ map {
         my $p = $PROVIDER{$_};
         my $ok = $_ ne 'nass' || ($self->nass_key // '') =~ /\S/;
@@ -785,7 +786,7 @@ sub region_geometry {
 
 Args: { lon, lat, species, country (name), year (of the season), no_download }.
 The reference of the first of the site's sources that covers the point (the
-region holding it, or its state / country), FAOSTAT national otherwise: {
+region holding it, or its state / country): {
 source, level, area, crop, unit => 'kg/ha', value, years, basis, url,
 citation } or { error }. no_download: do not fetch large files now ({
 pending => 1 }).
