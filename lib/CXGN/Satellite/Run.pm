@@ -111,6 +111,14 @@ sub _add_days {
     return sprintf('%04d-%02d-%02d', $t[5] + 1900, $t[4] + 1, $t[3]);
 }
 
+# a YYYY-MM-DD that exists in the calendar (not 2025-02-30)
+sub _real_date {
+    my ($y, $m, $d) = split /-/, shift // '';
+    require Time::Local;
+    my $t = eval { Time::Local::timegm(0, 0, 12, $d, $m - 1, $y) };
+    return defined $t ? 1 : 0;
+}
+
 sub _span_days {
     my ($from, $to) = @_;
     require Time::Local;
@@ -216,7 +224,7 @@ sub trial_info {
         my ($species) = $species_q->fetchrow_array;
         push @out, {
             trial_id => $id + 0, name => $p->name, year => $prop->($id, 'project year'),
-            species => $species, planting => _date($prop->($id, 'project_planting_date')), harvest => _date($prop->($id, 'project_harvest_date')),
+            species => $species, planting => scalar(_date($prop->($id, 'project_planting_date'))), harvest => scalar(_date($prop->($id, 'project_harvest_date'))),
             plots_with_coordinates => scalar @{ $self->trial_plots($id) }, drawn_field => ($fields->trial_field($id) ? 1 : 0),
             traits => \@traits,
         };
@@ -243,7 +251,7 @@ sub trial_location {
 =head2 field_sources
 
 Trial ids -> [ { trial_id, name, field (plots | drawn | location | none),
-plots, location => { id, name, lat, lon, trials } } ]: where the field of each
+plots, location => { id, name, lat, lon, trials }, planting, year } ]: where the field of each
 trial comes from. 'location' = the trial has no field of its own and only its
 location's coordinates place it (in many databases those are the town's);
 location trials = how many trials of the database share that location.
@@ -262,6 +270,8 @@ sub field_sources {
         JOIN stockprop sp ON (sp.stock_id = nes.stock_id AND sp.type_id = ?) WHERE nep.project_id = ?");
     my $shared_q = $dbh->prepare("SELECT count(*) FROM projectprop WHERE type_id = ? AND value = ?");
     my $plot_type = $self->_type_id('plot_geo_json', 'stock_property');
+    my $prop_q = $dbh->prepare("SELECT value FROM projectprop WHERE project_id = ? AND type_id = ? LIMIT 1");
+    my $prop = sub { $prop_q->execute($_[0], $self->_type_id($_[1], 'project_property')); my ($v) = $prop_q->fetchrow_array; $v };
     my %shared;
     my @out;
     foreach my $id (@ids) {
@@ -273,8 +283,14 @@ sub field_sources {
             if (!exists $shared{ $loc->{id} }) { $shared_q->execute($loc_type, $loc->{id}); ($shared{ $loc->{id} }) = $shared_q->fetchrow_array }
             $loc->{trials} = $shared{ $loc->{id} } + 0;
         }
-        my $field = $fields->trial_field($id) ? 'drawn' : $n ? 'plots' : ($loc && defined $loc->{lat} && defined $loc->{lon}) ? 'location' : 'none';
-        push @out, { trial_id => $id + 0, name => $p->name, field => $field, plots => $n + 0, location => $loc, validated => $self->validated_traits($id) };
+        my $saved = $fields->trial_field($id);
+        my $field = $saved ? 'drawn' : $n ? 'plots' : ($loc && defined $loc->{lat} && defined $loc->{lon}) ? 'location' : 'none';
+        # the season's year (planting date, else the trial's year): trials of one location and year can share a field drawn on the training page
+        my $planting = _date($prop->($id, 'project_planting_date'));
+        my $harvest = _date($prop->($id, 'project_harvest_date'));
+        my $year = $planting ? substr($planting, 0, 4) : ($prop->($id, 'project year') // '') =~ /(\d{4})/ ? $1 : undef;
+        push @out, { trial_id => $id + 0, name => $p->name, field => $field, plots => $n + 0, location => $loc, validated => $self->validated_traits($id),
+                     planting => $planting, harvest => $harvest, year => (defined $year ? $year + 0 : undef), ($saved ? (ring => $saved) : ()) };
     }
     return \@out;
 }
@@ -367,15 +383,24 @@ sub trial_calibration {
         return { error => "$info->{name}: no field (no plot coordinates, no drawn field, and its location has no coordinates)." }
             if !$loc || !defined $loc->{lat} || !defined $loc->{lon};
         ($ring, $from) = (_square($loc->{lon}, $loc->{lat}, $settings->{location_field_m} // 200), 'location');
+        # a field drawn on the training page for this location and season year (all its trials without a field of their own)
+        my $drawn = ($opt->{drawn_fields} || {})->{ "$loc->{id}|" . substr($info->{planting}, 0, 4) };
+        ($ring, $from) = ($drawn, 'drawn_here') if $drawn;
     }
     my @ring = map { [ $_->[0] + 0, $_->[1] + 0 ] } @$ring;
     pop @ring if @ring > 3 && $ring[0][0] == $ring[-1][0] && $ring[0][1] == $ring[-1][1];
     my $end = $info->{harvest} && $info->{harvest} gt $info->{planting} ? $info->{harvest} : _add_days($info->{planting}, $season_days);
+    my $start = _add_days($info->{planting}, -10);
+    my $end_from = $info->{harvest} && $info->{harvest} gt $info->{planting} ? 'harvest date' : "planting + $season_days days";
+    # the image period chosen on the training page for this location and season year
+    if ($loc && (my $per = ($opt->{periods} || {})->{ "trial:$loc->{id}|" . substr($info->{planting}, 0, 4) })) {
+        ($start, $end, $end_from) = ($per->[0], $per->[1], 'period chosen on the training page');
+    }
     # the trial's location: calibration fields are grouped by location and year to validate the models
     return { id => "trial_$trial_id", name => $info->{name}, source => 'trial', trial_id => $trial_id + 0, ring => \@ring, site => ($loc ? $loc->{name} : ''),
-             field_from => $from, ($from eq 'location' ? (check_field => JSON::true, location => $loc) : ()),
-             yield => $mean, n => scalar(@keep), outliers_removed => $removed, validated => ($validated ? JSON::true : JSON::false), start => _add_days($info->{planting}, -10), end => $end,
-             end_from => ($info->{harvest} && $info->{harvest} gt $info->{planting} ? 'harvest date' : "planting + $season_days days") };
+             field_from => $from, ($from eq 'location' ? (check_field => JSON::true) : ()), ($loc ? (location => $loc) : ()), planting => $info->{planting},
+             yield => $mean, n => scalar(@keep), outliers_removed => $removed, validated => ($validated ? JSON::true : JSON::false), start => $start, end => $end,
+             end_from => $end_from };
 }
 
 sub _ring {
@@ -594,6 +619,18 @@ sub build_training_request {
     return (undef, "At most $LIMITS{regions} municipality-seasons.") if @rows > $LIMITS{regions};
     my (@calib, @skipped);
     my $today = do { my @t = gmtime(); sprintf('%04d-%02d-%02d', $t[5] + 1900, $t[4] + 1, $t[3]) };
+    # image periods chosen on the page: { "trial:location id|year" or "region:season|year" => { start, end } }
+    my %periods;
+    foreach my $k (keys %{ ref $in->{periods} eq 'HASH' ? $in->{periods} : {} }) {
+        next if $k !~ /^(trial:\d+|region:[a-z0-9_]{1,40})\|\d{4}$/;
+        my $p = $in->{periods}{$k};
+        my ($a, $b) = map { _date(ref $p eq 'HASH' ? $p->{$_} : undef) } qw(start end);
+        return (undef, "The image period of $k is not valid (YYYY-MM-DD).") if !$a || !$b || grep { !_real_date($_) } $a, $b;
+        return (undef, "The image period of $k ends before it starts.") if $b le $a;
+        return (undef, "The image period of $k starts before 2017 (Sentinel-2).") if $a lt '2017-01-01';
+        return (undef, "The image period of $k is longer than 2 years.") if _span_days($a, $b) > 730;
+        $periods{$k} = [ $a, $b ];
+    }
     if (@rows) {
         return (undef, 'Regional statistics train on the areas where the crop is found by its stored season curve, which exists only for maize (Zea mays).')
             if $crop !~ /^Zea mays\b/;
@@ -605,6 +642,7 @@ sub build_training_request {
             if (!$sow_a || !$sow_b) { push @skipped, "$r->{name} $r->{year}: no sowing window for its season."; next }
             my $start = _add_days($sow_a, -30);
             my $end = _add_days($sow_b, 200);
+            ($start, $end) = @{ $periods{"region:$r->{season}|$r->{year}"} } if $periods{"region:$r->{season}|$r->{year}"};
             $end = $today if $end gt $today;
             if ($start lt '2017-01-01') { push @skipped, "$r->{name} $r->{year} $r->{season}: before the Sentinel-2 images used here (2017)."; next }
             my $seed = $r->{year} + unpack('%32C*', $r->{code});
@@ -622,7 +660,15 @@ sub build_training_request {
     if (@trial_ids) {
         my $trait_id = ($in->{trait_id} // '') =~ /^\d+$/ ? $in->{trait_id} : return (undef, 'Choose the trait of the trials to train on.');
         # outliers: those marked in Phenotype Quality Control and those stored with the dataset (only when every trial is validated)
-        my %opt = (remove_outliers => ($in->{outliers} // '') eq 'remove' ? 1 : 0,
+        # fields drawn on the training page, one per location and season year: { "location id|year" => ring }
+        my %drawn;
+        foreach my $k (keys %{ ref $in->{drawn_fields} eq 'HASH' ? $in->{drawn_fields} : {} }) {
+            next if $k !~ /^\d+\|\d{4}$/;
+            my ($ring, $err) = $self->_ring($in->{drawn_fields}{$k}, "The field drawn for $k");
+            return (undef, $err) if $err;
+            $drawn{$k} = $ring;
+        }
+        my %opt = (periods => \%periods, drawn_fields => \%drawn, remove_outliers => ($in->{outliers} // '') eq 'remove' ? 1 : 0,
                    exclude_ids => { map { $_ => 1 } grep { /^\d+$/ } @{ ($in->{outliers} // '') eq 'remove' ? ($in->{dataset_outliers} || []) : [] } });
         foreach my $tid (@trial_ids) {
             my $tc = $self->trial_calibration($tid, $trait_id, $settings, \%opt);

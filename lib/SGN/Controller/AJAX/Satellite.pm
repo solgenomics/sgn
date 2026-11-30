@@ -1000,42 +1000,9 @@ sub train_run :Path('/ajax/satellite/train_run') Args(0) {
     return if !_login($c);
     return _fail($c, 'Use POST to start a run.') if $c->req->method ne 'POST';
     my $in = _json_param($c, 'request') or return _fail($c, 'The request is not valid.');
-    my $ref = _reference($c);
-    my $r = ref $in->{regions} eq 'HASH' ? $in->{regions} : {};
-    my %want = map { $_ => 1 } grep { /^[A-Za-z0-9]{1,12}\|\d{4}\|[a-z0-9_]{1,40}$/ } @{ ref $r->{keys} eq 'ARRAY' ? $r->{keys} : [] };
-    my @rows;
-    if (%want) {
-        my ($prov) = grep { $_->{id} eq ($r->{provider} // 'ibge') && $_->{available} } @{ $ref->provider_list };
-        return _fail($c, 'This source of regional statistics is not set up on this site.') if !$prov;
-        my $res = try { $ref->regional_yields({ provider => $prov->{id}, species => $in->{crop}, units => $r->{units} || $r->{ufs}, years => $r->{years} }) } catch { +{ error => "$_" } };
-        return _fail($c, $res->{error}) if $res->{error};
-        @rows = grep { $want{"$_->{code}|$_->{year}|$_->{season}"} } @{ $res->{rows} };
-        $in->{trait_name} = "Grain yield, $prov->{label} regional average" if !$in->{dataset_id};
-        $in->{unit} = 'kg/ha';
-        $in->{region_provider} = $prov->{id};
-        $in->{region_provider_label} = $prov->{label};
-    }
-    $in->{region_rows} = \@rows;
-    if (($in->{dataset_id} // '') =~ /^\d+$/) {
-        my ($ds, $err) = _dataset($c, $in->{dataset_id});
-        return _fail($c, $err) if $err;
-        my @trials = map { $_->[0] } @{ $ds->retrieve_trials() || [] };
-        my %traits = map { $_->[0] => $_->[1] } @{ $ds->retrieve_traits() || [] };
-        return _fail($c, 'The dataset "' . $ds->name . '" has ' . scalar(@trials) . ' trial(s); training needs at least 8.') if @trials < 8;
-        return _fail($c, 'Choose the trait of the dataset to train on.') if ($in->{trait_id} // '') !~ /^\d+$/ || !$traits{ $in->{trait_id} };
-        $in->{trait_name} = $traits{ $in->{trait_id} } if !@rows;
-        $in->{calibration_trials} = \@trials;
-        # outliers: removed (only when every trial is validated for the trait in Phenotype Quality Control) or kept
-        return _fail($c, 'Choose to remove the outliers or to continue with the values as they are.') if ($in->{outliers} // '') !~ /^(remove|keep)$/;
-        if ($in->{outliers} eq 'remove') {
-            my $run = CXGN::Satellite::Run->new({ schema => _schema($c) });
-            (my $short = $traits{ $in->{trait_id} }) =~ s/\|.*//;
-            my @not = grep { my $t = $_; !grep { $_ eq $short } @{ $run->validated_traits($t) } } @trials;
-            return _fail($c, scalar(@not) . ' trial(s) of the dataset are not validated for this trait: validate them in Phenotype Quality Control (/tools/qualitycontrol) to remove the outliers, or continue with the values as they are.') if @not;
-        }
-        $in->{dataset_outliers} = $ds->outliers() || [];
-    }
-    my ($req, $err) = try { CXGN::Satellite::Run->new({ schema => _schema($c) })->build_training_request($in, $ref) } catch { (undef, "$_") };
+    my ($req, $err) = _training_request($c, $in);
+    return _fail($c, $err) if $err;
+    $err = _apply_exclusions($req, $in->{exclude}) // _check_shared_points($req, $in->{allow_shared_points});
     return _fail($c, $err) if $err;
     $req->{settings}{cores} = ($c->config->{satellite_cores} // '') =~ /^\d+$/ ? $c->config->{satellite_cores} + 0 : 6;
     $req->{season_names} = [ _season_names($c) ];
@@ -1046,6 +1013,164 @@ sub train_run :Path('/ajax/satellite/train_run') Args(0) {
     # the model name given on the page (the saved model takes it too)
     $name = 'Yield model: ' . join(' + ', ($n_reg ? "$n_reg municipality-seasons (IBGE)" : ()), ($n_tri ? "$n_tri trials" : ())) if $name !~ /\S/;
     _launch($c, $req, { name => $name, sites => [] });
+}
+
+=head2 train_plan
+
+POST, param request (as train_run). Builds the training request without
+starting it and returns where and when the run will look for images, so the
+page can list them before training: { items => [ { id, name, kind, source,
+site, start, end, sow, field_from, location, search => [ [ west, south, east,
+north ], ... ] } ], skipped => [ ... ] }. A regional item has one search box
+per sample square (as bin/satellite_models.pl), a trial one around its field.
+
+=cut
+
+sub train_plan :Path('/ajax/satellite/train_plan') Args(0) {
+    my ($self, $c) = @_;
+    return if !_login($c);
+    return _fail($c, 'Use POST.') if $c->req->method ne 'POST';
+    my $in = _json_param($c, 'request') or return _fail($c, 'The request is not valid.');
+    my ($req, $err) = _training_request($c, $in);
+    return _fail($c, $err) if $err;
+    my @items;
+    my $ref = _reference($c);
+    foreach my $cf (@{ $req->{calibration} }) {
+        my @boxes;
+        my %region;
+        if (($cf->{kind} // '') eq 'region') {
+            # the region's boundary (simplified for the page) and where it comes from: the squares were drawn inside it
+            my $geom = try { $ref->region_geometry($cf->{source}, $cf->{region_code}) };
+            %region = (region_code => $cf->{region_code}, boundary => _simplify_geometry($geom), boundary_info => try { $ref->boundary_info($cf->{source}, $cf->{region_code}) },
+                       squares => [ map { { center => $_->{center}, size_m => $_->{size_m} } } @{ $cf->{squares} || [] } ]);
+            @boxes = map { _pad_box([ @{ $_->{center} }, @{ $_->{center} } ], $_->{size_m} / 2) } @{ $cf->{squares} || [] };
+        } else {
+            my @lon = sort { $a <=> $b } map { $_->[0] } @{ $cf->{ring} };
+            my @lat = sort { $a <=> $b } map { $_->[1] } @{ $cf->{ring} };
+            @boxes = (_pad_box([ $lon[0], $lat[0], $lon[-1], $lat[-1] ], 100));
+        }
+        push @items, { (map { $_ => $cf->{$_} } grep { defined $cf->{$_} } qw(id name kind source site start end sow field_from end_from year season season_label planting trial_id)),
+                       ($cf->{location} ? (location => { map { $_ => $cf->{location}{$_} } qw(id name lat lon) }) : ()),
+                       ($cf->{ring} ? (ring => $cf->{ring}) : ()),
+                       search => [ map { [ map { sprintf('%.6f', $_) + 0 } @$_ ] } @boxes ], %region };
+    }
+    $c->stash->{rest} = { items => \@items, skipped => $req->{calibration_skipped} || [], settings => $req->{settings} };
+}
+
+# what the user left out on the Images step: whole items ({ items => [ id ] }) and single pictures
+# ({ scenes => { item id => { square index => [ scene id ] } } }, square 0 for a trial's field);
+# undef or the error when too few items are left
+sub _apply_exclusions {
+    my ($req, $ex) = @_;
+    return if ref $ex ne 'HASH';
+    my %drop = map { $_ => 1 } grep { defined && !ref } @{ ref $ex->{items} eq 'ARRAY' ? $ex->{items} : [] };
+    my $pics = ref $ex->{scenes} eq 'HASH' ? $ex->{scenes} : {};
+    my $ids = sub { my $l = shift; [ grep { defined && !ref && /^[A-Za-z0-9_]{1,100}$/ } @{ ref $l eq 'ARRAY' ? $l : [] } ] };
+    my @keep;
+    foreach my $cf (@{ $req->{calibration} }) {
+        if ($drop{ $cf->{id} }) { push @{ $req->{calibration_skipped} }, "$cf->{name}: left out by you (step Images)."; next }
+        my $e = $pics->{ $cf->{id} };
+        if (ref $e eq 'HASH') {
+            if (($cf->{kind} // '') eq 'region') {
+                foreach my $i (0 .. $#{ $cf->{squares} || [] }) {
+                    my $l = $ids->($e->{$i});
+                    $cf->{squares}[$i]{exclude_scenes} = $l if @$l;
+                }
+            } else {
+                my $l = $ids->($e->{0});
+                $cf->{exclude_scenes} = $l if @$l;
+            }
+        }
+        push @keep, $cf;
+    }
+    my $min = $req->{settings}{min_fields} // 8;
+    return "Training needs at least $min items of known yield; " . scalar(@keep) . ' are left after the items you left out.' if @keep < $min;
+    $req->{calibration} = \@keep;
+    return;
+}
+
+# trials still placed only by their location's point: several of them on one point see the same pixels,
+# so the training refuses unless the page says the user knowingly goes on (allow_shared_points)
+sub _check_shared_points {
+    my ($req, $allow) = @_;
+    return if $allow;
+    my %by;
+    foreach my $cf (@{ $req->{calibration} }) {
+        next if ($cf->{field_from} // '') ne 'location' || !$cf->{location};
+        push @{ $by{ $cf->{location}{id} } }, $cf;
+    }
+    my @shared = grep { @{ $by{$_} } > 1 } sort keys %by;
+    return if !@shared;
+    return 'These trials have no field of their own and share one location point, so they would all read the same pixels: '
+        . join('; ', map { my $l = $by{$_}[0]{location}; scalar(@{ $by{$_} }) . " trials on $l->{name} ($l->{lat}, $l->{lon})" } @shared)
+        . '. Draw their field on the training page (one per location and year), or confirm that you want to train with them as they are.';
+}
+
+# a GeoJSON (Multi)Polygon for drawing: outer rings only, at most ~400 points each, 5 decimals; undef if none
+sub _simplify_geometry {
+    my $g = shift;
+    return if ref $g ne 'HASH' || ref $g->{coordinates} ne 'ARRAY';
+    my @polys = $g->{type} eq 'Polygon' ? ($g->{coordinates}) : $g->{type} eq 'MultiPolygon' ? @{ $g->{coordinates} } : ();
+    my @rings;
+    foreach my $poly (@polys) {
+        my $r = $poly->[0] or next;
+        my $step = @$r > 400 ? int(@$r / 400) + 1 : 1;
+        my @pts = map { [ map { sprintf('%.5f', $_) + 0 } @{ $r->[$_] }[0, 1] ] } grep { $_ % $step == 0 || $_ == $#$r } 0 .. $#$r;
+        push @rings, \@pts if @pts >= 3;
+    }
+    return @rings ? \@rings : undef;
+}
+
+# a lon/lat box grown by m metres on each side (as bin/satellite_models.pl pad)
+sub _pad_box {
+    my ($b, $m) = @_;
+    my $lat = ($b->[1] + $b->[3]) / 2;
+    my $dx = $m / (111320 * cos($lat * 3.14159265358979 / 180));
+    my $dy = $m / 110574;
+    return [ $b->[0] - $dx, $b->[1] - $dy, $b->[2] + $dx, $b->[3] + $dy ];
+}
+
+# the training request (bin/satellite_models.pl) from the page's request: ( request, undef ) or ( undef, error )
+sub _training_request {
+    my ($c, $in) = @_;
+    my $ref = _reference($c);
+    my $r = ref $in->{regions} eq 'HASH' ? $in->{regions} : {};
+    my %want = map { $_ => 1 } grep { /^[A-Za-z0-9]{1,12}\|\d{4}\|[a-z0-9_]{1,40}$/ } @{ ref $r->{keys} eq 'ARRAY' ? $r->{keys} : [] };
+    my @rows;
+    if (%want) {
+        my ($prov) = grep { $_->{id} eq ($r->{provider} // 'ibge') && $_->{available} } @{ $ref->provider_list };
+        return (undef, 'This source of regional statistics is not set up on this site.') if !$prov;
+        my $res = try { $ref->regional_yields({ provider => $prov->{id}, species => $in->{crop}, units => $r->{units} || $r->{ufs}, years => $r->{years} }) } catch { +{ error => "$_" } };
+        return (undef, $res->{error}) if $res->{error};
+        @rows = grep { $want{"$_->{code}|$_->{year}|$_->{season}"} } @{ $res->{rows} };
+        $in->{trait_name} = "Grain yield, $prov->{label} regional average" if !$in->{dataset_id};
+        $in->{unit} = 'kg/ha';
+        $in->{region_provider} = $prov->{id};
+        $in->{region_provider_label} = $prov->{label};
+    }
+    $in->{region_rows} = \@rows;
+    if (($in->{dataset_id} // '') =~ /^\d+$/) {
+        my ($ds, $err) = _dataset($c, $in->{dataset_id});
+        return (undef, $err) if $err;
+        my @trials = map { $_->[0] } @{ $ds->retrieve_trials() || [] };
+        my %traits = map { $_->[0] => $_->[1] } @{ $ds->retrieve_traits() || [] };
+        return (undef, 'The dataset "' . $ds->name . '" has ' . scalar(@trials) . ' trial(s); training needs at least 8.') if @trials < 8;
+        return (undef, 'Choose the trait of the dataset to train on.') if ($in->{trait_id} // '') !~ /^\d+$/ || !$traits{ $in->{trait_id} };
+        $in->{trait_name} = $traits{ $in->{trait_id} } if !@rows;
+        $in->{calibration_trials} = \@trials;
+        # outliers: removed (only when every trial is validated for the trait in Phenotype Quality Control) or kept
+        return (undef, 'Choose to remove the outliers or to continue with the values as they are.') if ($in->{outliers} // '') !~ /^(remove|keep)$/;
+        if ($in->{outliers} eq 'remove') {
+            my $run = CXGN::Satellite::Run->new({ schema => _schema($c) });
+            (my $short = $traits{ $in->{trait_id} }) =~ s/\|.*//;
+            my @not = grep { my $t = $_; !grep { $_ eq $short } @{ $run->validated_traits($t) } } @trials;
+            return (undef, scalar(@not) . ' trial(s) of the dataset are not validated for this trait: validate them in Phenotype Quality Control (/tools/qualitycontrol) to remove the outliers, or continue with the values as they are.') if @not;
+        }
+        $in->{dataset_outliers} = $ds->outliers() || [];
+    }
+    my ($req, $err) = try { CXGN::Satellite::Run->new({ schema => _schema($c) })->build_training_request($in, $ref) } catch { (undef, "$_") };
+    return (undef, $err) if $err;
+    return ($req, undef);
 }
 
 =head2 save_model

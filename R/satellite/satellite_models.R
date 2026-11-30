@@ -848,6 +848,10 @@ if (do_yield) {
     if (length(groups)) say("yield: %d calibration field(s) read in %d group(s)", sum(!is_region), length(groups))
     series_of <- lapply(calib, function(cf) data.frame(date = as.Date(character(0)), ndvi = numeric(0), ndre = numeric(0)))
     reason_of <- vector("list", length(calib))
+    # every image date of each item (found / used / cloudy / failed, with its clear share): the page's image report
+    dates_of <- vector("list", length(calib))
+    # pictures the user left out on the page's Images step: ids of scenes, per trial field or per sample square
+    excl_of <- function(x) as.character(unlist(x$exclude_scenes %||% list()))
     for (gi in seq_along(groups)) {
         g <- groups[[gi]]
         lab <- sprintf("calibration group %d/%d (%s)", gi, length(groups), paste(vapply(calib[g], function(cf) as.character(cf$name), ""), collapse = ", "))
@@ -857,13 +861,24 @@ if (do_yield) {
         for (j in seq_along(g)) if (!length(cws[[j]]$cells)) reason_of[[g[j]]] <- "no whole 10 m pixel inside the field (too small or too narrow)"
         roi <- unique(unlist(lapply(cws, function(x) x$cells)))
         if (!length(roi)) next
-        for_scenes(calib[[g[1]]]$scenes %||% list(), tmpl, c("red", "nir", "rededge1"), roi, lab, function(r) {
+        gst <- for_scenes(calib[[g[1]]]$scenes %||% list(), tmpl, c("red", "nir", "rededge1"), roi, lab, function(r) {
             for (j in seq_along(g)) {
                 if (!length(cws[[j]]$cells)) next
+                if (r$id %in% excl_of(calib[[g[j]]])) next    # left out by the user (Images step)
                 a <- wmean(r$vals[, "ndvi"], cws[[j]]); b <- wmean(r$vals[, "ndre"], cws[[j]])
                 if (!is.na(a[1])) series_of[[g[j]]] <<- rbind(series_of[[g[j]]], data.frame(date = r$date, ndvi = a[1], ndre = b[1]))
             }
         })
+        # a date read for the group but with too little of this field clear is cloudy for the field
+        for (j in seq_along(g)) {
+            got <- as.character(series_of[[g[j]]]$date)
+            exj <- excl_of(calib[[g[j]]])
+            dates_of[[g[j]]] <- lapply(gst$dates %||% list(), function(e) {
+                if (e$id %in% exj) { e$status <- "excluded"; e$clear <- NULL }
+                else if (identical(e$status, "used") && !(e$date %in% got)) { e$status <- "cloudy"; e$where <- "field" }
+                e
+            })
+        }
     }
     # regional items (training on municipal statistics): in each sample square the crop's pixels
     # sown in the season's window are found with the stored curve; pixels with the same sowing date
@@ -877,17 +892,30 @@ if (do_yield) {
         sows <- seq(as.Date(cf$sow[[1]]), as.Date(cf$sow[[2]]), by = ru$sow_step_days)
         acc_f <- setNames(rep(0, length(FEATS)), FEATS); wsum <- 0; nd_sum <- 0; crop_px <- 0; px_total <- 0; sq_read <- 0
         sums <- list()
+        sq_dates <- list()    # date -> statuses and clear shares over the squares
         nq <- length(cf$squares)
         for (qi in seq_len(nq)) {
             q <- cf$squares[[qi]]
             tmpl <- grid_square(as.numeric(q$center[[1]]), as.numeric(q$center[[2]]), as.numeric(q$size_m))
             nd <- list(); nr <- list(); dts <- character(0)
-            for_scenes(q$scenes %||% list(), tmpl, c("red", "nir", "rededge1"), NULL,
+            exq <- excl_of(q)
+            q_sc <- Filter(function(sc) !(as.character(sc$id) %in% exq), q$scenes %||% list())
+            for (sc in Filter(function(sc) as.character(sc$id) %in% exq, q$scenes %||% list())) {
+                o <- sq_dates[[as.character(sc$date)]] %||% list(id = as.character(sc$id), status = character(0), clear = numeric(0))
+                o$status <- c(o$status, "excluded"); sq_dates[[as.character(sc$date)]] <- o
+            }
+            if (length(exq)) say("training %d/%d %s, square %d/%d: %d picture(s) left out by you", ri, nreg, cf$name, qi, nq, length(q$scenes %||% list()) - length(q_sc))
+            qst <- for_scenes(q_sc, tmpl, c("red", "nir", "rededge1"), NULL,
                        sprintf("training %d/%d %s, square %d/%d", ri, nreg, cf$name, qi, nq), function(r) {
                 nd[[length(nd) + 1]] <<- as.integer(round(r$vals[, "ndvi"] * 10000))
                 nr[[length(nr) + 1]] <<- as.integer(round(r$vals[, "ndre"] * 10000))
                 dts <<- c(dts, as.character(r$date))
             })
+            for (e in qst$dates %||% list()) {
+                o <- sq_dates[[e$date]] %||% list(id = e$id, status = character(0), clear = numeric(0))
+                o$status <- c(o$status, e$status); if (!is.null(e$clear)) o$clear <- c(o$clear, as.numeric(e$clear))
+                sq_dates[[e$date]] <- o
+            }
             if (length(nd) < ru$min_obs) next
             sq_read <- sq_read + 1
             X <- do.call(cbind, nd) / 10000; R <- do.call(cbind, nr) / 10000; dates <- as.Date(dts)
@@ -922,6 +950,12 @@ if (do_yield) {
         else if (wsum == 0) reason <- sprintf("the %s found had too few clear dates in its season", std$crop)
         f <- if (wsum > 0) c(n_dates = round(nd_sum / wsum), acc_f / wsum) else c(n_dates = 0, ndvi_auc = NA, ndvi_max = NA, ndre_max = NA, peak_day = NA)
         ds <- sort(names(sums))
+        # a date is used when the crop's curve has a value on it; else cloudy (no clear crop pixel), outside or failed
+        dates_of[[ci]] <- lapply(sort(names(sq_dates)), function(d) {
+            o <- sq_dates[[d]]
+            st <- if (d %in% ds) "used" else if (any(o$status %in% c("used", "cloudy"))) "cloudy" else if (all(o$status == "excluded")) "excluded" else if (all(o$status %in% c("outside", "excluded"))) "outside" else "failed"
+            c(list(date = d, id = o$id, status = st, squares = length(o$status)), if (length(o$clear)) list(clear = round(mean(o$clear))) else NULL)
+        })
         region_out[[ci]] <- list(f = f, reason = reason, crop_ha = crop_px * cell_ha, sampled_ha = px_total * cell_ha, squares = sq_read,
                                  series = data.frame(date = as.Date(ds), ndvi = vapply(ds, function(d) sums[[d]][1] / sums[[d]][2], 0),
                                                      ndre = rep(NA_real_, length(ds))))
@@ -1158,7 +1192,8 @@ if (do_yield) {
              crop_ha = r$crop_ha, sampled_ha = r$sampled_ha, planted_ha = r$planted_ha, outliers_removed = r$outliers_removed, values_n = r$values_n,
              n_dates = r$n_dates, ndvi_auc = r$ndvi_auc, ndvi_max = r$ndvi_max, ndre_max = r$ndre_max, peak_day = r$peak_day,
              used = r$used, reason = r$reason, loo = if ("loo" %in% names(cal)) r$loo else NA,
-             series = list(date = as.character(r$series[[1]]$date), ndvi = r$series[[1]]$ndvi))
+             series = list(date = as.character(r$series[[1]]$date), ndvi = r$series[[1]]$ndvi),
+             scenes_found = length(dates_of[[i]] %||% list()), dates = dates_of[[i]] %||% list())
     })
 
     # fields to estimate: drawn ones, and the crop's areas on the map

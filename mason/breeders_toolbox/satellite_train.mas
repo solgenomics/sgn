@@ -10,7 +10,10 @@ Training a yield model apart from the analysis of an area: 1 training data
 (regional statistics by region, year and crop season: IBGE, USDA NASS,
 Eurostat, HarvestStat Africa or FAOSTAT, as set in sgn.conf
 satellite_regional_statistics; and / or a
-Breedbase dataset of trials), 2 settings, 3 train (background job) and
+Breedbase dataset of trials; the "Images the training reads" card says where
+and when the Sentinel-2 images are taken for each), 2 settings, 3 images (the
+dates of each item from endpoints train_plan + scenes; pictures and clouds
+read in the browser; pictures or items can be left out), 4 train (background job) and
 validate (models compared, observed vs predicted, error by place), then save
 it as a Breedbase analysis model, used later on /breeders/satellite. Code:
 js/source/entries/satellite_train.js; endpoints /ajax/satellite/train_*.
@@ -25,7 +28,12 @@ Chris Simoes
 
 <& /util/import_javascript.mas, classes => ['jquery'], entries => ['satellite_train'] &>
 
+<& /util/import_css.mas, paths => ['leaflet.css'] &>
 <& /breeders_toolbox/satellite_style.mas &>
+<style>
+.tr-map { height: 380px; border-radius: 8px; border: 1px solid var(--sat-border); margin-top: 8px; }
+.tr-map.tr-drawing, .tr-map.tr-drawing .leaflet-interactive { cursor: crosshair !important; }
+</style>
 
 <div class="container-fluid sat-app">
   <div class="sat-hero">
@@ -39,7 +47,8 @@ Chris Simoes
   <ol class="sat-stepper" id="tr_stepper">
     <li data-step="1"><span class="sat-step-num">1</span><span class="sat-step-label">Training data</span></li>
     <li data-step="2"><span class="sat-step-num">2</span><span class="sat-step-label">Settings</span></li>
-    <li data-step="3"><span class="sat-step-num">3</span><span class="sat-step-label">Train &amp; validate</span></li>
+    <li data-step="3"><span class="sat-step-num">3</span><span class="sat-step-label">Images</span></li>
+    <li data-step="4"><span class="sat-step-num">4</span><span class="sat-step-label">Train &amp; validate</span></li>
   </ol>
 
   <div class="row">
@@ -82,6 +91,21 @@ Chris Simoes
           <div id="tr_regions" style="margin-top:8px"></div>
         </div>
         <div class="sat-card" id="tr_ds_box" style="display:none"></div>
+        <div class="sat-card" id="tr_draw_card" style="display:none">
+          <div class="sat-card-head"><h3 id="tr_draw_title">Draw the field</h3><button type="button" class="btn btn-link btn-xs" id="tr_draw_close">close</button></div>
+          <div id="tr_draw_info" class="sat-small"></div>
+          <div id="tr_draw_map" class="tr-map"></div>
+          <div id="tr_draw_tools" class="sat-inline-row" style="margin-top:6px"></div>
+        </div>
+        <div class="sat-card" id="tr_period_card" style="display:none">
+          <h3>Image period</h3>
+          <div class="sat-help">The dates of the images read for each group of items. Filled from the trials' planting and harvest dates and from each season's sowing window; change them when those dates are missing or wrong (e.g. a harvest date that was never recorded).</div>
+          <div id="tr_periods" style="margin-top:6px"></div>
+        </div>
+        <div class="sat-card" id="tr_images_card">
+          <h3>Images the training reads</h3>
+          <div id="tr_images_info"></div>
+        </div>
         <div class="sat-nav"><span class="sat-small text-danger" id="tr_step1_missing"></span><button class="btn btn-primary tr-next" id="tr_next1" data-to="2">Next: settings &rarr;</button></div>
       </div>
 
@@ -92,17 +116,32 @@ Chris Simoes
             <div class="sat-help" style="max-width:520px">Automatic: every model the training data can support is validated by leaving out one location-year at a time; the simplest one whose error is within one standard error of the best is chosen.</div></div></div>
           <div class="sat-adv-grid" id="tr_settings" style="margin-top:10px"></div>
         </div>
-        <div class="sat-nav"><button class="btn btn-default tr-next" data-to="1">&larr; Training data</button><button class="btn btn-primary tr-next" data-to="3">Next: train &rarr;</button></div>
+        <div class="sat-nav"><button class="btn btn-default tr-next" data-to="1">&larr; Training data</button><button class="btn btn-primary tr-next" data-to="3">Next: images &rarr;</button></div>
       </div>
 
       <div class="sat-pane" data-step="3" style="display:none">
+        <div class="sat-card" id="tr_img_card">
+          <div class="sat-card-head"><h3>Images</h3><button type="button" class="btn btn-default btn-sm" id="tr_img_search">Search again</button></div>
+          <div class="sat-help">Every Sentinel-2 image date of the place and season of each item the training will learn from. Open an item to see its pictures and the clouds over its squares or field; leave out a picture (e.g. haze or smoke the cloud mask missed) or a whole item (e.g. a square on a town or on water).</div>
+          <div id="tr_img_list" style="margin-top:6px"></div>
+        </div>
+        <div class="sat-card" id="tr_img_view" style="display:none">
+          <div id="tr_view_top"></div>
+          <div id="tr_view_map" class="tr-map" style="display:none"></div>
+          <div id="tr_view_tools" class="sat-inline-row" style="margin-top:6px"></div>
+          <div id="tr_view_body"></div>
+        </div>
+        <div class="sat-nav"><button class="btn btn-default tr-next" data-to="2">&larr; Settings</button><button class="btn btn-primary tr-next" data-to="4">Next: train &rarr;</button></div>
+      </div>
+
+      <div class="sat-pane" data-step="4" style="display:none">
         <div class="sat-card">
           <h3>Ready?</h3>
           <ul class="sat-check-list" id="tr_ready"></ul>
           <div class="sat-inline-row" style="margin-top:8px"><div style="flex:1;max-width:520px"><label class="sat-label" for="tr_name">Model name</label><input type="text" id="tr_name" class="form-control input-sm" maxlength="120" /><div class="sat-help">The training and the model you save from it carry this name; it is how you find the model later in an analysis (Use a trained model).</div></div></div>
           <div class="sat-help" style="margin-top:6px">Reading a season of images takes about 1–2 minutes per sample square: a training with many regions runs for hours. It runs in the background.</div>
           <div id="tr_run_error" style="margin-top:8px"></div>
-          <div class="sat-nav" style="margin-top:8px"><button class="btn btn-default tr-next" data-to="2">&larr; Settings</button>
+          <div class="sat-nav" style="margin-top:8px"><button class="btn btn-default tr-next" data-to="3">&larr; Images</button>
             <span style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:flex-end">
               <label class="sat-switch sat-small"><input type="checkbox" id="tr_notify" checked /><span class="sat-slider"></span>Email me when it is done</label>
               <button class="btn btn-primary" id="tr_run">Train the model &rarr;</button>

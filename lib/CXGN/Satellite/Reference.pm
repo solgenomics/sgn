@@ -782,6 +782,38 @@ sub region_geometry {
     return;
 }
 
+=head2 boundary_info
+
+Provider, region code -> where the region's boundary comes from: { source,
+url, version, file, fetched (YYYY-MM-DD the cached copy was downloaded, or
+undef), years } (years: how the boundary relates to the years of the
+statistics).
+
+=cut
+
+my %BOUNDARY = (
+    ibge => [ 'IBGE municipal mesh (malhas API, intermediate detail)', 'https://servicodados.ibge.gov.br/api/docs/malhas?versao=3', 'current boundaries',
+              sub { 'br_mun_' . int($_[0] / 100000) . '.json' },
+              'The statistics of every year are matched by the 7-digit IBGE municipality code, and the CURRENT boundary of that code is used for every year. Boundaries change rarely, but when a new municipality is split off, the statistics of the years before the split covered the old, larger area.' ],
+    nass => [ 'US Census TIGERweb counties', 'https://tigerweb.geo.census.gov', 'current boundaries', sub { 'us_counties_' . substr($_[0], 0, 2) . '.json' },
+              'Matched by the 5-digit county FIPS code; the current county boundary is used for every year.' ],
+    eurostat => [ 'Eurostat GISCO NUTS regions', 'https://ec.europa.eu/eurostat/web/gisco', 'NUTS 2021', sub { 'nuts2_2021.geojson' },
+                  'Matched by the NUTS 2 code (2021 version) for every year; statistics published under an older NUTS version are matched by code only.' ],
+    harveststat => [ 'FEWS NET administrative units (HarvestStat Africa)', 'https://github.com/HarvestStat/HarvestStat-Africa', 'v1.2', sub { 'hvstat_africa_boundary.geojson' },
+                     'HarvestStat gives each yield with the unit it was reported for; that unit\'s boundary is used.' ],
+    fao => [ 'Eurostat GISCO countries', 'https://ec.europa.eu/eurostat/web/gisco', '2020', sub { 'gisco_countries.geojson' },
+             'National: the whole country, for every year.' ],
+);
+
+sub boundary_info {
+    my ($self, $p, $code) = @_;
+    my $b = $BOUNDARY{$p} or return;
+    my $file = $b->[3]->($code);
+    my $f = $self->_cache($file);
+    my $fetched = -e $f ? do { my @t = gmtime((stat $f)[9]); sprintf('%04d-%02d-%02d', $t[5] + 1900, $t[4] + 1, $t[3]) } : undef;
+    return { source => $b->[0], url => $b->[1], version => $b->[2], file => $file, fetched => $fetched, years => $b->[4] };
+}
+
 =head2 lookup
 
 Args: { lon, lat, species, country (name), year (of the season), no_download }.
