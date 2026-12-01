@@ -414,6 +414,16 @@ sub _retrieve_number_of_insertions {
 sub store {
     my $self = shift;
 
+    # Check the parents before anything is written, so a bad name leaves the saved links in place.
+    for my $name (grep { $_ } $self->mother_accession, $self->father_accession) {
+        my $parent = $self->schema->resultset('Stock::Stock')->find({ uniquename => $name });
+        die { parent_error => "Parent accession not found: $name" } unless $parent;
+        next unless $self->stock_id;
+        my $error = CXGN::Stock->parent_cycle_error($self->schema, $self->stock_id,
+            $parent->stock_id, $self->uniquename, $name);
+        die { parent_error => $error } if $error;
+    }
+
     print STDERR "storing: UNIQUENAME=".$self->uniquename()."\n";
 
     my $id = $self->SUPER::store();
