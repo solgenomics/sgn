@@ -4,6 +4,7 @@ $programs
 $roles
 $user_id
 $is_curator => undef
+$breeding_program_serial_numbers => undef
 </%args>
 
 <%perl>
@@ -41,7 +42,7 @@ $is_curator => undef
     </&>
 
     <&| /page/info_section.mas, title=>"Transformations" , collapsible=>1, collapsed=>0, subtitle=> $subtitle &>
-    <& /transformation/transformation_project_tree.mas, user_id=>$user_id, locations=>$locations, programs=>$programs, roles=>$roles,  &>
+    <& /transformation/transformation_project_tree.mas, user_id=>$user_id, locations=>$locations, programs=>$programs, roles=>$roles, breeding_program_serial_numbers=>$breeding_program_serial_numbers  &>
     </&>
 </div>
 
