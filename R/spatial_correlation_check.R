@@ -161,7 +161,7 @@ for (i in 1:length(userResponse)) {
         quality <- "too much missing data"
         Moran_pvalue <- NA
         spatial_correction_needed <- "NO"
-    } else if (quality_summary$outliers > 10) {
+    } else if (quality_summary$outliers > max(10, 0.01 * sum(!is.na(userPheno[[userResponse[i]]])))) {
         quality <- "too many outliers"
         Moran_pvalue <- NA
         spatial_correction_needed <- "NO"
