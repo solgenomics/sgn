@@ -38,6 +38,7 @@ use CXGN::Cross;
 use Bio::Chado::Schema;
 
 use Scalar::Util qw(looks_like_number);
+use HTML::Entities qw(encode_entities);
 use DateTime;
 use SGN::Model::Cvterm;
 use CXGN::People::Person;
@@ -2082,9 +2083,9 @@ sub get_trial_related_stock:Chained('/stock/get_stock') PathPart('datatables/tri
         my $url;
 
         if ($cvterm_name eq 'cross') {
-            $url = qq{<a href = "/cross/$stock_id">$stock_name</a>};
+            $url = qq{<a href = "/cross/$stock_id">}.encode_entities($stock_name).qq{</a>};
         } else {
-            $url = qq{<a href = "/stock/$stock_id/view">$stock_name</a>};
+            $url = qq{<a href = "/stock/$stock_id/view">}.encode_entities($stock_name).qq{</a>};
         }
 
         if ($cvterm_name eq 'accession') {
@@ -2144,7 +2145,7 @@ sub get_progenies:Chained('/stock/get_stock') PathPart('datatables/progenies') A
 
 	if (! $cross_type) { $cross_type = 'unspecified'; }
 
-	push @stocks, [$cvterm_name, $cross_type, qq{<a href = "/stock/$stock_id/view">$stock_name</a>}, $stock_name ];
+	push @stocks, [$cvterm_name, $cross_type, qq{<a href = "/stock/$stock_id/view">}.encode_entities($stock_name).qq{</a>}, $stock_name ];
     }
 
     $c->stash->{rest}={data=>\@stocks};
@@ -2168,9 +2169,9 @@ sub get_siblings:Chained('/stock/get_stock') PathPart('datatables/siblings') Arg
             my ($female_parent_id, $female_parent_name, $male_parent_id, $male_parent_name, $sibling_id, $sibling_name, $cross_type) = @$sib;
             if ($sibling_id != $stock_id) {
                 push @siblings, [
-		    qq{<a href="/stock/$sibling_id/view">$sibling_name</a>},
-		    qq{<a href="/stock/$female_parent_id/view">$female_parent_name</a>},
-		    qq{<a href="/stock/$male_parent_id/view">$male_parent_name</a>},
+		    qq{<a href="/stock/$sibling_id/view">}.encode_entities($sibling_name).qq{</a>},
+		    qq{<a href="/stock/$female_parent_id/view">}.encode_entities($female_parent_name).qq{</a>},
+		    qq{<a href="/stock/$male_parent_id/view">}.encode_entities($male_parent_name).qq{</a>},
 		    $cross_type,
 		    $sibling_name ];
             }
@@ -2192,9 +2193,9 @@ sub get_parents :Chained('/stock/get_stock') PathPart('datatables/parents') Args
     my $male_parent = $parents->{'father'};
     my $male_parent_id = $parents->{'father_id'};
 
-    my $female_parent_link = qq { <a href="/stock/$female_parent_id/view">$female_parent</a> };
+    my $female_parent_link = qq { <a href="/stock/$female_parent_id/view">}.encode_entities($female_parent).qq{</a> };
 
-    my $male_parent_link = qq { <a href="/stock/$male_parent_id/view">$male_parent</a> };
+    my $male_parent_link = qq { <a href="/stock/$male_parent_id/view">}.encode_entities($male_parent).qq{</a> };
 
     my $cross_type = $parents->{'cross_type'};
 
@@ -2220,7 +2221,7 @@ sub get_group_and_member:Chained('/stock/get_stock') PathPart('datatables/group_
         if ($cvterm_name eq "cross"){
             push @group, [qq{<a href=\"/cross/$stock_id\">$stock_name</a>}, $cvterm_name, $stock_name];
         } else {
-            push @group, [qq{<a href = "/stock/$stock_id/view">$stock_name</a>}, $cvterm_name, $stock_name];
+            push @group, [qq{<a href = "/stock/$stock_id/view">}.encode_entities($stock_name).qq{</a>}, $cvterm_name, $stock_name];
         }
     }
 
@@ -2242,7 +2243,7 @@ sub get_stock_for_tissue:Chained('/stock/get_stock') PathPart('datatables/stock_
 
       my ($stock_id, $stock_name, $cvterm_name) = @$r;
 
-      push @stocks, [$cvterm_name, qq{<a href = "/stock/$stock_id/view">$stock_name</a>}, $stock_name];
+      push @stocks, [$cvterm_name, qq{<a href = "/stock/$stock_id/view">}.encode_entities($stock_name).qq{</a>}, $stock_name];
     }
 
     $c->stash->{rest}={data=>\@stocks};
@@ -2261,7 +2262,7 @@ sub get_plot_plant_related_seedlots:Chained('/stock/get_stock') PathPart('datata
     my @stocks;
     foreach my $r (@$result){
         my ($transaction_type, $stock_type, $stock_id, $stock_name) = @$r;
-        push @stocks, [$transaction_type, $stock_type, qq{<a href = "/breeders/seedlot/$stock_id">$stock_name</a>}, $stock_name];
+        push @stocks, [$transaction_type, $stock_type, qq{<a href = "/breeders/seedlot/$stock_id">}.encode_entities($stock_name).qq{</a>}, $stock_name];
     }
 
     $c->stash->{rest}={data=>\@stocks};
@@ -2398,9 +2399,9 @@ sub get_accessions_with_pedigree_GET {
     my @accessions_with_pedigree;
     foreach my $accession_info (@$result){
         my ($female_id, $female_name, $male_id, $male_name, $accession_id, $accession_name, $cross_type) =@$accession_info;
-        push @accessions_with_pedigree, [ qq{<a href="/stock/$accession_id/view">$accession_name</a>},
-            qq{<a href="/stock/$female_id/view">$female_name</a>},
-            qq{<a href="/stock/$male_id/view">$male_name</a>}, $cross_type, $accession_name ];
+        push @accessions_with_pedigree, [ qq{<a href="/stock/$accession_id/view">}.encode_entities($accession_name).qq{</a>},
+            qq{<a href="/stock/$female_id/view">}.encode_entities($female_name).qq{</a>},
+            qq{<a href="/stock/$male_id/view">}.encode_entities($male_name).qq{</a>}, $cross_type, $accession_name ];
     }
     print STDERR "ACCESSIONS =".Dumper(\@accessions_with_pedigree)."\n";
     $c->stash->{rest} = { data => \@accessions_with_pedigree };
@@ -2435,14 +2436,14 @@ sub get_accessions_missing_pedigree_GET {
                 my $first_name = $each_owner->[2];
                 my $last_name = $each_owner->[3];
                 my $name = $first_name." ".$last_name;
-                my $each_owner_link = qq{<a href="/solpeople/personal-info.pl?sp_person_id=$owner_id">$name</a>};
+                my $each_owner_link = qq{<a href="/solpeople/personal-info.pl?sp_person_id=$owner_id">}.encode_entities($name).qq{</a>};
                 push @owners, $each_owner_link,
             }
             $owner_link = join(",",@owners);
             print STDERR "OWNER LINK =".Dumper($owner_link)."\n";
 
         }
-        push @accessions_missing_pedigree, [ qq{<a href="/stock/$accession_id/view">$accession_name</a>}, $owner_link, $accession_name],
+        push @accessions_missing_pedigree, [ qq{<a href="/stock/$accession_id/view">}.encode_entities($accession_name).qq{</a>}, $owner_link, $accession_name],
     }
 
     $c->stash->{rest} = {data => \@accessions_missing_pedigree};
@@ -3111,9 +3112,9 @@ sub get_stock_related_seedlots :Path('/ajax/stock/stock_related_seedlots') :Args
         my $cross_stock_id = $seedlot->{cross_stock_id};
         my $cross_name = $seedlot->{cross_name};
         if ($accession_stock_id) {
-            $content_html = qq{<a href="/stock/$accession_stock_id/view">$accession_name</a>};
+            $content_html = qq{<a href="/stock/$accession_stock_id/view">}.encode_entities($accession_name).qq{</a>};
         } elsif ($cross_stock_id) {
-            $content_html = qq{<a href = "/cross/$cross_stock_id">$cross_name</a>}
+            $content_html = qq{<a href = "/cross/$cross_stock_id">}.encode_entities($cross_name).qq{</a>}
         }
 
         push @stock_seedlots, {
