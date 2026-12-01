@@ -46,8 +46,9 @@ function get_remove_parents_list(stock_id) {
 	url : '/ajax/stock/parents?stock_id='+stock_id,
 	success: function(response) {
 	    var html = "";
-	    for (var n=0; n<response.parents.length; n++) {
-		html += response.parents[n][1]+ '&nbsp;&nbsp;<a href="javascript:remove_parents('+response.stock_id+','+ response.parents[n][0]+');" ><font color="red" >X</font></a><br /><br />';
+	    for (var n=0; n<response.relationships.length; n++) {
+		var parent = response.relationships[n];
+		html += jQuery('<span>').text(parent.parent_name).html() + ' (' + parent.parent_type + ')&nbsp;&nbsp;<a href="javascript:remove_parents('+response.stock_id+','+ parent.parent_id+ ',\'' + parent.parent_type + '\');" ><font color="red" >X</font></a><br /><br />';
 
 	    }
 
@@ -60,13 +61,13 @@ function get_remove_parents_list(stock_id) {
 
 }
 
-function remove_parents(stock_id, parent_id) {
+function remove_parents(stock_id, parent_id, parent_type) {
     var yes = confirm("Are you sure you want to remove this parent?");
     if (yes) {
 	jQuery.ajax( {
 	    url: '/ajax/stock/parent/remove',
 	    type: 'POST',
-	    data: { 'stock_id' : stock_id, 'parent_id' : parent_id },
+	    data: { 'stock_id' : stock_id, 'parent_id' : parent_id, 'parent_type' : parent_type },
 	    success : function(response) {
 		if (response.error) {
 		    alert(response.error);
