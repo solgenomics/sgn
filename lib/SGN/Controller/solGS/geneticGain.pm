@@ -187,7 +187,7 @@ sub boxplot_id {
     }
 
     $c->stash->{boxplot_id} =
-      "${training_pop_id}_${selection_pop_id}_${trait_id}-${protocol_id}";
+      "${training_pop_id}-${selection_pop_id}-${trait_id}-GP-${protocol_id}";
 
 }
 

@@ -313,7 +313,7 @@ sub analysis_report_file {
 
         if ($analysis_type =~ /selection_prediction/) 
         {     
-            $pop_id .= "_" . $c->stash->{selection_pop_id};
+            $pop_id .= "-" . $c->stash->{selection_pop_id};
         }
 
         $file_id  = "${pop_id}-${trait_abbr}-GP-${protocol_id}";

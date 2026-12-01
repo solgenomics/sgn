@@ -657,7 +657,7 @@ sub output_files {
     );
 
     my $name = "output_files_${trait_abbr}_${training_pop_id}";
-    $name .= "_${selection_pop_id}" if $selection_pop_id;
+    $name .= "-${selection_pop_id}" if $selection_pop_id;
     my $temp_dir = $c->controller('solGS::Files')->solgs_tempfiles_dir($c);
     my $tempfile =
       $c->controller('solGS::Files')->create_tempfile( $temp_dir, $name );
