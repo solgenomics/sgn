@@ -530,7 +530,7 @@ sub anova_input_files {
     my $file_list = join( "\t", $pheno_file, $traits_file, $metadata_file );
 
     my $tmp_dir = $self->anova_trial_temp_dir($c, $trial_id);;
-    my $name    = "anova_input_files_${trial_id}_${trait_id}";
+    my $name    = "anova_input_files_${trial_id}-${trait_id}";
     my $tempfile =
       $c->controller('solGS::Files')->create_tempfile( $tmp_dir, $name );
     write_file( $tempfile, { binmode => ':utf8' }, $file_list );
@@ -579,7 +579,7 @@ sub anova_output_files {
     );
 
     my $tmp_dir = $self->anova_trial_temp_dir($c, $trial_id);
-    my $name    = "anova_output_files_${trial_id}_${trait_id}";
+    my $name    = "anova_output_files_${trial_id}-${trait_id}";
     my $tempfile =
       $c->controller('solGS::Files')->create_tempfile( $tmp_dir, $name );
     write_file( $tempfile, { binmode => ':utf8' }, $file_list );
@@ -597,8 +597,8 @@ sub anova_table_file {
     my $cache_dir = $self->anova_trial_cache_dir($c, $trial_id);
 
     my $cache_data = {
-        key       => "anova_table_html_${trial_id}_${trait_id}",
-        file      => "anova_table_html_${trial_id}_${trait_id}",
+        key       => "anova_table_html_${trial_id}-${trait_id}",
+        file      => "anova_table_html_${trial_id}-${trait_id}",
         ext       => 'html',
         stash_key => "anova_table_html_file",
         cache_dir => $cache_dir
@@ -607,8 +607,8 @@ sub anova_table_file {
     $c->controller('solGS::Files')->cache_file( $c, $cache_data );
 
     $cache_data = {
-        key       => "anova_table_txt_${trial_id}_${trait_id}",
-        file      => "anova_table_txt_${trial_id}_${trait_id}",
+        key       => "anova_table_txt_${trial_id}-${trait_id}",
+        file      => "anova_table_txt_${trial_id}-${trait_id}",
         ext       => 'txt',
         stash_key => "anova_table_txt_file",
         cache_dir => $cache_dir
@@ -627,8 +627,8 @@ sub anova_diagnostics_file {
     my $cache_dir = $self->anova_trial_cache_dir($c, $trial_id);
 
     my $cache_data = {
-        key       => "anova_diagnosics_${trial_id}_${trait_id}",
-        file      => "anova_diagnostics_${trial_id}_${trait_id}",
+        key       => "anova_diagnosics_${trial_id}-${trait_id}",
+        file      => "anova_diagnostics_${trial_id}-${trait_id}",
         ext       => '.png',
         stash_key => "anova_diagnostics_file",
         cache_dir => $cache_dir
@@ -647,8 +647,8 @@ sub anova_model_file {
     my $cache_dir = $self->anova_trial_cache_dir($c, $trial_id);
 
     my $cache_data = {
-        key       => "anova_model_${trial_id}_${trait_id}",
-        file      => "anova_model_${trial_id}_${trait_id}",
+        key       => "anova_model_${trial_id}-${trait_id}",
+        file      => "anova_model_${trial_id}-${trait_id}",
         stash_key => "anova_model_file",
         cache_dir => $cache_dir
     };
@@ -663,7 +663,7 @@ sub anova_error_file {
     my $trial_id = $c->stash->{trial_id};
     my $trait_id = $c->stash->{trait_id};
 
-    my $file_id = "${trial_id}_${trait_id}";
+    my $file_id = "${trial_id}-${trait_id}";
     
     my $cache_dir = $self->anova_trial_cache_dir($c, $trial_id);
 
@@ -687,8 +687,8 @@ sub adj_means_file {
     my $cache_dir = $self->anova_trial_cache_dir($c, $trial_id);
 
     my $cache_data = {
-        key       => "adj_means_${trial_id}_${trait_id}",
-        file      => "adj_means_${trial_id}_${trait_id}",
+        key       => "adj_means_${trial_id}-${trait_id}",
+        file      => "adj_means_${trial_id}-${trait_id}",
         stash_key => "adj_means_file",
         cache_dir => $cache_dir
     };

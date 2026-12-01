@@ -1227,7 +1227,7 @@ sub combined_pops_gs_input_files {
     my $input_file =
       $c->controller('solGS::Files')
       ->create_tempfile( $temp_dir,
-        "input_files_${trait_abbr}_${training_pop_id}" );
+        "input_files_${trait_abbr}-${training_pop_id}" );
     write_file( $input_file, { binmode => ':utf8' }, $input_files );
 
     $c->stash->{combined_pops_gs_input_files} = $input_file;
@@ -1447,13 +1447,13 @@ sub combine_trait_data_input {
     my $tempfile_input =
       $c->controller('solGS::Files')
       ->create_tempfile( $temp_dir,
-        "input_files_${trait_abbr}_${combo_pops_id}_combine" );
+        "input_files_${trait_abbr}-${combo_pops_id}-combine" );
     write_file( $tempfile_input, { binmode => ':utf8' }, $input_files );
 
     my $tempfile_output =
       $c->controller('solGS::Files')
       ->create_tempfile( $temp_dir,
-        "output_files_${trait_abbr}_${combo_pops_id}_combine" );
+        "output_files_${trait_abbr}-${combo_pops_id}-combine" );
     write_file( $tempfile_output, { binmode => ':utf8' }, $output_files );
 
     die "\nCan't call combine populations R script without a trait id."
@@ -1466,7 +1466,7 @@ sub combine_trait_data_input {
     $c->stash->{combine_input_files}  = $tempfile_input;
     $c->stash->{combine_output_files} = $tempfile_output;
     $c->stash->{combine_r_temp_file} =
-      "combine-pops-${combo_pops_id}_${trait_abbr}";
+      "combine-pops-${combo_pops_id}-${trait_abbr}";
 }
 
 sub r_combine_populations {
