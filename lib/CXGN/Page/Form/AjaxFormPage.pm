@@ -1,5 +1,6 @@
 package CXGN::Page::Form::AjaxFormPage;
 
+use CXGN::JSONUtils qw | safe_encode_json |;
 
 =head1 NAME
 
@@ -929,7 +930,7 @@ sub print_json {
     #$self->get_ajax_page()->send_http_header();
     print "Content-type: application/json\n\n";
     print STDERR YAML::Dump(\%results);
-    print encode_json(\%results);
+    print safe_encode_json(\%results);
 }
 
 =head2 send_form_email

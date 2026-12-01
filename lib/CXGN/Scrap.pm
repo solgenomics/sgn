@@ -23,9 +23,10 @@ Deprecated.  Do not use in new code.
 
 use strict;
 use warnings;
-use HTML::Entities ();
+use Data::Dumper;
+use HTML::Entities qw | encode_entities decode_entities |;
 use Carp;
-use CGI ();
+use CGI qw | -utf8 |;
 use File::Path ();
 use JSAN::ServerSide;
 use CatalystX::GlobalContext '$c';
@@ -131,12 +132,13 @@ sub get_upload {
 # (browser) could be capable of sending ALMOST ANYTHING to you as parameters.
 # --john
 sub get_arguments {
-	my($self,@items)=@_;
+    my($self,@items)=@_;
+    print STDERR "ITEMS : ".Dumper(\@items);
 	my @args = map {
 	  my @p = $c->req->param($_);
 	  if(@p > 1) {
 	    carp "WARNING: multiple parameters returned for argument '$_'";
-	    \@p
+	    \@p			# 
 	  }
 	  else {
 	    no warnings 'uninitialized';
@@ -213,7 +215,11 @@ sub jsan_render_includes { '' }
 # handle that yourself using this function which returns a hash (not
 # hash reference)
 sub cgi_params {
-	return CGI->new->Vars;
+    # Under SGN the CGI scripts run through CGI::Compile, which calls
+    # CGI::initialize_globals() on every request and so resets the -utf8
+    # pragma; set it for this call so the values come back as characters
+    local $CGI::PARAM_UTF8 = 1;
+    return CGI->new()->Vars;
 }
 
 # =head2 get_hostname
