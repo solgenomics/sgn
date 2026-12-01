@@ -582,7 +582,8 @@ const VALIDATION_UPLOAD_TYPES = new Set([
     'transcriptomics',
     'genotyping_plate_excel',
     'genotyping_plate_default_android',
-    'genotyping_plate_custom_android'
+    'genotyping_plate_custom_android',
+    'change_accessions'
 ]);
 
 // The longest the tab switch waits for open modals to close before switching anyway, so that a
@@ -1233,8 +1234,11 @@ function display_accession_change_upload_choices() {
     jQuery('#upload_type_choices_div').html(
         '<div id="change_accessions_breeding_program_select_div"></div>' + 
         '<br>' + 
-        '<div id="change_accessions_trial_select_div"></div>' + 
-        '<br>' + 
+        '<div id="change_accessions_trial_select_div"></div>' +
+        '<br>' +
+        '<div class="checkbox"><label><input type="checkbox" id="change_accessions_keep_plot_names" value="1" checked /> Keep the plot names</label></div>' +
+        '<p class="help-block" style="white-space: normal">Keep them while labels with the names are in the field or data was collected with them. Unchecked, plot names that contain the old accession name, or that follow the plot name template of the trial, are updated.</p>' +
+        '<br>' +
         '<button class="btn btn-primary" id="change_accessions_upload_next_btn">Next</button>'
     );
 }
@@ -2187,7 +2191,8 @@ function populate_accession_change_validate_submit_data(event) {
 
     populate_validate_submit_data("change_accessions", file_data, {
         trial_id : trial_id,
-        trial_name : trial_name
+        trial_name : trial_name,
+        keep_plot_names : as_flag(jQuery('#change_accessions_keep_plot_names').prop('checked'))
     });
 }
 
@@ -3121,20 +3126,24 @@ export function submit_upload_job() {
             });
             break;
         case 'change_accessions' :
-            let override = ignore_warnings ? "override" : "check";
+            // The validation is the preview of the change: it shows what the file would change
+            // without changing anything. The change itself is sent by send_upload_commit().
             jQuery.ajax({
-                url : '/ajax/breeders/trial/'+submit_params.additional_args.trial_id+'/change_plot_accessions_using_file/'+override,
+                url : '/ajax/breeders/trial/'+submit_params.additional_args.trial_id+'/change_plot_accessions_using_file/'+(ignore_warnings ? 'override' : 'check'),
+                type : 'POST',
                 data : {
-                    'archived_file_id' : submit_params.file_id
+                    'archived_file_id' : submit_params.file_id,
+                    'preview' : 1,
+                    'keep_plot_names' : as_flag(submit_params.additional_args.keep_plot_names)
                 },
                 success : function(response) {
-                    if (response.error) {
-                        console.log(error);
+                    if (response.error || response.warning) {
+                        console.log(response.error || response.warning);
                     }
                     refresh_upload_tables();
                 },
                 error : function() {
-                    alert("An error occurred uploading gps coordinates. Check console.");
+                    alert("An error occurred previewing plot accession changes. Check console.");
                 }
             });
             break;
@@ -3762,6 +3771,29 @@ function send_upload_commit(job_id) {
                 },
                 error : function() {
                     alert("An error occurred storing the genotyping plate, check console.");
+                    return;
+                }
+            });
+            break;
+        case 'change_accessions' :
+            // The plan digest makes the server refuse to change anything but what the validation
+            // (the preview) showed, for example if the trial was changed in the meantime.
+            jQuery.ajax({
+                url : '/ajax/breeders/trial/'+job.args.additional_args.trial_id+'/change_plot_accessions_using_file/'+(as_flag(job.args.additional_args.ignore_warnings) ? 'override' : 'check'),
+                type : 'POST',
+                data : {
+                    'archived_file_id' : job.args.additional_args.file_id,
+                    'keep_plot_names' : as_flag(job.args.additional_args.keep_plot_names),
+                    'plan_digest' : job.args.additional_args.plan_digest
+                },
+                success : function(response) {
+                    if (response.error || response.warning) {
+                        console.log(response.error || response.warning);
+                    }
+                    refresh_upload_tables();
+                },
+                error : function() {
+                    alert("An error occurred changing plot accessions, check console.");
                     return;
                 }
             });

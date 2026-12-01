@@ -35,8 +35,14 @@ sub generate_spectral_plot : Path('/ajax/Nirs/generate_spectral_plot') : ActionC
 sub generate_spectral_plot_POST : Args(0) {
     my $self = shift;
     my $c = shift;
-    my $dbh = $c->dbc->dbh();
+
     my ($user_id, $user_name, $user_role) = _check_user_login_nirs($c, 0);
+    if (ref($user_id) eq 'HASH') {
+        $c->stash->{rest} = $user_id;
+        return;
+    }
+
+    my $dbh = $c->dbc->dbh();
     my $people_schema = $c->dbic_schema("CXGN::People::Schema", undef, $user_id);
     my $schema = $c->dbic_schema("Bio::Chado::Schema", "sgn_chado", $user_id);
     my $dataset_id = $c->req->param('dataset_id');
@@ -95,9 +101,9 @@ sub generate_spectral_plot_POST : Args(0) {
         print $train_json_outfile $training_data_input_json;
     close($train_json_outfile);
 
-    my $cmd_s = "Rscript ".$c->config->{basepath} . "/R/Nirs/nirs_visualize_spectra.R '$filter_json_filepath' '$output_plot_filepath' ";
+    my $cmd_s = "Rscript ".$c->config->{basepath} . "/R/Nirs/nirs_visualize_spectra.R '$filter_json_filepath' '$output_plot_filepath'  ";
     print STDERR $cmd_s;
-    my $cmd_status = system($cmd_s);
+    my $cmd_status = system($cmd_s." > /dev/null");
 
     $c->stash->{rest} = {figure => $output_plot_filepath_string};
 }
@@ -106,8 +112,14 @@ sub generate_results : Path('/ajax/Nirs/generate_results') : ActionClass('REST')
 sub generate_results_POST : Args(0) {
     my $self = shift;
     my $c = shift;
-    my $dbh = $c->dbc->dbh();
+
     my ($user_id, $user_name, $user_role) = _check_user_login_nirs($c, 'submitter');
+    if (ref($user_id) eq 'HASH') {
+        $c->stash->{rest} = $user_id;
+        return;
+    }
+
+    my $dbh = $c->dbc->dbh();
     my $people_schema = $c->dbic_schema("CXGN::People::Schema", undef, $user_id);
     my $schema = $c->dbic_schema("Bio::Chado::Schema", "sgn_chado", $user_id);
     print STDERR Dumper $c->req->params();
@@ -383,10 +395,11 @@ sub generate_results_POST : Args(0) {
     # $cmd->is_cluster(1);
     # $cmd->wait;
 
+
     # Every argument is quoted: values come from the request or the database, and the job runs the command in bash.
     my $cmd_s = join(" ", "Rscript", shell_quote($c->config->{basepath} . "/R/Nirs/nirs.R", $seltrait, $preprocessing_boolean, $niter_id, $algo_id, $tune_id, $rf_var_imp, $cv_scheme, $train_json_filepath, $test_json_filepath, 'TRUE', $output_model_filepath, $output_table2_filepath, $output_figure2_filepath, $output_table_filepath, $output_figure_filepath));
     print STDERR $cmd_s;
-    my $cmd_status = system($cmd_s);
+    my $cmd_status = system($cmd_s." > /dev/null");
 
     my @aux_files = (
         {
@@ -437,8 +450,14 @@ sub generate_predictions : Path('/ajax/Nirs/generate_predictions') : ActionClass
 sub generate_predictions_POST : Args(0) {
     my $self = shift;
     my $c = shift;
-    my $dbh = $c->dbc->dbh();
+
     my ($user_id, $user_name, $user_role) = _check_user_login_nirs($c, 'submitter');
+    if (ref($user_id) eq 'HASH') {
+        $c->stash->{rest} = $user_id;
+        return;
+    }
+
+    my $dbh = $c->dbc->dbh();
     my $people_schema = $c->dbic_schema("CXGN::People::Schema", undef, $user_id);
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema", undef, $user_id);
     my $phenome_schema = $c->dbic_schema("CXGN::Phenome::Schema", undef, $user_id);
@@ -626,9 +645,10 @@ sub generate_predictions_POST : Args(0) {
     close($train_json_outfile);
 
     my $cmd_s = "Rscript ".$c->config->{basepath} . "/R/Nirs/predict_NIRS.R '$input_json_filepath' '$performance_file' '$model_file' $algorithm '$output_results_filepath' ";
-    print STDERR $cmd_s;
-    my $cmd_status = system($cmd_s);
 
+    my $cmd_status = system($cmd_s." > /dev/null");
+
+    print STDERR "RAN COMMAND: ".$cmd_s;
     my $csv = Text::CSV->new({ sep_char => "," });
     my $time = DateTime->now();
     my $timestamp = $time->ymd()."_".$time->hms();
@@ -701,7 +721,7 @@ sub _check_user_login_nirs {
     if ($session_id){
         my $dbh = $c->dbc->dbh;
         my @user_info = CXGN::Login->new($dbh)->query_from_cookie($session_id);
-        if (!$user_info[0]){
+        if (!$user_info[0] || $user_info[3]){
             $c->stash->{rest} = {error=>'You must be logged in to do this!'}; $c->detach();
         }
         $user_id = $user_info[0];

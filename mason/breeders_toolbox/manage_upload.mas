@@ -22,7 +22,7 @@ $allowed_upload_types => undef
     }
 </%perl>
 
-<& /util/import_javascript.mas, entries => ["job", "upload_factory"], classes => [ 'bootstrap_min.js', 'jquery.iframe-post-form','CXGN.List', 'CXGN.BreedersToolbox.AddTrial','CXGN.BreedersToolbox.UploadTrial','CXGN.BreedersToolbox.Trial', 'CXGN.Trial','CXGN.BreedersToolbox.GenotypingTrial','CXGN.BreedersToolbox.Accessions', 'CXGN.BreedersToolbox.UploadPedigrees','CXGN.BreedersToolbox.Crosses','CXGN.BreedersToolbox.FieldBook','CXGN.BreedersToolbox.UploadPhenotype', 'CXGN.BreedersToolbox.HTMLSelect', 'CXGN.BreederSearch', 'CXGN.Trial','CXGN.TrialTreeFolders' ] &>
+<& /util/import_javascript.mas, entries => ["job", "upload_factory", "trial_accession_change"], classes => [ 'bootstrap_min.js', 'jquery.iframe-post-form','CXGN.List', 'CXGN.BreedersToolbox.AddTrial','CXGN.BreedersToolbox.UploadTrial','CXGN.BreedersToolbox.Trial', 'CXGN.Trial','CXGN.BreedersToolbox.GenotypingTrial','CXGN.BreedersToolbox.Accessions', 'CXGN.BreedersToolbox.UploadPedigrees','CXGN.BreedersToolbox.Crosses','CXGN.BreedersToolbox.FieldBook','CXGN.BreedersToolbox.UploadPhenotype', 'CXGN.BreedersToolbox.HTMLSelect', 'CXGN.BreederSearch', 'CXGN.Trial','CXGN.TrialTreeFolders' ] &>
 
 <& /page/page_title.mas, title=>"Upload Factory" &>
 
@@ -407,6 +407,14 @@ jQuery(document).ready(function(){
         }
         if (job_args?.verify_accessions_report) {
             other = `<p>${format(job_args.verify_accessions_report)}</p>`;
+        }
+        // A plot accession change reports the plan (validation) or what changed (upload) in the
+        // same words as the Change Accessions dialog of the trial page.
+        let accession_change = job_args?.change_accessions_preview || job_args?.change_accessions_summary;
+        if (accession_change) {
+            let planned = !!job_args.change_accessions_preview;
+            let lines = jsMod["trial_accession_change"].summaryLines(accession_change, planned, Infinity);
+            other += `<p style="white-space: pre-wrap">${jsMod["upload_factory"].escape_html(lines.join("\n"))}</p>`;
         }
         jQuery('#report_content_div').html(`${success}${warnings}${errors}${other}`);
     });

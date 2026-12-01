@@ -70,10 +70,11 @@ sub _upload_nirs {
     my $c = shift;
     my $mode = shift;
 
+    my ($user_id, $user_name, $user_type) = _check_user_login($c);
+
     my $schema = $c->dbic_schema("Bio::Chado::Schema");
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
     my $people_schema = $c->dbic_schema("CXGN::People::Schema");
-    my ($user_id, $user_name, $user_type) = _check_user_login($c);
     my @success_status;
     my @error_status;
 
@@ -219,10 +220,11 @@ sub _upload_transcriptomics {
     my $c = shift;
     my $mode = shift;
 
+    my ($user_id, $user_name, $user_type) = _check_user_login($c);
+
     my $schema = $c->dbic_schema("Bio::Chado::Schema");
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
     my $people_schema = $c->dbic_schema("CXGN::People::Schema");
-    my ($user_id, $user_name, $user_type) = _check_user_login($c);
     my @success_status;
     my @error_status;
 
@@ -405,10 +407,11 @@ sub _upload_metabolomics {
     my $c = shift;
     my $mode = shift;
 
+    my ($user_id, $user_name, $user_type) = _check_user_login($c);
+
     my $schema = $c->dbic_schema("Bio::Chado::Schema");
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
     my $people_schema = $c->dbic_schema("CXGN::People::Schema");
-    my ($user_id, $user_name, $user_type) = _check_user_login($c);
     my @success_status;
     my @error_status;
 
@@ -761,11 +764,13 @@ sub high_dimensional_phenotypes_download_file : Path('/ajax/highdimensionalpheno
 sub high_dimensional_phenotypes_download_file_POST : Args(0) {
     my $self = shift;
     my $c = shift;
+
+    my ($user_id, $user_name, $user_type) = _check_user_login($c);
+
     my $schema = $c->dbic_schema("Bio::Chado::Schema");
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
     my $phenome_schema = $c->dbic_schema("CXGN::Phenome::Schema");
     my $people_schema = $c->dbic_schema("CXGN::People::Schema");
-    my ($user_id, $user_name, $user_type) = _check_user_login($c);
     my $error;
 
     my $dataset_id = $c->req->param('dataset_id');
@@ -928,11 +933,13 @@ sub high_dimensional_phenotypes_download_relationship_matrix_file : Path('/ajax/
 sub high_dimensional_phenotypes_download_relationship_matrix_file_POST : Args(0) {
     my $self = shift;
     my $c = shift;
+
+    my ($user_id, $user_name, $user_type) = _check_user_login($c);
+
     my $schema = $c->dbic_schema("Bio::Chado::Schema");
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
     my $phenome_schema = $c->dbic_schema("CXGN::Phenome::Schema");
     my $people_schema = $c->dbic_schema("CXGN::People::Schema");
-    my ($user_id, $user_name, $user_type) = _check_user_login($c);
     my $error;
 
     my $dataset_id = $c->req->param('dataset_id');
@@ -977,7 +984,7 @@ sub _check_user_login {
     if ($session_id){
         my $dbh = $c->dbc->dbh;
         my @user_info = CXGN::Login->new($dbh)->query_from_cookie($session_id);
-        if (!$user_info[0]){
+        if (!$user_info[0] || $user_info[3]){
             $c->stash->{rest} = {error=>'You must be logged in to do this!'};
             $c->detach();
         }

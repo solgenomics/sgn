@@ -1,13 +1,29 @@
+<%args>
+$trial_id => undef
+</%args>
+%# With a trial_id, this describes the file for the Change Accessions dialog of that trial, which
+%# has a layout to download, shows what changes before changing it, and can keep the plot names.
 <div class="well well-sm">
-    <& /help/file_upload_type.mas, type => "Accession exchanges", optional_column => 0 &>
+% if ($trial_id) {
+    <p><b>Correct the trial with a file of what was planted:</b></p>
+    <ol style="padding-left: 20px">
+        <li><a class="btn btn-default btn-sm" id="trial_design_change_accessions_download" href="/breeders/trial/<% $trial_id %>/download/layout?format=xlsx&amp;dataLevel=plots&amp;selected_columns=%7B%22plot_name%22%3A1%2C%22accession_name%22%3A1%2C%22plot_number%22%3A1%2C%22block_number%22%3A1%2C%22rep_number%22%3A1%2C%22row_number%22%3A1%2C%22col_number%22%3A1%2C%22seedlot_name%22%3A1%7D">Download the current layout</a> (by plot number), or <b>Download Plot Order</b> with the planting order and borders in Field Layout Tools (for a trial with row and column numbers).</li>
+        <li>Write what was planted: change accession_name where another accession grows. In a file in planting order, a shift is a cut and paste of accession_name one row down; leave the border rows as they are.</li>
+        <li>Upload the file here, as .xlsx or as CSV with commas (a CSV that Excel saved with semicolons is not read). You see what changes before anything is changed. Plots that already match the file are left as they are, so the same file can be uploaded again while the plot names are kept, and a later correction starts from a new download. The file is kept with the trial (Uploaded Additional Files). Once the trial has phenotypes or seedlots, a curator uploads the file.</li>
+    </ol>
+    <p>Seed transactions follow the packets: a plot that got the packet of another plot takes over its seedlot. A packet that is in no plot any more (for example planted into a border) stays taken from its seedlot; if the seed of a place left empty went back into the seedlot, add it there. After the change, print new labels for the changed plots, and download new Field Book files and phenotyping spreadsheets.</p>
+% }
+    <& /help/file_upload_type.mas, type => "Accession exchanges", optional_column => 1 &>
     <br/>
 
     <div class="panel panel-default">
         <div class="panel-body">
             <b>Header:</b><br>
             The first row (header) must contain the columns 'plot_name' and 'accession_name' or 'cross_unique_id' or 'family_name', depending on the stock type in this trial.<br>
-            An optional additional column, 'new_plot_name' can be added to change the plot names.<br>
-            Alternatively, if a plot name template has been saved in association with this trial, 'new_plot_name' can be left blank and the template will be used to rename the plot.<br>
+            An optional additional column, 'new_plot_name' can be added to change the plot names; the current name keeps it.<br>
+            Without a new name, the old name is replaced where it is a whole part of the plot name, or, if a plot name template has been saved in association with this trial, the template is used to rename the plot.<% $trial_id ? ' Check "Keep the plot names" to keep all names.' : '' %><br>
+            The file can list every plot of the trial, for example the plan as it was planted; plots whose accession does not change are left as they are. Other columns are ignored, and so are rows of a planting order file whose type is not plot (borders and gaps).<br>
+            An optional column 'seedlot_name' names the seedlot a plot was planted from, where it is not the one the plot has now; seed transactions follow the packets without it.<br>
 
             <table style="margin-top: 3%;" class="table table-bordered table-hover">
                 <tbody>
@@ -15,6 +31,7 @@
                 <td>plot_name</td>
                 <td>accession_name</td>
                 <td>new_plot_name (optional)</td>
+                <td>seedlot_name (optional)</td>
                 </tr>
                 </tbody>
             </table>
@@ -23,9 +40,10 @@
     <b>Required columns:</b><br>
     <b>plot_name:</b> name of plot to change the accession for<br>
     <b>accession_name or cross_unique_id or family_name:</b> name of the accession or cross unique id or family name that the plot should be connected to.<br>
-    <br><b>Optional column:</b><br>
+    <br><b>Optional columns:</b><br>
     <b>new_plot_name:</b> new name for plot.<br>
+    <b>seedlot_name:</b> the seedlot the plot was planted from, where it is another one than now (a plot without a seed transaction gets one with Upload Seedlots Planted In Trial).<br>
     <div class="list-group-item-warning" >
-        <p><i>Warning: the new plot name will replace the old plot name in subplots, plants, and tissue samples if possible. If a plot name template is saved in association with this trial, it will be used to rename the plot unless a new plot name is manually specified. Changing plot accessions/cross_unique_ids/family_names may change plot replicate numbers. You may need to reprint labels after the changes are applied.</i></p>
+        <p><i>Warning: the new plot name will replace the old plot name in subplots, plants, and tissue samples if possible. Plot numbers and blocks are kept; when an accession gains or loses plots, its replicates are numbered again by plot number, in every design; check plots follow their accessions. Phenotypes stay with their plots. You may need to reprint labels after the changes are applied.</i></p>
     </div>
 </div>
