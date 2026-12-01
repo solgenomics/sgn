@@ -100,8 +100,8 @@ sub search {
     my @and_wheres;
 
     if (scalar(@trait_ids)>0){
-        my $trait_ids_sql = join ',', @trait_ids;
-        push @and_wheres, "cvterm.cvterm_id IN ($trait_ids_sql)";
+        my $trait_ids_sql = join ',', grep { _is_db_id($_) } @trait_ids;
+        push @and_wheres, $trait_ids_sql ? "cvterm.cvterm_id IN ($trait_ids_sql)" : '1=0';
     }
     if (scalar(@cvterm_names)>0){
         my @quotedNames;
@@ -111,12 +111,15 @@ sub search {
         push @and_wheres, "cvterm.name IN ($cvterm_names_sql)";
     }
     if (scalar(@trait_dbids)>0){
-        my $trait_ids_sql = join ',', @trait_dbids;
-        push @and_wheres, "cvterm.cvterm_id IN ($trait_ids_sql)";
+        my $trait_ids_sql = join ',', grep { _is_db_id($_) } @trait_dbids;
+        push @and_wheres, $trait_ids_sql ? "cvterm.cvterm_id IN ($trait_ids_sql)" : '1=0';
     }
+    # The query text is built here and run by get_query(), so request values are
+    # quoted by the database driver, never put in as they came.
+    my $dbh = $self->bcs_schema->storage->dbh();
     if (scalar(@db_ids)>0){
         foreach (@db_ids){
-            push @and_wheres, "db.db_id = '$_'";
+            push @and_wheres, _is_db_id($_) ? "db.db_id = $_" : '1=0';
         }
     }
 
@@ -127,8 +130,8 @@ sub search {
         if (scalar(@dbxref_ids)>0){
             foreach (@dbxref_ids) {
                 my ($db_name,$acc) = split(/:/, $_); 
-                push @dbxrefid_where, "dbxref.accession = '$acc'";
-                push @dbxrefid_where, "db.name = '$db_name'";
+                push @dbxrefid_where, "dbxref.accession = " . $dbh->quote($acc);
+                push @dbxrefid_where, "db.name = " . $dbh->quote($db_name);
             }
         }
         if(scalar(@dbxrefid_where)>0) {
@@ -139,9 +142,9 @@ sub search {
         my @dbxref_term_where;
         if (scalar(@dbxref_terms)>0) {
             foreach (@dbxref_terms) {
-                push @dbxref_term_where, "db.name = '$_'";
-                push @dbxref_term_where, "db.description = '$_'";
-                push @dbxref_term_where, "db.url = '$_'";
+                push @dbxref_term_where, "db.name = " . $dbh->quote($_);
+                push @dbxref_term_where, "db.description = " . $dbh->quote($_);
+                push @dbxref_term_where, "db.url = " . $dbh->quote($_);
             }
         }
         if(scalar(@dbxref_term_where)>0) {
@@ -176,7 +179,7 @@ sub search {
     if (scalar(@datatypes)>0){
         $join = 'JOIN cvtermprop on (cvterm.cvterm_id=cvtermprop.cvterm_id)';
         foreach (@datatypes){
-            push @and_wheres, "cvtermprop.value = '$_'";
+            push @and_wheres, "cvtermprop.value = " . $dbh->quote($_);
         }
     }
 
@@ -599,6 +602,12 @@ sub _construct_variable_response {
             traitPUI => undef,
         }
     }
+}
+
+# A database id from the request: a positive integer that fits a Postgres int.
+sub _is_db_id {
+    my $value = shift;
+    return defined($value) && !ref($value) && $value =~ /\A[1-9][0-9]{0,8}\z/;
 }
 
 1;
