@@ -289,6 +289,7 @@ sub _get_available_stocks {
 
     my %accessions_crosses_hash;
     my %accessions_crosses_populations_hash;
+    my %stock_synonyms;
     my $q = "SELECT stock.uniquename, stock.type_id, stock.stock_id, stock.organism_id, stockprop.value, stockprop.type_id FROM stock LEFT JOIN stockprop USING(stock_id) WHERE stock.type_id=$accession_cvterm OR stock.type_id=$population_cvterm OR stock.type_id=$cross_cvterm OR stock.type_id=$vector_construct_cvterm_id";
     my $h = $schema->storage->dbh()->prepare($q);
     $h->execute();
@@ -299,10 +300,14 @@ sub _get_available_stocks {
         $accessions_crosses_populations_hash{$uniquename} = [$stock_id, $organism_id];
         if ($type_id){
             if ($type_id == $synonym_type_id){
-                $accessions_crosses_hash{$synonym} = [$stock_id, $organism_id];
-                $accessions_crosses_populations_hash{$synonym} = [$stock_id, $organism_id];
+                $stock_synonyms{$synonym} = [$stock_id, $organism_id];
             }
         }
+    }
+    foreach my $synonym (keys %stock_synonyms) {
+        next if exists $accessions_crosses_populations_hash{$synonym};
+        $accessions_crosses_hash{$synonym} = $stock_synonyms{$synonym};
+        $accessions_crosses_populations_hash{$synonym} = $stock_synonyms{$synonym};
     }
     return (\%accessions_crosses_hash, \%accessions_crosses_populations_hash);
 }
