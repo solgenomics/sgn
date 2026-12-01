@@ -29,6 +29,10 @@ $stock_id - the id of the stock for which pedigree information will be displayed
 $stock_id
 </%args>
 
+<%once>
+use CXGN::Stock;
+</%once>
+
 <style>
 .ui-autocomplete {
     z-index: 2147483647;
@@ -41,126 +45,48 @@ $stock_id
 }
 </style>
 
-<div class="modal fade" id="add_parent_dialog" name="add_parent_dialog" tabindex="-1" role="dialog" aria-labelledby="addParentDialog">
+<div class="modal fade" id="add_parent_dialog" tabindex="-1" role="dialog" aria-labelledby="addParentDialog">
     <div class="modal-dialog" role="document">
         <div class="modal-content">
             <div class="modal-header" style="text-align: center">
                 <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
-                <h4 class="modal-title" id="addParentDialog">Add Parent</h4>
+                <h4 class="modal-title" id="addParentDialog">Edit Parents</h4>
             </div>
             <div class="modal-body">
-                <div class="container-fluid">
-
-                    <form class="form-horizontal" role="form" method="post" id="add_parent_dialog_form" name="add_parent_dialog_form">
-                        <div class="form-group">
-                            <label class="col-sm-3 control-label">Stock Name: </label>
-                            <div class="col-sm-9" >
-                                <input name="stock_autocomplete" id="stock_autocomplete" class="form-control" type="text" />
-                            </div>
+                <form class="form-horizontal" method="post" id="add_parent_dialog_form" data-stock-id="<% $stock_id | h %>">
+% for my $role (qw(female male)) {
+                    <div class="form-group">
+                        <label for="add_parent_<% $role %>" class="col-sm-3 control-label"><% ucfirst $role %> Parent</label>
+                        <div class="col-sm-9">
+                            <input id="add_parent_<% $role %>" class="form-control" type="text" autocomplete="off" />
                         </div>
-                        <div class="form-group">
-                            <label class="col-sm-3 control-label">Parent is: </label>
-                            <div class="col-sm-9" >
-                                <input type="radio" id="female" name="parent_type" value="female" checked="1"  /> female<br />
-                                <input type="radio" id="male" name="parent_type" value="male" /> male<br />
-                            </div>
+                    </div>
+% }
+                    <div class="form-group">
+                        <label for="add_parent_cross_type" class="col-sm-3 control-label">Cross Type</label>
+                        <div class="col-sm-9">
+                            <select class="form-control" id="add_parent_cross_type">
+                                <option value="">Unspecified</option>
+% for my $type (CXGN::Stock->parent_cross_types) {
+%     my $label = {open => 'open pollinated'}->{$type} || $type =~ s/_/ /gr;
+                                <option value="<% $type %>"><% $label %></option>
+% }
+                            </select>
                         </div>
-                        <div class="form-group" id="add_parent_cross_type_div">
-                            <label class="col-sm-3 control-label">Cross Type: </label>
-                            <div class="col-sm-9" >
-                                <select class="form-control" id="add_parent_cross_type">
-                                    <option value="biparental">biparental</option>
-                                    <option value="self">self</option>
-                                    <option value="open">open pollinated</option>
-                                    <option value="sib">sib</option>
-                                    <option value="reselected">reselected</option>
-                                    <option value="bulk">bulk</option>
-                                    <option value="bulk_self">bulk selfed</option>
-                                    <option value="bulk_open">bulk and open pollinated</option>
-                                    <option value="doubled_haploid">doubled haploid</option>
-				    <option value="dihaploid_induction">dihaploid induction</option>
-                                    <option value="polycross">polycross</option>
-                                    <option value="reciprocal">reciprocal</option>
-                                    <option value="multicross">multicross</option>
-                                </select>
-                            </div>
-                        </div>
-                    </form>
-
-                </div>
+                    </div>
+                    <div id="replace_saved_parents_option" class="checkbox" hidden>
+                        <label><input type="checkbox" id="replace_saved_parents" /> <span id="replace_saved_parents_label"></span></label>
+                    </div>
+                    <p id="add_parent_error" class="text-danger" role="alert"></p>
+                </form>
             </div>
             <div class="modal-footer">
-                <button id="close_add_parent_dialog" type="button" class="btn btn-default" data-dismiss="modal">Close</button>
-                <button type="button" class="btn btn-primary" name="add_parent_submit" id="add_parent_submit" title="Save Parent">Save</button>
+                <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
+                <button type="submit" form="add_parent_dialog_form" class="btn btn-primary" id="add_parent_submit" disabled>Save</button>
             </div>
         </div>
     </div>
 </div>
-
-<script>
-
-    jQuery('#add_parent_submit').click(function(){
-        associate_parent();
-    });
-
-    jQuery("#add_parent_link").click( function () {
-        jQuery("#add_parent_dialog" ).modal("show");
-    });
-
-    jQuery("#stock_autocomplete").autocomplete({
-        source: '/ajax/stock/accession_autocomplete'
-    });
-
-    jQuery('input:radio[name="parent_type"]').change(function(){
-        var type = jQuery("input:radio[name='parent_type']:checked").val();
-        if(type == 'female'){
-            jQuery('#add_parent_cross_type_div').show();
-        } else {
-            jQuery('#add_parent_cross_type_div').hide();
-            jQuery('#add_parent_cross_type').val('');
-        }
-    });
-
-    function associate_parent() {
-      var parentType = "";
-      parentType = jQuery("#add_parent_dialog").find("input:checked").val();
-      //alert("PARENTTYPE="+parentType);
-      var parentName = jQuery("#stock_autocomplete").val();
-      //alert("Parent name = "+parentName);
-
-      if (!parentName) { alert("We need a name here, sorry!"); return; }
-
-      var cross_type = jQuery('#add_parent_cross_type').val();
-      //alert(cross_type);
-
-      var stock_id = "<% $stock_id %>";
-      jQuery.ajax({
-        url: '/ajax/stock/add_stock_parent',
-        dataType: "json",
-        type: 'POST',
-        async: false,
-        data: 'stock_id='+stock_id+'&parent_name='+parentName+'&parent_type='+parentType+'&cross_type='+cross_type,
-        error: function(response) {
-            alert("An error occurred. Please try again later!"+response);
-        },
-        parseerror: function(response) {
-            alert("A parse error occurred. Please try again."+response);
-        },
-        success: function(response) {
-          if (response.error) { alert(response.error); }
-          else {
-            alert("The parent has been added.");
-            jQuery("#add_parent_dialog").modal("hide");
-            document.location.reload(); // reload the entire page, because pedigree info is in several places.
-          }
-        },
-      });
-
-
-   }
-
-</script>
-
 
 <& /util/import_javascript.mas, classes => [ 'jqueryui' ] &>
 
