@@ -1692,6 +1692,183 @@ sub add_parent {
 }
 
 
+=head2 parent_stock_types($role)
+
+Stock types accepted for a new link in the paired parents dialog.
+
+=cut
+
+sub parent_stock_types {
+    my ($class, $role) = @_;
+    return qw(accession cross) if $role eq 'female';
+    return 'accession' if $role eq 'male';
+    return;
+}
+
+=head2 parent_candidates($schema, $role, $name, $autocomplete)
+
+Find eligible stocks by uniquename or exact synonym, with exact uniquenames first.
+Autocomplete also includes partial uniquename matches.
+
+=cut
+
+sub parent_candidates {
+    my ($class, $schema, $role, $name, $autocomplete) = @_;
+    my @types = $class->parent_stock_types($role);
+    my $synonym_type = SGN::Model::Cvterm->get_cvterm_row($schema, 'stock_synonym', 'stock_property')->cvterm_id();
+    my $synonyms = $schema->resultset('Stock::Stockprop')->search({ type_id => $synonym_type, value => $name })
+        ->get_column('stock_id')->as_query;
+    my @matches = ({ 'me.uniquename' => $name }, { 'me.stock_id' => { -in => $synonyms } });
+    if ($autocomplete) {
+        (my $pattern = $name) =~ s/([%_\\])/\\$1/g;
+        push @matches, { 'me.uniquename' => { -ilike => '%'.$pattern.'%' } };
+    }
+    return $schema->resultset('Stock::Stock')->search({
+        'cv.name' => 'stock_type', 'type.name' => { -in => \@types }, 'me.is_obsolete' => 0,
+        -or => \@matches,
+    }, {
+        order_by => [\['CASE WHEN me.uniquename = ? THEN 0 ELSE 1 END', $name], 'me.uniquename', 'me.stock_id'],
+        ($autocomplete ? (
+            join => [{ type => 'cv' }, 'organism'],
+            '+select' => ['type.name', 'organism.species'],
+            '+as' => ['parent_stock_type', 'parent_species'],
+            rows => 20,
+        ) : (join => { type => 'cv' })),
+    });
+}
+
+=head2 paired_parent_links()
+
+Return the direct female and male relationship resultset for this stock.
+
+=cut
+
+sub paired_parent_links {
+    my ($self) = @_;
+    return $self->schema->resultset('Stock::StockRelationship')->search({
+        'me.object_id' => $self->stock_id,
+        'cv.name' => 'stock_relationship',
+        'type.name' => { -in => [qw(female_parent male_parent)] },
+    }, { join => { type => 'cv' }, prefetch => 'subject' });
+}
+
+=head2 add_parents($parents, $cross_type, $expected)
+
+Save paired parents in one transaction. Each role in $parents may supply an
+id or a name. $expected gives the reviewed parent IDs for confirmed replacements.
+Return a validation message on refusal and let database exceptions propagate.
+
+=cut
+
+sub add_parents {
+    my ($self, $parents, $cross_type, $expected) = @_;
+    $expected ||= {};
+    my $schema = $self->schema;
+    my $error = $schema->txn_do(sub {
+        my $child = $schema->resultset('Stock::Stock')->find($self->stock_id, { for => 'update' });
+        return 'Accession was not found.' unless $child && $child->type->name eq 'accession'
+            && $child->type->cv->name eq 'stock_type';
+
+        my %existing;
+        for my $link ($self->paired_parent_links->all) {
+            my $role = $link->type->name eq 'female_parent' ? 'female' : 'male';
+            return "More than one $role parent is saved. Review the pedigree first." if $existing{$role};
+            $existing{$role} = $link;
+        }
+        my %selected;
+        for my $role (qw(female male)) {
+            my ($id, $name) = @{$parents->{$role}}{qw(id name)};
+            my $old = $existing{$role};
+            if (defined($id) && length($id)) {
+                return "Select a valid $role parent." unless $id =~ /\A[1-9][0-9]{0,9}\z/ && $id <= 2147483647;
+                $selected{$role} = $schema->resultset('Stock::Stock')->find($id);
+            } elsif (defined($name) && length($name)) {
+                my $candidates = $self->parent_candidates($schema, $role, $name, 0);
+                my $first = $candidates->next;
+                my $second = $candidates->next;
+                return "Select the specific $role parent from the suggestions."
+                    if $second && ($first->uniquename eq $name) == ($second->uniquename eq $name);
+                $selected{$role} = $first;
+            } else {
+                return 'Use Remove parent to remove a saved male parent.' if $role eq 'male' && $old;
+                next;
+            }
+            my $parent = $selected{$role} or return "The selected $role parent was not found.";
+            next if $old && $old->subject_id == $parent->stock_id;
+
+            my %allowed = map { $_ => 1 } $self->parent_stock_types($role);
+            return "Select an eligible $role parent."
+                if $parent->is_obsolete || !$allowed{$parent->type->name} || $parent->type->cv->name ne 'stock_type';
+            if ($old) {
+                return "Confirm replacement of the saved $role parent." unless defined $expected->{$role};
+                return 'The saved parents changed. Reopen the dialog and review them.'
+                    if $expected->{$role} ne $old->subject_id;
+            }
+            my $cycle = $self->parent_cycle_error($schema, $child->stock_id, $parent->stock_id,
+                $child->uniquename, $parent->uniquename);
+            return $cycle if $cycle;
+        }
+
+        $cross_type = $self->normalize_parent_cross_type($cross_type);
+        my $female = $selected{female} or return 'Select a female parent.';
+        my $male = $selected{male};
+        my %supported = map { $_ => 1 } $self->parent_cross_types;
+        my $stored_type = $self->normalize_parent_cross_type($existing{female} ? $existing{female}->value : undef)
+            // $self->normalize_parent_cross_type($existing{male} ? $existing{male}->value : undef);
+        if (defined($cross_type) && $supported{$cross_type}) {
+            return 'Select a male parent for this cross type.' unless $male || $cross_type eq 'open';
+            return 'For self, select the same parent in both fields.'
+                if $cross_type eq 'self' && $female->stock_id != $male->stock_id;
+            my %same_allowed = map { $_ => 1 } qw(self sib reselected doubled_haploid dihaploid_induction);
+            return 'Select different parents for this cross type.'
+                if $male && $female->stock_id == $male->stock_id && !$same_allowed{$cross_type};
+        } elsif (!$existing{female} || ($cross_type // '') ne ($stored_type // '')) {
+            return 'Select a supported cross type.';
+        }
+
+        for my $role (qw(female male)) {
+            my $parent = $selected{$role} or next;
+            my $value = $role eq 'female' ? $cross_type : undef;
+            my $old = $existing{$role};
+            if ($old) {
+                $old->update({ subject_id => $parent->stock_id, value => $value });
+            } else {
+                my $type = SGN::Model::Cvterm->get_cvterm_row($schema, $role.'_parent', 'stock_relationship');
+                $schema->resultset('Stock::StockRelationship')->create({
+                    object_id => $child->stock_id, type_id => $type->cvterm_id,
+                    subject_id => $parent->stock_id, value => $value,
+                });
+            }
+        }
+        return;
+    });
+    return $error;
+}
+
+=head2 parent_cross_types()
+
+Cross types available in the paired parents dialog.
+
+=cut
+
+sub parent_cross_types {
+    # The cross types of the pedigree upload (PedigreesGeneric); bulk, reciprocal and
+    # multicross need a population or several parents and are recorded with crosses.
+    return qw(biparental self open sib reselected doubled_haploid dihaploid_induction polycross backcross);
+}
+
+=head2 normalize_parent_cross_type($value)
+
+Treat empty values and legacy missing-value markers as unspecified.
+
+=cut
+
+sub normalize_parent_cross_type {
+    my ($class, $value) = @_;
+    return undef if !defined($value) || $value =~ /\A(?:\s*|NA|\.|null)\z/;
+    return $value;
+}
+
 =head1 get_direct_parents()
 
     Args: stock_id
