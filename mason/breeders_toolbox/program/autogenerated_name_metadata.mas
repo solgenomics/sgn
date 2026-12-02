@@ -83,7 +83,7 @@ function deleteNameMetadata(formatName){
 
     if (confirmation) {
         jQuery.ajax({
-            url: '/ajax/breeders/delete_format_name_metadata',
+            url: '/ajax/breeders/program/delete_format_name_metadata',
             data: {
                 'program_id' : program_id,
                 'format_name' : formatName,
