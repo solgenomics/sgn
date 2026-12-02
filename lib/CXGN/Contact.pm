@@ -68,7 +68,7 @@ sub send_email {
     $body    = Encode::encode( 'UTF-8', $body,    Encode::FB_DEFAULT ) if utf8::is_utf8($body);
     $subject =~ tr/\r\n//d;    # keep a bad value from breaking the headers
 
-    print STDERR "$subject\n\n$body";
+    print STDERR Encode::encode( 'UTF-8', $subject ) . "\n\n$body";
 
     if ( $vhost_conf->get_conf('disable_emails') ) {
         print STDERR "CXGN::Contact: Email disabled in config; no email sent from $mailfrom to $mailto.\n";

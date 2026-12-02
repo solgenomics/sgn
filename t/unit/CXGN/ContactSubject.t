@@ -22,6 +22,10 @@ my (@smtp_sent, @sendmail_sent);
     *CXGN::Contact::sendmail = sub { my %mail = @_; push @sendmail_sent, \%mail; return 1 };
 }
 
+# The subject is also printed to the log; that must not warn "Wide character".
+my @warnings;
+$SIG{__WARN__} = sub { push @warnings, $_[0] };
+
 my $text = 'Ріпак 2026: рейтинг у % до стандартів';
 my $bytes = Encode::encode('UTF-8', $text);
 %conf = (main_production_site_url => 'https://example.org', www_user => 'www-data', smtp_server => 'smtp.example.org');
@@ -48,5 +52,7 @@ $conf{smtp_server} = 'smtp.example.org';
 @smtp_sent = ();
 CXGN::Contact::send_email('Analysis finished', 'body', 'user@example.org');
 is($smtp_sent[0]->{-subject}, 'Analysis finished', 'SMTP: ASCII subject unchanged');
+
+is_deeply([ grep { /Wide character/ } @warnings ], [], 'no "Wide character" warning when the subject is logged');
 
 done_testing();
