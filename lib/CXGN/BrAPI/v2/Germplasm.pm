@@ -924,7 +924,7 @@ sub update {
 
     my $type_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'accession', 'stock_type')->cvterm_id();
 
-    #sub rutine to save data
+    #sub routine to save data
     my @added_stocks;
     my $coderef_bcs = sub {
         foreach my $params (@$data){
