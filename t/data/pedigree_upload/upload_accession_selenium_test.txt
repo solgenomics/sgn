@@ -1,5 +1,5 @@
 progeny name	female parent accession	male parent accession	type
-test_accession1	test_accession3	test_accession4	biparental
+test_accession1	UG120001	UG120002	biparental
 test_accession2	test_accession1		open
 test_accession5	test_accession1	TestPopulation1	open
 test_accession4	test_accession1_synonym1	test_accession1_synonym1	self
