@@ -912,7 +912,7 @@ sub store {
         my $remove_count = 0;
 
         # the stored observation named by an observationDbId (BrAPI PUT); the time is compared as a time, not as text
-        my $stored_observation_h = $schema->storage->dbh()->prepare("SELECT phenotype.value, phenotype.operator, nd_experiment_stock.stock_id, phenotype.cvalue_id, phenotype.collect_date IS DISTINCT FROM CAST(? AS TIMESTAMP)
+        my $stored_observation_h = $schema->storage->dbh()->prepare("SELECT phenotype.value, phenotype.operator, nd_experiment_stock.stock_id, phenotype.cvalue_id, phenotype.collect_date IS DISTINCT FROM CAST(? AS TIMESTAMP), phenotype.collect_date
             FROM phenotype
             JOIN nd_experiment_phenotype USING (phenotype_id)
             JOIN nd_experiment_stock USING (nd_experiment_id)
@@ -1082,12 +1082,17 @@ sub store {
                         if ($observation) {
                             # an observationDbId names the stored observation to update, whatever the repeat type
                             $stored_observation_h->execute($timestamp, $observation);
-                            my ($stored_value, $stored_operator, $stored_stock_id, $stored_cvterm_id, $time_changed) = $stored_observation_h->fetchrow_array();
+                            my ($stored_value, $stored_operator, $stored_stock_id, $stored_cvterm_id, $time_changed, $stored_collect_date) = $stored_observation_h->fetchrow_array();
                             if (!defined($stored_stock_id) || $stored_stock_id != $stock_id || $stored_cvterm_id != $trait_cvterm_id) {
                                 die "observationDbId $observation does not belong to observation unit $plot_name and trait $trait_name\n";
                             }
                             $old_value = $stored_value;
                             $old_phenotype_id = $observation;
+                            # a request without a time keeps the stored time
+                            if (!defined($timestamp)) {
+                                $time_changed = 0;
+                                $phenotype_object->collect_date($stored_collect_date);
+                            }
                             $time_or_operator_changed = $time_changed || (($stored_operator // '') ne ($phenotype_object->operator() // ''));
                         }
                         elsif ($repeat_type eq "single") {

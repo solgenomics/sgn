@@ -82,6 +82,14 @@ is($code, 200, 'collector-only PUT succeeds');
 is(observation_row($obs1)->{operator}, 'johndoe', 'collector-only change is stored');
 is(observation_row($obs2)->{value}, $original{$obs2}->{value}, 'the other plot is still unchanged');
 
+# 5b. A PUT without a time keeps the stored time, with the same value and with a new one
+($code, $content) = put_json("http://localhost:3010/brapi/v2/observations/$obs1", { observationUnitDbId => "$tp1", observationVariableDbId => "$dry_matter", value => "34", collector => "janedoe" });
+is($code, 200, 'PUT without a time succeeds');
+is_deeply([ @{observation_row($obs1)}{qw(value collect_date)} ], [ '34', '2026-11-11 11:00:00' ], 'PUT without a time keeps the stored time');
+($code, $content) = put_json("http://localhost:3010/brapi/v2/observations/$obs1", { observationUnitDbId => "$tp1", observationVariableDbId => "$dry_matter", value => "35", collector => "janedoe" });
+is($code, 200, 'PUT of a new value without a time succeeds');
+is_deeply([ @{observation_row($obs1)}{qw(value collect_date)} ], [ '35', '2026-11-11 11:00:00' ], 'a new value without a time keeps the stored time');
+
 # Repeated trait
 my $trait_repeat_type_id = SGN::Model::Cvterm->get_cvterm_row($f->bcs_schema, 'trait_repeat_type', 'trait_property')->cvterm_id();
 $f->bcs_schema->resultset('Cv::Cvtermprop')->create({ cvterm_id => $harvest_index, type_id => $trait_repeat_type_id, value => 'multiple' });
