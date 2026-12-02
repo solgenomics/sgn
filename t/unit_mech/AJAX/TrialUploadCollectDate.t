@@ -12,6 +12,7 @@ use File::Temp qw(tempfile);
 use JSON;
 use CXGN::Trait::Treatment;
 use SGN::Model::Cvterm;
+use CXGN::BreederSearch;
 
 my $f = SGN::Test::Fixture->new();
 my $schema = $f->bcs_schema();
@@ -149,5 +150,20 @@ multi_upload_ok('multiple trial upload without value columns succeeds', $output)
 ok($schema->resultset('Project::Project')->find({ name => 'valid_multi_no_values' }), 'trial without value columns is created');
 
 $f->clean_up_db();
+
+# The uploads above start asynchronous refreshes of the materialized views. A refresh that read the database before
+# clean_up_db leaves the deleted plots in the views, where later tests (such as the BrAPI phenotype searches) find them.
+# Wait for any refresh in progress (refresh_matviews.pl holds advisory lock 67895 while it runs), then refresh the views.
+my $refresh_wait = 0;
+while ($dbh->selectrow_array("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 67895 AND granted")
+    || $dbh->selectrow_array("SELECT count(*) FROM public.matviews WHERE currently_refreshing")) {
+    last if $refresh_wait++ >= 300;
+    sleep(1);
+}
+CXGN::BreederSearch->new({ dbh => $dbh, dbname => $config->{dbname} })->refresh_matviews(
+    $config->{dbhost}, $config->{dbname}, $config->{dbuser}, $config->{dbpass}, 'all_but_genoview', 'concurrent', $config->{basepath}, 0);
+my ($stale_units) = $dbh->selectrow_array(
+    "SELECT count(*) FROM materialized_phenotype_jsonb_table WHERE NOT EXISTS (SELECT 1 FROM stock WHERE stock_id = observationunit_stock_id)");
+is($stale_units, 0, 'materialized views no longer contain the deleted plots');
 
 done_testing();
