@@ -7,17 +7,19 @@ t/unit_mech/AJAX/BrAPIAppRegister.t - /brapiapp/register applies the normal sign
 
 use strict;
 use warnings;
+use Data::Dumper;
 use lib 't/lib';
 use SGN::Test::Fixture;
 use Test::More;
 use Test::WWW::Mechanize;
+use SGN::Test::WWW::Mechanize;
 use CXGN::People::Person;
 use JSON;
 
 my $f = SGN::Test::Fixture->new();
 my $dbh = $f->dbh();
 my $server = 'http://localhost:3010';
-my $m = Test::WWW::Mechanize->new(autocheck => 0);
+my $m = SGN::Test::WWW::Mechanize->new(autocheck => 0);
 
 sub reg {
     my %p = @_;
@@ -41,10 +43,18 @@ ok($r->{error}, 'a duplicate user name is refused');
 $r = reg(username => 'brapiapptester2', password => 'password12', email => 'notanemail', first_name => 'A', last_name => 'B');
 ok($r->{error}, 'an invalid email is refused');
 
+$m->post('http://localhost:3010/ajax/user/login', [ username => 'janedoe', password => 'secretpw' ]);
+$r = decode_json $m->content;
+print STDERR Dumper "LOGIN RESPONSE: ".Dumper($r);
+is($r->{message}, 'Login successful');
+
 $r = reg(username => 'brapiapptester3', password => 'password12', email => 'ba_ok@example.org', first_name => 'A', last_name => 'B');
 ok($r->{success}, 'a valid registration still works') or diag explain $r;
+
 my $pid = CXGN::People::Person->get_person_by_username($dbh, 'brapiapptester3');
+
 ok($pid, 'the account was created');
+
 CXGN::People::Person->new($dbh, $pid)->hard_delete() if $pid;
 
 done_testing();
