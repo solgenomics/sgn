@@ -1865,7 +1865,7 @@ Treat empty values and legacy missing-value markers as unspecified.
 
 sub normalize_parent_cross_type {
     my ($class, $value) = @_;
-    return undef if !defined($value) || $value =~ /\A(?:\s*|NA|\.|null)\z/;
+    return if !defined($value) || $value =~ /\A(?:\s*|NA|\.|null)\z/;
     return $value;
 }
 
