@@ -4,7 +4,7 @@ use Moose;
 use namespace::autoclean;
 
 use File::Path qw /remove_tree/;
-use File::Spec::Functions;
+use File::Spec;
 use CXGN::Dataset;
 use JSON;
 #use Data::Dumper;
@@ -27,6 +27,15 @@ our @ANALYSIS_TYPES = (
 
 sub solgs_cache_clear : Path('/solgs/cache/clear') Args(0) {
     my ($self, $c) = @_;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error => 'You must be logged in to clear the cache.' };
+        return;
+    }
+    if (!$c->user()->check_roles('curator') && !$c->user()->check_roles('submitter')) {
+        $c->stash->{rest} = { error => 'You must be a curator or submitter to clear the cache.' };
+        return;
+    }
 
     my $args = $c->req->params;
     
@@ -183,7 +192,7 @@ sub analysis_cache_dir {
         $analysis_dir = $c->stash->{"${analysis_type}_dir"};
     }
 
-    return catdir($analysis_dir, $data_id, 'cache');
+    return File::Spec->catdir($analysis_dir, $data_id, 'cache');
 }
 
 sub analysis_tempfiles_dir {
@@ -196,13 +205,15 @@ sub analysis_tempfiles_dir {
         $analysis_dir = $c->stash->{"${analysis_type}_dir"};
     }
 
-    return catdir($analysis_dir, $data_id, 'tempfiles');
+    return File::Spec->catdir($analysis_dir, $data_id, 'tempfiles');
 }
 
 
 sub begin : Private {
     my ( $self, $c ) = @_;
 
+    # The cache directories are created on demand, so an anonymous request must not reach them.
+    return if !$c->user();
     $c->controller('solGS::Files')->get_solgs_dirs($c);
 
 }

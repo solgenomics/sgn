@@ -27,7 +27,7 @@ use Data::Dumper;
 use File::Basename qw | basename dirname|;
 use File::Copy;
 use File::Slurp;
-use File::Spec::Functions;
+use File::Spec;
 use Digest::MD5;
 use List::MoreUtils qw /any /;
 use List::MoreUtils 'none';
@@ -48,7 +48,6 @@ use CXGN::Trial::TrialLayout;
 use CXGN::Stock::StockLookup;
 use Carp;
 use File::Path qw(make_path);
-use File::Spec::Functions qw / catfile catdir/;
 use CXGN::Cross;
 use JSON;
 use Tie::UrlEncoder; our(%urlencode);
@@ -1243,6 +1242,16 @@ sub validate_upload_existing_progenies_POST : Args(0) {
 sub store_upload_existing_progenies : Path('/ajax/cross/store_upload_existing_progenies') Args(0) {
     my $self = shift;
     my $c = shift;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error => 'You must be logged in to store existing progenies.' };
+        return;
+    }
+    if (!$c->user()->check_roles('curator') && !$c->user()->check_roles('submitter')) {
+        $c->stash->{rest} = { error => 'You must be a curator or submitter to store existing progenies.' };
+        return;
+    }
+
     my $archived_filename_with_path = $c->req->param('archived_file_name');
     my $user_id = $c->req->param('user_id');
 #    print STDERR "ARCHIVED FILE NAME =".Dumper($archived_filename_with_path)."\n";
