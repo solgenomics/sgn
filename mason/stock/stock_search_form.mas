@@ -5,7 +5,7 @@
   $sp_person_autocomplete_uri
   $trait_autocomplete_uri
   $onto_autocomplete_uri
-  $trait_db_name => 'SP'
+  $trait_db_names => ''
 </%args>
 
 <& /util/import_javascript.mas,
@@ -64,7 +64,7 @@ div.paginate_nav {
         source: '<% $trait_autocomplete_uri %>'
      });
      jQuery("#onto").autocomplete({
-        source: '<% $onto_autocomplete_uri %>' + "?db_names=" + '<% $trait_db_name %>'
+        source: '<% $onto_autocomplete_uri %>' + "?db_names=" + '<% $trait_db_names |u %>'
      });
      jQuery("#stock_name").autocomplete({
         source: '/ajax/stock/stock_autocomplete',

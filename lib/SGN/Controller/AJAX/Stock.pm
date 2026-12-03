@@ -40,6 +40,7 @@ use Bio::Chado::Schema;
 use Scalar::Util qw(looks_like_number);
 use DateTime;
 use SGN::Model::Cvterm;
+use CXGN::Onto;
 use CXGN::People::Person;
 use CXGN::Stock::StockLookup;
 use CXGN::Stock::Vector;
@@ -343,8 +344,11 @@ sub display_ontologies_GET  {
     my $schema = $c->dbic_schema("Bio::Chado::Schema", 'sgn_chado');
     my $stock = $c->stash->{stock};
     my $stock_id = $stock->get_stock_id;
-    my $trait_db_name => $c->get_conf('trait_ontology_db_name');
-    my $trait_cvterms = $c->stash->{stock_cvterms}->{$trait_db_name};
+    my $onto = CXGN::Onto->new({ schema => $schema });
+    my @trait_db_names = @{ $onto->trait_ontology_db_names() };
+    my %is_trait_db = map { $_ => 1 } @trait_db_names;
+    # stock_cvterms is keyed by db name: gather the annotations of every trait ontology
+    my $trait_cvterms = [ map { @{ $c->stash->{stock_cvterms}->{$_} || [] } } @trait_db_names ];
     my $po_cvterms = $c->stash->{stock_cvterms}->{PO} ;
     # should GO be here too?
     my $go_cvterms = $c->stash->{stock_cvterms}->{GO};
@@ -383,7 +387,7 @@ sub display_ontologies_GET  {
         my $db_name      = $_->cvterm->dbxref->db->name;
         my $accession    = $_->cvterm->dbxref->accession;
         my $db_accession = $accession;
-        $db_accession = $cvterm_id if $db_name eq $trait_db_name;
+        $db_accession = $cvterm_id if $is_trait_db{$db_name};
         my $url = $_->cvterm->dbxref->db->urlprefix . $_->cvterm->dbxref->db->url;
         my $cvterm_link =
             qq |<a href="/cvterm/$cvterm_id/view" target="blank">$cvterm_name</a>|;

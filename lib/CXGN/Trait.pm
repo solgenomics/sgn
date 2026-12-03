@@ -481,7 +481,7 @@ sub store {
 	# new variable
     my $name = _trim($self->name());
 	my $description = $self->definition();
-	my $ontology_id = $self->ontology_id(); # passed in value not used currently, uses config
+	my $ontology_id = $self->ontology_id(); # db_id of the trait ontology to add to; optional when there is only one
 	my $synonyms = $self->synonyms();
 	my $active = $self->active();
 	my $additional_info = $self->additional_info();
@@ -489,34 +489,56 @@ sub store {
 	my $trait_attribute = $self->attribute();
 
 
-	# get cv_id from sgn_local.conf
-	my $context = SGN::Context->new;
-	my $cv_name = $context->get_conf('trait_ontology_cv_name');
-	my $cvterm_name = $context->get_conf('trait_ontology_cvterm_name');
-	my $ontology_name = $context->get_conf('trait_ontology_db_name'); #this is the only config key that actually gets used elsewhere
+	# choose the trait ontology (cv) to add the variable to, as defined in the cvprop table
+	my $onto = CXGN::Onto->new({ schema => $schema });
+	my $trait_ontologies = $onto->trait_ontologies();
+	if (!%$trait_ontologies) {
+		CXGN::BrAPI::Exceptions::ServerException->throw({message => "Error: Unable to create trait, no trait ontology is set up"});
+	}
+
+	my $cv_id;
+	if (defined $ontology_id && $ontology_id ne '') {
+		# an ontology was asked for by db_id: it must be the db of a trait ontology
+		my $requested_db = $ontology_id =~ /^\d+$/
+			? $schema->resultset("General::Db")->find({ db_id => $ontology_id })
+			: undef;
+		my $requested_db_name = $requested_db ? $requested_db->name() : undef;
+		my @matching_cv_ids = sort { $a <=> $b } grep {
+			defined $requested_db_name
+			&& defined $trait_ontologies->{$_}->{db_name}
+			&& $trait_ontologies->{$_}->{db_name} eq $requested_db_name
+		} keys %$trait_ontologies;
+		if (!@matching_cv_ids) {
+			CXGN::BrAPI::Exceptions::ServerException->throw({message => "Error: Unable to create trait, ontologyDbId $ontology_id is not a trait ontology"});
+		}
+		$cv_id = $matching_cv_ids[0]; # trait cvs sharing a db: use the first
+	} else {
+		my @trait_cv_ids = keys %$trait_ontologies;
+		if (@trait_cv_ids > 1) {
+			CXGN::BrAPI::Exceptions::ServerException->throw({message => "Error: Unable to create trait, several trait ontologies exist; give an ontologyDbId to choose one"});
+		}
+		$cv_id = $trait_cv_ids[0];
+	}
+	my $cv_name = $trait_ontologies->{$cv_id}->{cv_name};
+	my $ontology_name = $trait_ontologies->{$cv_id}->{db_name};
 
 	# Get trait attributes cvterm ids
 	my $trait_entity_id = $self->trait_entity_id;
 	my $trait_attribute_id = $self->trait_attribute_id;
 
-	# get cv_id for cv_name
-	my $cv = $schema->resultset("Cv::Cv")->find(
+	# root term of the chosen trait ontology, which the new variable is put under
+	my $root_names = $onto->trait_ontology_cvterm_names();
+	my $cvterm = $schema->resultset("Cv::Cvterm")->search(
 		{
-			name => $cv_name
-		},
-		{ key => 'cv_c1' }
-	);
-	my $cv_id = $cv->get_column('cv_id');
-
-	# get cvterm_id for cvterm_name
-	my $cvterm = $schema->resultset("Cv::Cvterm")->find(
-		{
-			name        => $cvterm_name,
+			name        => { -in => $root_names },
 			cv_id       => $cv_id,
 			is_obsolete => 0
 		},
-		{ key => 'cvterm_c1' }
-	);
+		{ order_by => 'cvterm_id' }
+	)->first;
+	if (!$cvterm) {
+		CXGN::BrAPI::Exceptions::ServerException->throw({message => "Error: Unable to create trait, trait ontology $cv_name has no root term"});
+	}
 
 	my $root_id = $cvterm->get_column('cvterm_id');
 

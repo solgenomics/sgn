@@ -28,6 +28,7 @@ use CXGN::Genotype::DownloadFactory;
 use CXGN::Stock::Vector;
 use CXGN::Transformation::Transformant;
 use CXGN::Stock::RelatedStocks;
+use CXGN::Onto;
 
 BEGIN { extends 'Catalyst::Controller' }
 with 'Catalyst::Component::ApplicationAttribute';
@@ -39,6 +40,12 @@ has 'schema' => (
 );
 sub _build_schema {
     shift->_app->dbic_schema( 'Bio::Chado::Schema', 'sgn_chado' )
+}
+
+# Comma-separated db names of the trait ontologies (see CXGN::Onto::trait_ontology_db_names)
+sub _trait_db_names_csv {
+    my $self = shift;
+    return join(',', @{ CXGN::Onto->new({ schema => $self->schema })->trait_ontology_db_names() });
 }
 
 has 'default_page_size' => (
@@ -64,7 +71,7 @@ sub stock_search :Path('/search/stocks') Args(0) {
 	sp_person_autocomplete_uri => '/ajax/people/autocomplete',
         trait_autocomplete_uri     => '/ajax/stock/trait_autocomplete',
         onto_autocomplete_uri      => '/ajax/cvterm/autocomplete',
-	trait_db_name              => $c->get_conf('trait_ontology_db_name'),
+	trait_db_names             => $self->_trait_db_names_csv(),
 	breeding_programs          => breeding_programs($self->schema),
     editable_stock_props => \@editable_stock_props,
 	);
@@ -90,12 +97,12 @@ sub search :Path('/stock/search') Args(0) {
 	sp_person_autocomplete_uri => $c->uri_for( '/ajax/people/autocomplete' ),
         trait_autocomplete_uri     => $c->uri_for('/ajax/stock/trait_autocomplete'),
         onto_autocomplete_uri      => $c->uri_for('/ajax/cvterm/autocomplete'),
-	trait_db_name              => $c->get_conf('trait_ontology_db_name'),
+	trait_db_names             => $self->_trait_db_names_csv(),
 	breeding_programs          => breeding_programs($self->schema),
 	);
     #my $results = $c->req->param('search_submitted') ? $self->_make_stock_search_rs($c) : undef;
     #my $form = HTML::FormFu->new(LoadFile($c->path_to(qw{forms stock stock_search.yaml})));
-    #my $trait_db_name = $c->get_conf('trait_ontology_db_name');
+    #my $trait_db_names = $self->_trait_db_names_csv();
     #$c->stash(
     #    template                   => '/search/phenotypes/stock.mas',
     #    request                    => $c->req,
@@ -105,7 +112,7 @@ sub search :Path('/stock/search') Args(0) {
     #    sp_person_autocomplete_uri => $c->uri_for( '/ajax/people/autocomplete' ),
     #    trait_autocomplete_uri     => $c->uri_for('/ajax/stock/trait_autocomplete'),
     #    onto_autocomplete_uri      => $c->uri_for('/ajax/cvterm/autocomplete'),
-	#trait_db_name              => $trait_db_name,
+	#trait_db_names             => $trait_db_names,
         #pagination_link_maker      => sub {
         #    return uri( query => { %{$c->req->params} , page => shift } );
         #},
@@ -397,7 +404,7 @@ sub view_stock : Chained('get_stock') PathPart('view') Args(0) {
 		ontology_count => $c->stash->{ontology_count},
 		has_pedigree => $c->stash->{has_pedigree},
 		has_descendants => $c->stash->{has_descendants},
-		trait_ontology_db_name => $c->get_conf('trait_ontology_db_name'),
+		trait_ontology_db_names => $self->_trait_db_names_csv(),
 		editable_stock_props   => $editable_stockprops,
 		editable_vector_props   => $editable_vectorprops,
         is_obsolete   => $obsolete,

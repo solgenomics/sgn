@@ -20,8 +20,8 @@ Naama Menda <nm249@cornell.edu>
 
 the id of the stock
 
-=item trait_ontology_db_name
-the default db name for the server  trait ontology
+=item trait_ontology_db_names
+comma-separated db names of the trait ontologies, e.g. 'SP,CO_334'
 
 =back
 
@@ -32,7 +32,7 @@ the default db name for the server  trait ontology
 <%args>
 
 $stock_id
-$trait_ontology_db_name
+$trait_ontology_db_names
 $uri => "/ajax/cvterm/autocomplete"
 
 </%args>
@@ -51,7 +51,7 @@ $uri => "/ajax/cvterm/autocomplete"
 
   jQuery(function() {
      jQuery("#trait_ontology_name").autocomplete({
-      source: '<% $uri %>' + '?db_names=' + '<% $trait_ontology_db_name %>'
+      source: '<% $uri %>' + '?db_names=' + '<% $trait_ontology_db_names |u %>'
      });
   });
 

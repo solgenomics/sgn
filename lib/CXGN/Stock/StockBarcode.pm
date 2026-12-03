@@ -54,11 +54,25 @@ has 'store_message' => (
     is => 'rw'
     );
 
+=head2 parse
+
+parameters: arrayref of lines from the barcode file, identifier prefix of the
+stock names, arrayref of the trait ontology db names (a single db name as a
+plain string is also accepted)
+
+Codes of the form <db_name>:<digits> are read as trait accessions when
+<db_name> is any of the given db names.
+
+=cut
+
 sub parse {
     my $self = shift;
     my @errors;
-    my ($contents , $identifier_prefix, $db_name ) = @_;
-    print STDERR "Identifier prefix = $identifier_prefix, db_name = $db_name\n";
+    my ($contents , $identifier_prefix, $db_names ) = @_;
+    my @db_names = grep { defined && length } (ref($db_names) eq 'ARRAY' ? @$db_names : ($db_names));
+    # one alternation for all trait db names; (?!) never matches when there are none
+    my $db_re = @db_names ? join('|', map { quotemeta } @db_names) : '(?!)';
+    print STDERR "Identifier prefix = $identifier_prefix, db_names = " . join(',', @db_names) . "\n";
     my $hashref; #hashref of hashrefs for storing the uploaded data , to be used for checking the fields
     ## multiple values are kept
     my ($op_name, $project_id, $location_id, $stock_id, $cvterm_accession, $value, $date, $count);
@@ -87,7 +101,7 @@ sub parse {
             print STDERR "Found stock $code\n";
             $stock_id = $1;
         }
-        if ($code =~ m/^($db_name:\d+)/ ) {
+        if ($code =~ m/^((?:$db_re):\d+)/ ) {
             print STDERR "Found cvterm : $code \n";
             $cvterm_accession = $code;
 
@@ -110,7 +124,7 @@ sub parse {
             $hashref->{join("\t", $op_name , $project_id , $location_id , $date , $count)}->{$stock_id}->{$cvterm_accession}->{time}  = $time; #replace the time to the latest recorded
             $hashref->{join("\t", $op_name , $project_id , $location_id , $date, $count)}->{$stock_id}->{$cvterm_accession}->{value} = $value; # one value per line.
         }
-        if ($code !~ /^O|^P|^L|^D|^$identifier_prefix|^$db_name:\d+|^\d/ ) {
+        if ($code !~ /^O|^P|^L|^D|^$identifier_prefix|^(?:$db_re):\d+|^\d/ ) {
             print STDERR  "Cannot find code ' $code ' in the database! \n\n";
             push @errors, " Data ' $code ' cannot be stored in the database! \n Please check your barcode input\n";
         }

@@ -28,6 +28,7 @@ use List::MoreUtils qw /any /;
 use Scalar::Util qw(looks_like_number);
 use CXGN::Tools::Organism;
 use CXGN::Phenome::Schema;
+use CXGN::Onto;
 use Try::Tiny;
 
 
@@ -167,14 +168,19 @@ sub display_ontologies_GET  {
     if ($c->user) {
         if ( $c->user->check_roles('curator') || $c->user->check_roles('submitter')  || $c->user->check_roles('sequencer') ) { $privileged = 1; }
     }
-    my $trait_db_name = $c->config->{trait_ontology_db_name} || 'SP'; 
+    my @trait_db_names = @{ CXGN::Onto->new({ schema => $schema })->trait_ontology_db_names() };
+    my %is_trait_db = map { $_ => 1 } @trait_db_names;
     #now add all GO PO SP CO annotations to an array
     my @ont_annot;
     foreach ( @{ $dbs{'GO'} } ) { push @ont_annot, $_; }
     foreach ( @{ $dbs{'PO'} } ) { push @ont_annot, $_; }
     foreach ( @{ $dbs{'TO'} } ) { push @ont_annot, $_; }
     foreach ( @{ $dbs{'T3'} } ) { push @ont_annot, $_; }
-    foreach ( @{ $dbs{ $trait_db_name } } ) { push @ont_annot, $_; }
+    # add every trait ontology, skipping any db already added above so no annotation is listed twice
+    my %fixed_db = map { $_ => 1 } qw(GO PO TO T3);
+    foreach my $trait_db_name (grep { !$fixed_db{$_} } @trait_db_names) {
+        push @ont_annot, @{ $dbs{$trait_db_name} || [] };
+    }
     my @obs_annot;
     my %ont_hash = () ; #keys= cvterms, values= hash of arrays (keys= ontology details, values= list of evidences)
     foreach (@ont_annot) {
@@ -184,7 +190,7 @@ sub display_ontologies_GET  {
         my $db_name      = $_->[0]->get_db_name();
         my $accession    = $_->[0]->get_accession();
         my $db_accession = $accession;
-        $db_accession = $cvterm_id if $db_name eq $trait_db_name;
+        $db_accession = $cvterm_id if $is_trait_db{$db_name};
         my $url = $_->[0]->get_urlprefix() . $_->[0]->get_url();
         my $cvterm_link =
             qq |<a href="/cvterm/$cvterm_id/view" target="blank">$cvterm_name</a>|;

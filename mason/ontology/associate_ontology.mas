@@ -47,6 +47,11 @@ whether the associate form should be printed. Usually only if the user is logged
 
 the url for displaying the ontology annotation
 
+=item trait_db_names
+
+comma-separated db names of the trait ontologies, e.g. 'SP,CO_334'. Each one
+gets its own option in the ontology drop down menu.
+
 =back
 
 =head1 AUTHOR
@@ -72,9 +77,13 @@ $evidence_with_uri => undef
 $show_form => 0
 $div_id => 'ontology_terms'
 $ontology_url
-$trait_db_name => 'SP'
+$trait_db_names => ''
 
 </%args>
+
+<%perl>
+my @trait_db_names = grep { length } map { s/^\s+|\s+$//gr } split(/,/, $trait_db_names // '');
+</%perl>
 
 <style>
   #ontology .evidence {
@@ -99,7 +108,7 @@ $trait_db_name => 'SP'
   jQuery(document).ready(function() {
        var db_name = jQuery('#db_name option:selected').attr("value");
        jQuery("#term_name").autocomplete({
-             source: '<% $cvterm_autocomplete_uri %>' + "?db_name=" + db_name,
+             source: '<% $cvterm_autocomplete_uri %>' + "?db_names=" + encodeURIComponent(db_name),
              //delay: 1000,
              autoFocus: true,
              minLength: 3,
@@ -108,7 +117,7 @@ $trait_db_name => 'SP'
 
        jQuery("#db_name").change(function(){
             db_name = jQuery('#db_name option:selected').attr("value");
-             jQuery("#term_name").autocomplete('option', 'source', '<% $cvterm_autocomplete_uri %>' + "?db_name=" + db_name);
+             jQuery("#term_name").autocomplete('option', 'source', '<% $cvterm_autocomplete_uri %>' + "?db_names=" + encodeURIComponent(db_name));
        });
 
   });
@@ -131,7 +140,9 @@ $trait_db_name => 'SP'
             <select id = "db_name" onchange = "jQuery('#term_name').val('');" >
               <option value="GO">GO (gene ontology)</option>
               <option value="PO">PO (plant ontology)</option>
-              <option value="<% $trait_db_name %>"><% $trait_db_name %>  phenotype ontology</option>
+% foreach my $trait_db_name (@trait_db_names) {
+              <option value="<% $trait_db_name |h %>"><% $trait_db_name |h %>  phenotype ontology</option>
+% }
             </select>
             </td>
           <td><b>Type a term name</b><br /><input type="text" size ="60"  id="term_name" name="term_name" />

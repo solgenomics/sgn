@@ -35,13 +35,14 @@ sub qtl_search : Path('/search/phenotypes/qtl') Path('/search/phenotypes') Args(
 sub trait_search : Path('/search/phenotypes/traits') Args(0) {
     my $self = shift;
     my $c = shift;
-    my $db_name = $c->config->{trait_ontology_db_name} || 'SP';
+    my $onto = CXGN::Onto->new({ schema => $c->dbic_schema('Bio::Chado::Schema') });
+    my $db_names = join(',', @{ $onto->trait_ontology_db_names() });
     my $onto = CXGN::Onto->new( { schema => $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado') } );
-    $c->stash->{db_name} = $db_name;
+    $c->stash->{db_names} = $db_names;
     $c->stash(
 	template => '/search/phenotypes/traits.mas',
-	trait_db_name => $db_name,
-	cv_ids => join(',', $onto->visible_cv_ids_for_db_names([ $db_name ])),
+	trait_db_names => $db_names,
+	cv_ids => join(',', $onto->visible_cv_ids_for_db_names([ $db_names ])),
 	);
 }
 

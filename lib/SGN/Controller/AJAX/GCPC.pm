@@ -19,6 +19,7 @@ use CXGN::Tools::List qw/distinct evens/;
 use CXGN::Blast::Parse;
 use CXGN::Blast::SeqQuery;
 use SGN::Model::Cvterm;
+use CXGN::Onto;
 use Cwd qw(cwd);
 use CXGN::Tools::ShellQuote qw(shell_quote);
 
@@ -251,18 +252,24 @@ sub generate_results: Path('/ajax/gcpc/generate_results') : {
 
 
     # check if the plant_sex_variable_name is set in sgn_local.conf
-    # and get the trait_ontolog_db_name as well as its associated cv.name.
-    # retrieve .
+    # and look for it in each of the trait ontology cvs, using the first match.
     #
     my $plant_sex_variable_name = $c->config->{plant_sex_variable_name};
-    my @cv_names = SGN::Model::Cvterm->get_cv_names_from_db_name($schema, $c->config->{trait_ontology_db_name});
+    my $onto = CXGN::Onto->new({ schema => $schema });
+    my @cv_names = @{ $onto->trait_ontology_cv_names() };
 
     my $plant_sex_cvterm_id;
     my $plant_sex_variable_name_R = "";
 
     print STDERR "CVNAMES = ".Dumper(\@cv_names);
-    if (@cv_names && $plant_sex_variable_name) {
-	$plant_sex_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($schema, $plant_sex_variable_name, $cv_names[0])->cvterm_id();
+    if ($plant_sex_variable_name) {
+        foreach my $cv_name (@cv_names) {
+            my $plant_sex_cvterm = SGN::Model::Cvterm->get_cvterm_row($schema, $plant_sex_variable_name, $cv_name);
+            if ($plant_sex_cvterm) {
+                $plant_sex_cvterm_id = $plant_sex_cvterm->cvterm_id();
+                last;
+            }
+        }
     }
 
     my $accession_sex_scores;
@@ -278,7 +285,7 @@ sub generate_results: Path('/ajax/gcpc/generate_results') : {
     
     }
     else {
-	print STDERR "NOT RETRIEVING sEX DATA with $plant_sex_variable_name, $plant_sex_cvterm_id\n";
+	print STDERR "NOT RETRIEVING SEX DATA with $plant_sex_variable_name, $plant_sex_cvterm_id\n";
     }
 
     my $phenotype_data_ref = $ds->retrieve_phenotypes($pheno_filepath);
