@@ -873,6 +873,7 @@ sub delete_format_name_metadata_POST :Args(0){
     my $dbh = $c->dbc->dbh;
     my $program_id = $c->req->param('program_id');
     my $format_name = $c->req->param('format_name');
+    my $format_name_type = $c->req->param('format_name_type');
 
     if (!$c->user()) {
         $c->res->redirect( uri( path => '/user/login', query => { goto_url => $c->req->uri->path_query } ) );
@@ -888,7 +889,7 @@ sub delete_format_name_metadata_POST :Args(0){
     my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado', $user_id);
 
     my $projects = CXGN::BreedersToolbox::Projects->new({schema => $schema});
-    my $delete = $projects->delete_format_name_metadata($program_id, $format_name);
+    my $delete = $projects->delete_format_name_metadata($program_id, $format_name, $format_name_type);
 
     $c->stash->{rest} = { success => 1 };
 }
