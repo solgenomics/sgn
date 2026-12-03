@@ -3,6 +3,7 @@ package CXGN::BrAPI::v1::ObservationVariables;
 use Moose;
 use Data::Dumper;
 use JSON;
+use CXGN::JSONUtils qw(decode_stored_json);
 use CXGN::Trait;
 use CXGN::BrAPI::Pagination;
 use CXGN::BrAPI::JSONResponse;
@@ -91,7 +92,7 @@ sub observation_variable_ontologies {
         $composable_cv_prop_sql = " AND cvprop.type_id IN ($composable_cv_prop_sql)";
     }
 
-    # Add db name spaces for databases tagged as trait_ontology, method_ontology, etc for the cvprop_type_names being queried. This added name spaces onto those taken from onto_root_namespaces conf key. When using the "add ontology web interface", ontologies are tagged with a cvprop type; however, when loading obo file ontologies, the cvprop must be added afterward.
+    # Add db name spaces for databases tagged as trait_ontology, method_ontology, etc for the cvprop_type_names being queried. When using the "add ontology web interface", ontologies are tagged with a cvprop type; however, when loading obo file ontologies, the cvprop must be added afterward.
     my $q1 = "SELECT distinct(db.name) FROM db 
 	JOIN dbxref ON(db.db_id = dbxref.db_id) 
 	JOIN cvterm ON(cvterm.dbxref_id = dbxref.dbxref_id) 
@@ -131,7 +132,7 @@ sub observation_variable_ontologies {
 			my $info = {};
 			if($dbxref_description){
 				# dbxref.description is free text; only use it when it holds a JSON object
-				my $decoded = eval { decode_json($dbxref_description) };
+				my $decoded = eval { decode_stored_json($dbxref_description) };
 				$info = $decoded if ref($decoded) eq 'HASH';
 			}
 			push @available, {

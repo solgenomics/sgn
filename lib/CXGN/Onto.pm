@@ -237,6 +237,174 @@ sub onto_root_namespaces {
     return \%namespaces;
 }
 
+=head2 visible_ontologies
+
+See onto_root_namespaces
+
+=cut
+
+sub visible_ontologies {
+    my $self = shift;
+    return $self->onto_root_namespaces();
+}
+
+=head2 trait_ontology_db_names
+
+Replaces the deprecated config key of the same name.
+
+Returns a listref of the dbnames of trait ontologies, as
+determined by the cvprop table. 
+
+=cut
+
+sub trait_ontology_db_names {
+    my $self = shift;
+    my $trait_ontologies = $self->trait_ontologies();
+
+    # Several trait cvs can share a db, and a cv with no terms has no db_name.
+    my %seen;
+    my @db_names = grep { defined $_ && !$seen{$_}++ }
+        map { $trait_ontologies->{$_}->{db_name} }
+        sort { $a <=> $b } keys %$trait_ontologies;
+
+    return \@db_names;
+}
+
+=head2 trait_ontology_cv_names
+
+Replaces the deprecated config key of the same name.
+
+Returns a listref of the cv names of trait ontologies, as
+determined by the cvprop table. 
+
+=cut
+
+sub trait_ontology_cv_names {
+    my $self = shift;
+    my $trait_ontologies = $self->trait_ontologies();
+
+    my @cv_names = map { $trait_ontologies->{$_}->{cv_name} }
+        sort { $a <=> $b } keys %$trait_ontologies;
+
+    return \@cv_names;
+}
+
+=head2 trait_ontology_cvterm_names 
+
+Replaces the deprecated config key of the same name.
+
+Returns a listref of the cvterm names of trait ontologies, as
+determined by the cvprop table.
+
+The cvterm name of an ontology is the name of its root term (a non-obsolete
+term that is not the subject of any cvterm_relationship), as with the old
+config key (e.g. 'Solanaceae trait ontology').
+
+=cut
+
+sub trait_ontology_cvterm_names {
+    my $self = shift;
+    my $trait_ontologies = $self->trait_ontologies();
+
+    my @cv_ids = sort { $a <=> $b } keys %$trait_ontologies;
+    return [] if !@cv_ids;
+
+    # Root terms aren't part of trait_ontologies' data, so look them up for its cvs.
+    my $placeholders = join(',', ('?') x @cv_ids);
+    my $q = "SELECT cvterm.name
+        FROM cvterm
+        LEFT JOIN cvterm_relationship ON(cvterm.cvterm_id = cvterm_relationship.subject_id)
+        WHERE cvterm_relationship.subject_id IS NULL AND cvterm.is_obsolete = 0
+            AND cvterm.is_relationshiptype = 0 AND cvterm.cv_id IN ($placeholders)
+        ORDER BY cvterm.cv_id, cvterm.name";
+
+    my $cvterm_names = $self->schema()->storage->dbh->selectcol_arrayref($q, undef, @cv_ids);
+
+    return $cvterm_names;
+}
+
+=head2 trait_ontologies
+
+Returns a hash of $cv_id => {cv_name => $cv_name, db_name => $db_name}
+for all trait_ontology cvtypes, as defined in the cvprop table.
+
+Returned as a hashref, like onto_root_namespaces. See get_composable_cvs_of_type.
+
+=cut
+
+sub trait_ontologies {
+    my $self = shift;
+    return $self->get_composable_cvs_of_type('trait_ontology');
+}
+
+=head2 treatment_ontologies
+
+Returns a hash of $cv_id => {cv_name => $cv_name, db_name => $db_name}
+for all experiment_treatment_ontology cvtypes, as defined in the cvprop table.
+
+Returned as a hashref, like onto_root_namespaces. See get_composable_cvs_of_type.
+
+=cut
+
+sub treatment_ontologies {
+    my $self = shift;
+    return $self->get_composable_cvs_of_type('experiment_treatment_ontology');
+}
+
+=head2 editable_ontologies
+
+Replaces the deprecated allow_trait_edits config key.
+
+Returns a hash of $cv_id => {cv_name => $cv_name, db_name => $db_name}
+for all editable ontologies.
+
+Returned as a hashref, like onto_root_namespaces. A cv is editable when it has
+a cvprop of type cv_editable (in the cv_property cv) with value 1. db_name is
+the db used by most of the cv's non-obsolete terms, or undef if the cv has no
+such terms.
+
+Dies if the cv_editable term does not exist.
+
+=cut
+
+sub editable_ontologies {
+    my $self = shift;
+    my $schema = $self->schema();
+
+    my $editable_term = $schema->resultset('Cv::Cvterm')->find(
+        { 'me.name' => 'cv_editable', 'cv.name' => 'cv_property' },
+        { join => 'cv' }
+    );
+    if (!$editable_term) {
+        die "The 'cv_editable' term was not found in the 'cv_property' cv. Have the dbpatches been run?\n";
+    }
+
+    my $q = "SELECT cv.cv_id, cv.name, top_db.name
+        FROM cv
+        JOIN cvprop ON(cvprop.cv_id = cv.cv_id AND cvprop.type_id = ?)
+        LEFT JOIN LATERAL (
+            SELECT db.name
+            FROM cvterm
+            JOIN dbxref USING(dbxref_id)
+            JOIN db USING(db_id)
+            WHERE cvterm.cv_id = cv.cv_id AND cvterm.is_obsolete = 0 AND db.name <> '' AND db.name <> 'null'
+            GROUP BY db.name
+            ORDER BY count(*) DESC, db.name
+            LIMIT 1
+        ) top_db ON true
+        WHERE cvprop.value = '1'";
+
+    my $h = $schema->storage->dbh->prepare($q);
+    $h->execute($editable_term->cvterm_id);
+
+    my %cvs;
+    while (my ($cv_id, $cv_name, $db_name) = $h->fetchrow_array()) {
+        $cvs{$cv_id} = { cv_name => $cv_name, db_name => $db_name };
+    }
+
+    return \%cvs;
+}
+
 =head2 visible_cv_ids_for_db_names
 
 parameters: listref of db names
