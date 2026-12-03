@@ -176,7 +176,7 @@ sub verify_session {
             if ( $user_must_be_type ne $user_type )
             {            #if they are not the required type, send them away
 
-                return;;
+                return;
             }
         }
     }
@@ -268,7 +268,7 @@ sub query_from_cookie {
     #if TWO rows are found with the SAME cookie_string, scream!
     if ( scalar(@result) && $sth->fetchrow_array() ) {
         die
-"Duplicate cookie_string entries found for cookie string '$cookie_string'";
+    "Duplicate cookie_string entries found for cookie string '$cookie_string'";
     }
 
     # A token past the idle timeout is not a session. The row carries an
