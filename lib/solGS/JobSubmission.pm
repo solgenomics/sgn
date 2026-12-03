@@ -236,7 +236,7 @@ sub run_prerequisite_jobs {
             }
         } else {
             if ( reftype($pre_jobs) eq 'SCALAR' ) {
-                $pre_jobs = [$pre_jobs];git statu
+                $pre_jobs = [$pre_jobs];
             }
 
             my $submitted_jobs = $self->submit_jobs($pre_jobs);

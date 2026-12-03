@@ -1225,8 +1225,6 @@ sub count_combined_trials_lines {
     $trait_id      = $c->stash->{trait_id}      if !$trait_id;
 
     my $genos_cnt;
-    my @geno_lines;
-    my @genotypes;
 
     if ( $c->req->path =~ /solgs\/model\/combined\/populations\// ) {
 
@@ -1258,13 +1256,18 @@ sub count_combined_trials_lines {
                 $c->stash->{genotyping_protocol_id} );
         }
         else {
+            my %seen;
             foreach my $geno_file (@geno_files) {
-                my $genos = qx /cut -f 1 $geno_file/;
-                my @genos = split( " ", $genos );
-                push @genotypes, @genos;
+                open my $fh, '<', $geno_file or die "Can't open genotype file $geno_file: $!";
+                <$fh>;
+                while ( my $line = <$fh> ) {
+                    my ($geno) = $line =~ /^([^\t\r\n]+)/ or next;
+                    $seen{$geno} = 1;
+                }
+                close $fh;
             }
 
-            $genos_cnt = scalar( uniq(@genotypes) );
+            $genos_cnt = scalar keys %seen;
         }
     }
 
