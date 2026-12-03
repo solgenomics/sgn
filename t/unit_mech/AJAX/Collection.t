@@ -368,6 +368,42 @@ my (undef, $file_groups) = CXGN::Collection::Search->new({
 
 ok(!(grep { $_->{collection_id} == $alpha_id } @{ $file_groups->{standalone} }), 'collection_type filter respected by tree search');
 
+# a collection linked to a trial with a Cyrillic name: the linked project names
+# come from JSON built in the database, and the search must still decode them
+#
+my $cyrillic_trial_name = "\x{0412}\x{0438}\x{043F}\x{0440}\x{043E}\x{0431}\x{0443}\x{0432}\x{0430}\x{043D}\x{043D}\x{044F} 2026";
+my $cyrillic_trial_id = $schema->resultset('Project::Project')->create({
+    name        => $cyrillic_trial_name,
+    description => 'collection search test trial',
+})->project_id();
+my $cyrillic_collection_id = $cobj->create_collection({
+    name            => 'TestCollection CyrillicTrial',
+    sp_person_id    => $sp_person_id,
+    collection_type => 'image',
+});
+push @created_collections, $cyrillic_collection_id;
+$cobj->attach_to_project($cyrillic_collection_id, $cyrillic_trial_id);
+
+my ($cyrillic_result) = eval {
+    CXGN::Collection::Search->new({ bcs_schema => $schema, name_list => ['TestCollection CyrillicTrial'] })->search();
+};
+is($@, '', 'search decodes a linked trial with a Cyrillic name');
+my ($cyrillic_row) = grep { $_->{collection_id} == $cyrillic_collection_id } @{ $cyrillic_result || [] };
+is($cyrillic_row ? $cyrillic_row->{projects}[0]{name} : undef, $cyrillic_trial_name, 'search returns the Cyrillic trial name');
+
+my (undef, $cyrillic_groups) = eval { CXGN::Collection::Search->new({ bcs_schema => $schema })->search_grouped_by_program() };
+is($@, '', 'tree search decodes a linked trial with a Cyrillic name');
+my ($cyrillic_tree_row) = grep { $_->{collection_id} == $cyrillic_collection_id }
+    map { @{ $_->{collections} } }
+    map { ($_, @{ $_->{projects} || [] }) }
+    @{ $cyrillic_groups ? [ @{ $cyrillic_groups->{programs} }, @{ $cyrillic_groups->{no_program} } ] : [] };
+is($cyrillic_tree_row ? $cyrillic_tree_row->{projects}[0]{name} : undef, $cyrillic_trial_name, 'tree search returns the Cyrillic trial name');
+
+$mech->post_ok('http://localhost:3010/ajax/search/collections', [ draw => 1, length => 100, start => 0, name => 'TestCollection CyrillicTrial' ], 'collection search via ajax with a Cyrillic trial');
+$response = decode_json $mech->content;
+ok(!$response->{error}, 'ajax collection search has no error') or diag Dumper $response;
+is(scalar(@{ $response->{data} || [] }), 1, 'ajax collection search returns the collection');
+
 # AJAX create and list
 #
 $mech->post_ok('http://localhost:3010/ajax/collection/create', [ name => 'TestCollection viaAjax', collection_type => 'image' ], 'create a collection via ajax');
@@ -741,6 +777,8 @@ foreach my $cid (grep { defined } @created_collections) {
     $dbh->do("DELETE FROM metadata.md_collection_file WHERE collection_id = ?", undef, $cid);
     $dbh->do("DELETE FROM metadata.md_collection WHERE collection_id = ?", undef, $cid);
 }
+
+$schema->resultset('Project::Project')->find($cyrillic_trial_id)->delete();
 
 $f->clean_up_db();
 

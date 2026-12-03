@@ -51,6 +51,7 @@ use Moose;
 use Try::Tiny;
 use Data::Dumper;
 use JSON;
+use CXGN::JSONUtils qw(decode_stored_json);
 use SGN::Model::Cvterm;
 use CXGN::Collection;   # for $FILE_OBSOLETE_SQL / $FILE_LABEL_COLUMN
 
@@ -419,7 +420,7 @@ sub search {
             modified_date  => $modified_date,
             image_count    => $image_count,
             file_count     => $file_count,
-            projects       => decode_json($projects_json),
+            projects       => decode_stored_json($projects_json),
         };
         $total_count = $full_count;
     }
@@ -539,7 +540,7 @@ sub search_grouped_by_program {
 
     my $add_collection_row = sub {
         my ($row) = @_;
-        my $projects = decode_json($row->{projects_json});
+        my $projects = decode_stored_json($row->{projects_json});
         # Projects that are breeding programs themselves are shown as tree
         # parents, not as trial links on the collection row.
         @$projects = grep { !$is_program{ $_->{project_id} } } @$projects;
