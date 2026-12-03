@@ -30,25 +30,31 @@ jQuery(document).ready( function() {
 
     jQuery('#new_trial_add_management_factors_submit').on('click',add_management_factor);
 
-    function add_management_factor(mode, row_json) {
+    function add_management_factor(mode, row_json) { //during edit mode, the row_json is the unedited management factor values
         var new_management_factor_description = jQuery('#new_management_factor_description').val();
         var new_management_factor_type = jQuery('#new_management_factor_type').val();
         var new_management_factor_schedule = jQuery('#new_management_factor_schedule').val();
         var new_management_factor_start_date = jQuery('#new_management_factor_start_date').val();
         var new_management_factor_end_date = jQuery('#new_management_factor_end_date').val();
         var new_management_factor_completions = jQuery('#new_mf_completion_times_table').html();
-        new_management_factor_completions = html_table_to_json(new_management_factor_completions);
+        new_management_factor_completions = JSON.parse(html_table_to_json(new_management_factor_completions));
 
         let local_json = JSON.stringify({
-            description: new_management_factor_description,
             type: new_management_factor_type,
+            description: new_management_factor_description,
             schedule: new_management_factor_schedule,
-            completions: new_management_factor_completions,
             start_date: new_management_factor_start_date,
-            end_dated: new_management_factor_end_date
+            end_date: new_management_factor_end_date,
+            completions: new_management_factor_completions
         });
 
+        console.log(`BEFORE EDITS: ${row_json}`);
+        console.log(`AFTER EDITS:  ${local_json}`);
+
         if (mode !== null && row_json !== null && mode == 'edit' && row_json == local_json) {
+            alert("No changes made.");
+            jQuery('#trial_design_add_management_factor').modal("hide");
+            jQuery(".modal-backdrop").remove();
             return;
         }
 
@@ -61,7 +67,7 @@ jQuery(document).ready( function() {
                 description : new_management_factor_description,
                 schedule : new_management_factor_schedule,
                 type : new_management_factor_type,
-                completions: new_management_factor_completions,
+                completions: JSON.stringify(new_management_factor_completions),//needs to be stringified to pass to controller
                 start_date : new_management_factor_start_date,
                 end_date : new_management_factor_end_date,
                 action : 'add'
@@ -105,7 +111,7 @@ jQuery(document).ready( function() {
                 type : row_data.type,
                 start_date : row_data.start_date,
                 end_date : row_data.end_date,
-                completions: JSON.stringify(row_data.completions),
+                completions: JSON.stringify(row_data.completions ? row_data.completions : []), //Needs to be stringified to pass to controller
                 action : 'remove'
             },
             success: function(response) {
@@ -218,6 +224,14 @@ jQuery(document).ready( function() {
     jQuery('#management_regime_table').on('click','.edit_management_factor_btn', function() {
         let row_json = jQuery(this).attr('data-row');
         row_data = JSON.parse(row_json);
+        row_json = JSON.stringify({
+            type : row_data.type,
+            description : row_data.description,
+            schedule : row_data.schedule,
+            start_date : row_data.start_date,
+            end_date : row_data.end_date,
+            completions : row_data.completions ? row_data.completions : []
+        });
 
         let completions = row_data.completions;
         let completions_html = json_to_html_table(completions);
@@ -229,7 +243,7 @@ jQuery(document).ready( function() {
         jQuery('#new_management_factor_end_date').val(row_data.end_date);
         jQuery('#new_mf_completion_times_table').html(completions_html);
 
-        if (completions.length == 0) {
+        if (completions != null && completions.length == 0) {
             jQuery('#new_mf_remove_most_recent_completion_time_btn').css('display', 'none');
         } else {
             jQuery('#new_mf_remove_most_recent_completion_time_btn').css('display', '');
@@ -240,11 +254,11 @@ jQuery(document).ready( function() {
         const original_submit_button = document.getElementById("new_trial_add_management_factors_submit");
         const submit_clone = original_submit_button.cloneNode(true);
         submit_clone.id="new_trial_edit_management_factors_submit";
-        original_submit_button.parentNode.replaceChild(submit_clone, original_submit_button);
+        original_submit_button.parentNode.replaceChild(submit_clone, original_submit_button); // change behavior of submit button
 
         let header_close = document.getElementById("new_trial_add_management_factor_header_close_btn");
         let footer_close = document.getElementById("new_trial_add_management_factor_footer_close_btn");
-        header_close.addEventListener('click',close_temp_behavior);
+        header_close.addEventListener('click',close_temp_behavior); // temporarily reassign close button behaviors during edit mode
         footer_close.addEventListener('click',close_temp_behavior);
 
         jQuery('#new_trial_edit_management_factors_submit').click(function() {
@@ -272,6 +286,9 @@ jQuery(document).ready( function() {
     }
 
     function json_to_html_table(json) {
+        if (json == null) {
+            return "";
+        }
         json.sort();
         return "<tr><td>"+json.join("</td></tr><tr><td>")+"</td></tr>";
     }
