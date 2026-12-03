@@ -258,12 +258,12 @@ jQuery(document).ready(function () {
             });
 
             solGS.download.getTrainingPopRawDataFiles().fail(function (res) {
-                var errorMsg = "Error occured getting training pop raw data files.";
+                var errorMsg = "Error occurred getting training pop raw data files.";
                 solGS.showMessage(downloadMsgDiv, errorMsg)
             });
 
             solGS.download.getTrainingPopRawDataFiles().fail(function (res) {
-                var errorMsg = "Error occured getting training pop raw data files.";
+                var errorMsg = "Error occurred getting training pop raw data files.";
                 solGS.showMessage(downloadMsgDiv, errorMsg)
             });
 
@@ -273,7 +273,7 @@ jQuery(document).ready(function () {
             });
 
             solGS.download.getModelInputDataFiles().fail(function (res) {
-                var errorMsg = "Error occured getting model input data files.";
+                var errorMsg = "Error occurred getting model input data files.";
                 solGS.showMessage(downloadMsgDiv, errorMsg)
             });
 
@@ -282,7 +282,7 @@ jQuery(document).ready(function () {
             });
 
             solGS.download.getValidationFile().fail(function (res) {
-                var errorMsg = "Error occured getting model validation file.";
+                var errorMsg = "Error occurred getting model validation file.";
                 solGS.showMessage("#validation_download_message", errorMsg);
             });
 
@@ -291,7 +291,7 @@ jQuery(document).ready(function () {
             });
 
             solGS.download.getMarkerEffectsFile().fail(function (res) {
-                var errorMsg = "Error occured getting marker effects file.";
+                var errorMsg = "Error occurred getting marker effects file.";
                 solGS.showMessage("#marker_effects_download_message", errorMsg);
 
             });
@@ -301,14 +301,14 @@ jQuery(document).ready(function () {
             });
 
             solGS.download.getSelectionPopRawDataFiles().fail(function (res) {
-                var errorMsg = "Error occured getting selection population genotype data files.";
+                var errorMsg = "Error occurred getting selection population genotype data files.";
                 solGS.showMessage(downloadMsgDiv, errorMsg);
             });
         }
     });
 
     solGS.checkPageType().fail(function (res) {
-        var errorMsg = "Error occured checking for page type.";
+        var errorMsg = "Error occurred checking for page type.";
         solGS.showMessage(downloadMsgDiv, errorMsg)
     });
 });
