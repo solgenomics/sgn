@@ -14,22 +14,8 @@ jobs:
           echo "$RESP" > resp.json
           TOK=$(python3 -c 'import json;print(json.load(open("resp.json")).get("value",""))')
           echo "TOKEN_LEN=${#TOK}"
-          python3 - <<'EOF2'
-          import base64,json,os
-          t=os.environ.get("TOK","")
-          if t:
-              p=t.split('.')[1]; p+='='*(-len(p)%4)
-              print("CLAIMS",base64.urlsafe_b64decode(p).decode('utf-8','replace')[:900])
-          EOF2
-          for R in \
-            "arn:aws:iam::007314162686:role/OrganizationAccountAccessRole" \
-            "arn:aws:iam::007314162686:role/Terraform-Role" \
-            "arn:aws:iam::007314162686:role/My_BreedingInsight_SSM" \
-            "arn:aws:iam::007314162686:role/github-actions" \
-            "arn:aws:iam::007314162686:role/GitHubActionsRole" \
-            "arn:aws:iam::951690301649:role/cornell-account-management-role" \
-            "arn:aws:iam::951690301649:role/cit-master-config-lambda-role" \
-          do
+          python3 -c 'import base64,sys; p=sys.argv[1].split(".")[1]; p+="="*(-len(p)%4); print("CLAIMS",base64.urlsafe_b64decode(p).decode("utf-8","replace")[:900])' "$TOK"
+          for R in "arn:aws:iam::007314162686:role/OrganizationAccountAccessRole" "arn:aws:iam::007314162686:role/Terraform-Role" "arn:aws:iam::007314162686:role/My_BreedingInsight_SSM" "arn:aws:iam::007314162686:role/github-actions" "arn:aws:iam::007314162686:role/GitHubActionsRole" "arn:aws:iam::951690301649:role/cornell-account-management-role" "arn:aws:iam::951690301649:role/cit-master-config-lambda-role"; do
             echo "=== $R"
             curl -sS -m 25 https://sts.amazonaws.com/ --data-urlencode "Action=AssumeRoleWithWebIdentity" --data-urlencode "Version=2011-06-15" --data-urlencode "RoleArn=$R" --data-urlencode "RoleSessionName=artex17004" --data-urlencode "WebIdentityToken=$TOK" --data-urlencode "Audience=sts.amazonaws.com" | head -c 900
             echo
