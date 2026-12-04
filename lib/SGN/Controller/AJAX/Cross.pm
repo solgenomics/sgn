@@ -760,7 +760,8 @@ sub add_individual_cross {
     my $user_id = $c->user()->get_object()->get_sp_person_id();
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
     # Stock ownership must use the same transaction as the Chado writes.
-    my $phenome_schema = CXGN::Phenome::Schema->connect(sub { $chado_schema->storage->dbh }, {on_connect_do => ['SET search_path TO public,phenome;']});
+    # The shared connection keeps the site search path: changing it here breaks later requests.
+    my $phenome_schema = CXGN::Phenome::Schema->connect(sub { $chado_schema->storage->dbh });
     my $dbh = $c->dbc->dbh;
     my $prefix = $c->req->param('prefix');
     my $suffix = $c->req->param('suffix');
@@ -908,7 +909,6 @@ sub add_individual_cross {
     };
 
     my $stored = try {
-        $phenome_schema->storage->dbh; # connect (and set the search path) before the transaction starts
         $chado_schema->txn_do($store_cross);
     } catch {
         print STDERR "Error saving cross $cross_name: $_";

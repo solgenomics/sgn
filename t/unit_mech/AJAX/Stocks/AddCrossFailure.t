@@ -87,6 +87,11 @@ for my $count ('', 0, 1) {
     is($stocks->search({uniquename => "${name}P001"})->count, $count || 0, "$case stores the requested progeny");
 }
 
+# The save shares the request's database connection and must leave it usable.
+Test::WWW::Mechanize->new->post_ok("$base_url/brapi/v2/token", [
+    username => 'janedoe', password => 'secretpw', grant_type => 'password',
+], 'a new login works after Add Cross saves');
+
 $fixture->clean_up_db();
 
 done_testing();
