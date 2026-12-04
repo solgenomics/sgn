@@ -1,7 +1,7 @@
 
 =head1 NAME
 
-t/unit_mech/AJAX/BrAPIAppRegister.t - /brapiapp/register applies the normal signup checks
+t/unit_mech/AJAX/BrAPIAppRegister.t - /brapiapp/register requires a signed-in user and applies the normal signup checks
 
 =cut
 
@@ -29,7 +29,15 @@ sub reg {
     return eval { decode_json($m->content) } || {};
 }
 
-my $r = reg(username => '<b>x</b>yz', password => 'password12', email => 'ba_markup@example.org', first_name => 'A', last_name => 'B');
+# Registering requires a signed-in user.
+my $r = reg(username => 'brapiapptester0', password => 'password12', email => 'ba_anon@example.org', first_name => 'A', last_name => 'B');
+like($r->{error} // '', qr/logged in/, 'registration without a signed-in user is refused') or diag explain $r;
+ok(!CXGN::People::Person->get_person_by_username($dbh, 'brapiapptester0'), 'no account for an anonymous request');
+
+$m->post_ok("$server/brapi/v1/token", [ username => 'janedoe', password => 'secretpw', grant_type => 'password' ], 'login');
+is(decode_json($m->content)->{metadata}{status}[2]{message}, 'Login Successfull', 'logged in as janedoe');
+
+$r = reg(username => '<b>x</b>yz', password => 'password12', email => 'ba_markup@example.org', first_name => 'A', last_name => 'B');
 ok($r->{error}, 'markup in the user name is refused') or diag explain $r;
 ok(!CXGN::People::Person->get_person_by_username($dbh, '<b>x</b>yz'), 'no account for a markup name');
 

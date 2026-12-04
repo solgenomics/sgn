@@ -48,7 +48,7 @@ sub store_breeding_program :Path('/breeders/program/store') Args(0) {
     my $name = $c->req->param("name");
     my $desc = $c->req->param("desc");
 
-    if (!($c->user() && ($c->user()->check_roles('submitter') || $c->user()->check_roles('curator')))) {
+    if (!($c->user() && $c->user()->check_roles('curator'))) {
         $c->stash->{rest} = { error => 'You need to be logged in and have sufficient privileges to add or edit a breeding program.' };
         return;
     }

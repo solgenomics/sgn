@@ -3431,7 +3431,8 @@ sub observationvariable_ontologies_GET {
 	my $brapi_module = $brapi->brapi_wrapper('ObservationVariables');
 	my $brapi_package_result = $brapi_module->observation_variable_ontologies({
 		name_spaces => \@namespaces,
-		ontologyDbId => $clean_inputs->{ontologyDbId}
+		ontologyDbId => $clean_inputs->{ontologyDbId},
+		include_tagged_ontologies => 1, # v2 only; v1 always does this
 	});
 	_standard_response_construction($c, $brapi_package_result);
 }
@@ -4201,6 +4202,7 @@ sub variants_detail :  Chained('variants_single') PathPart('') Args(0) ActionCla
 sub variants_detail_GET {
     my $self = shift;
     my $c = shift;
+    my ($auth) = _authenticate_user($c);
     my $clean_inputs = $c->stash->{clean_inputs};
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('Variants');
