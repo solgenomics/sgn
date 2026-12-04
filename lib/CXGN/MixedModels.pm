@@ -171,13 +171,11 @@ sub generate_model {
 	}
     }
 
-    my $formatted_variable_slope_intersects = "";
     foreach my $variable_slope_groups (@$variable_slope_intersects) {
 	if (exists($variable_slope_groups->[0]) && exists($variable_slope_groups->[1])) {
 	    my $term = " (1+$variable_slope_groups->[0] \| $variable_slope_groups->[1]) ";
 	    print STDERR "TERM: $term\n";
-	    $formatted_variable_slope_intersects .= $term;
-	    push @addends, $formatted_variable_slope_intersects;
+	    push @addends, $term;
 	}
     }
 
@@ -307,7 +305,8 @@ sub generate_model_sommer {
 	    $formula .=" ~ " .$mmer_random_factors ;
 	}
 	if ($mmer_fixed_factors_interaction) {
-	    $formula.=" ".$mmer_fixed_factors_interaction;
+	    # fixed factors with interaction belong to the fixed model, as in lme4
+	    $mmer_fixed_factors .= $mmer_fixed_factors_interaction;
 	}
 	if ($mmer_variable_slope_intersects) {
 	    $formula.=" ".$mmer_variable_slope_intersects;
@@ -412,7 +411,8 @@ sub generate_model_spl2D {
 	    $formula .= $mmer_random_factors ;
 	}
 	if ($mmer_fixed_factors_interaction) {
-	    $formula.=" ".$mmer_fixed_factors_interaction;
+	    # fixed factors with interaction belong to the fixed model, as in lme4
+	    $mmer_fixed_factors .= $mmer_fixed_factors_interaction;
 	}
 	if ($mmer_variable_slope_intersects) {
 	    $formula.=" ".$mmer_variable_slope_intersects;
@@ -443,7 +443,7 @@ traits.
 The files from the dataset will contain trait names that are incompatible with R. These names are converted using the clean_file subroutine. The conversion takes place and is saved in a file with a .clean extension. Then, the .clean file is moved to the previous file name, such that there is not difference in file naming.
 
 
-The result files will initially contain these R-based names as well. The conversion between R and dataset names are stored in a file with the extension .traits . The inital result files will be converted back to dataset names using the sub convert_file_headers_back_to_breedbase_traits() function. The conversion is saved in a file with the .original_traits extension, which is then moved back to the original file name once the conversion is complete. 
+The result files will initially contain these R-based names as well. The conversion between R and dataset names are stored in a file with the extension .traits . The initial result files will be converted back to dataset names using the sub convert_file_headers_back_to_breedbase_traits() function. The conversion is saved in a file with the .original_traits extension, which is then moved back to the original file name once the conversion is complete. 
   
 
 
