@@ -342,6 +342,22 @@ sub traits_assayed : Chained('trial') PathPart('traits_assayed') Args(0) {
     $c->stash->{rest} = { traits_assayed => \@traits_assayed };
 }
 
+# Whether values marked as outliers (phenotypeprop 'phenotype_outlier') are
+# left out of the trial page summary table and trait histogram. The request can
+# say so with exclude_outliers=0/1 (the checkbox on the page); without it, the
+# exclude_phenotype_outliers config value decides, as it does for downloads and
+# the analysis tools.
+#
+sub _exclude_outliers_param {
+    my $self = shift;
+    my $c = shift;
+    my $param = $c->req->param('exclude_outliers');
+    if (defined($param) && $param ne '' && $param ne 'null' && $param ne 'undefined') {
+        return $param ? 1 : 0;
+    }
+    return $c->config->{exclude_phenotype_outliers} ? 1 : 0;
+}
+
 sub trait_phenotypes : Chained('trial') PathPart('trait_phenotypes') Args(0) {
     my $self = shift;
     my $c = shift;
@@ -376,6 +392,7 @@ sub trait_phenotypes : Chained('trial') PathPart('trait_phenotypes') Args(0) {
 	    start_date => $start_date,
 	    end_date => $end_date,
 	    include_dateless_items => $include_dateless_items,
+        exclude_phenotype_outlier => $self->_exclude_outliers_param($c),
     );
 
     my @data = $phenotypes_search->get_phenotype_matrix();
@@ -564,6 +581,14 @@ sub phenotype_summary : Chained('trial') PathPart('phenotypes') Args(0) {
 
     my $is_grouped = $select_clause_additional || $group_by_treatments;
 
+    my $outlier_params = "";
+    my @outlier_placeholders = ();
+    if ($self->_exclude_outliers_param($c)) {
+        my $outlier_type_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'phenotype_outlier', 'phenotype_property')->cvterm_id();
+        $outlier_params = " AND NOT EXISTS (SELECT 1 FROM phenotypeprop WHERE phenotypeprop.phenotype_id = phenotype.phenotype_id AND phenotypeprop.type_id = ?) ";
+        @outlier_placeholders = ($outlier_type_id);
+    }
+
     # This is where we get group totals for treatments, accessions, and treatments+accessions
     if ($is_grouped) {
         my $group_by_clause = "$group_by_additional $treatment_group_by";
@@ -631,6 +656,7 @@ sub phenotype_summary : Chained('trial') PathPart('phenotypes') Args(0) {
         AND accession.type_id           = ?
         AND db.name NOT LIKE '\%TREATMENT\%'
         $date_params
+        $outlier_params
         GROUP BY trait, cvterm.cvterm_id $group_by_additional $treatment_group_by
         ORDER BY cvterm.name ASC
         $order_by_additional ";
@@ -641,7 +667,7 @@ sub phenotype_summary : Chained('trial') PathPart('phenotypes') Args(0) {
 
     # print STDERR "TRIAL ID = ".$c->stash->{trial_id}." REGEX: $numeric_regex REL_TYPE_ID $rel_type_id STOCK TYPE ID $stock_type_id DATE PLACE HOLDERS: ".join(", ", @date_placeholders)."\n";
 
-    $h1->execute($c->stash->{trial_id}, $numeric_regex, $rel_type_id, $stock_type_id, $trial_stock_type_id, @date_placeholders);
+    $h1->execute($c->stash->{trial_id}, $numeric_regex, $rel_type_id, $stock_type_id, $trial_stock_type_id, @date_placeholders, @outlier_placeholders);
 
     my @phenotype_data;
     my %numeric_trait_ids;
@@ -734,6 +760,7 @@ sub phenotype_summary : Chained('trial') PathPart('phenotypes') Args(0) {
         AND accession.type_id           = ?
         AND db.name NOT LIKE '\%TREATMENT\%'
         $date_params
+        $outlier_params
         $exclude_numeric_trait_ids
         GROUP BY trait, cvterm.cvterm_id $group_by_additional $treatment_group_by
         ORDER BY cvterm.name ASC
@@ -743,7 +770,7 @@ sub phenotype_summary : Chained('trial') PathPart('phenotypes') Args(0) {
 
     my $h = $dbh->prepare($q);
 
-    $h->execute($c->stash->{trial_id}, $rel_type_id, $stock_type_id, $trial_stock_type_id, @date_placeholders);
+    $h->execute($c->stash->{trial_id}, $rel_type_id, $stock_type_id, $trial_stock_type_id, @date_placeholders, @outlier_placeholders);
 
     while (my @row = $h->fetchrow_array()) {
 
