@@ -80,6 +80,7 @@ jQuery(document).ready(function($) {
         $("#create_cross").modal("show");
 
         $("#cross_type").change(function() { // show cross_type specific inputs depending on cross type selected
+            var cross_type = jQuery("#cross_type").val();
             $("#get_maternal_parent").toggle(($("#cross_type").val() == "biparental") || ($("#cross_type").val() == "backcross") || ($("#cross_type").val() == "sib"));
             $("#get_paternal_parent").toggle(($("#cross_type").val() == "biparental") || ($("#cross_type").val() == "backcross") || ($("#cross_type").val() == "sib"));
             $("#exact_parents").toggle(($("#cross_type").val() == "biparental") || ($("#cross_type").val() == "backcross") || ($("#cross_type").val() == "sib"));
@@ -98,15 +99,23 @@ jQuery(document).ready(function($) {
             $("#reciprocal_accessions").toggle($("#cross_type").val() == "reciprocal");
             $("#maternal_accessions").toggle($("#cross_type").val() == "multicross");
             $("#paternal_accessions").toggle($("#cross_type").val() == "multicross");
+            
+            if (cross_type === 'backcross') {
+                jQuery('input[id*="_parent"]').autocomplete({
+                    source: '/ajax/stock/accession_or_cross_autocomplete'
+                });
+            } else {
+                jQuery('input[id*="_parent"]').autocomplete({
+                    source: '/ajax/stock/accession_autocomplete'
+                });
+            }
+
+            jQuery('input[id*="_population"]').autocomplete({
+                source: '/ajax/stock/population_autocomplete'
+            });
+
         });
 
-        $('input[id*="_parent"]').autocomplete({
-            source: '/ajax/stock/accession_autocomplete'
-        });
-
-        $('input[id*="_population"]').autocomplete({
-            source: '/ajax/stock/population_autocomplete'
-        });
 
 //        $("#pollination_date_checkbox").change(function() {
 //            $("#get_pollination_date").toggle(this.checked); // show if it is checked, otherwise hide
