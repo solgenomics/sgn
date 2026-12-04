@@ -120,8 +120,13 @@ cov_name <- function(full) paste0("cov_", gsub("[^A-Za-z0-9]+", "_", short_trait
 # Read data
 # -----------------------------------------------------------------------------
 log_step("Reading ", phenotype_file)
+# name columns are read as text: names made only of digits ("001") would
+# otherwise become numbers and no longer match the pedigree or a list
+pheno_header <- scan(phenotype_file, what = "", sep = "\t", nlines = 1, quote = "", quiet = TRUE)
+name_cols <- intersect(c("programName", "studyName", "locationName", "germplasmName", "germplasmSynonyms", "observationUnitName"), pheno_header)
 pheno <- read.delim(phenotype_file, header = TRUE, sep = "\t", check.names = FALSE,
                     quote = "", comment.char = "", stringsAsFactors = FALSE,
+                    colClasses = setNames(rep("character", length(name_cols)), name_cols),
                     na.strings = c("", "NA", "NaN", "."))
 
 required <- c("studyName", "germplasmName")
@@ -171,12 +176,14 @@ available_traits <- available_traits[!grepl("^plantedSeedlot|^availableGermplasm
 
 # Treatments ------------------------------------------------------------------
 # Treatments are not traits. Two kinds reach the phenotype file:
-#  - management factors (treatment projects): one column per project after
+#  - legacy treatment projects: one column per project after
 #    'notes', with a value on the plots that received it. Columns of the same
 #    type (Fertilizer, Irrigation...) become one factor whose levels are the
 #    rest of the project names ("10-15-15 400kgha base"), "none" elsewhere;
-#  - treatment variables (EXPERIMENT_TREATMENT ontology): one factor each,
+#  - treatment ontology terms (EXPERIMENT_TREATMENT): one factor each,
 #    its values are the levels, "none" where missing.
+# Management regimes (whole-trial management metadata) are not plot
+# treatments and are not read here.
 # A factor is used in the models only when the recipe lists it.
 trt_cfg <- opt(recipe, "treatments", list())
 trt_types <- unlist(opt(trt_cfg, "types", list()))
@@ -187,7 +194,7 @@ onto_trt_cols <- names(pheno)[grepl("\\|(EXPERIMENT_TREATMENT|COMP_EXP_TREATMENT
 available_traits <- setdiff(available_traits, c(legacy_trt_cols, onto_trt_cols))
 
 trt_var_name <- function(x) paste0("trt_", gsub("^_+|_+$", "", gsub("[^A-Za-z0-9]+", "_", x)))
-# factor and level of a management factor column
+# factor and level of a legacy treatment project column
 legacy_factor <- function(col) {
   for (ty in trt_types) {
     re <- paste0("(^|[_ ])(", gsub("[ _]+", "[_ ]", ty), ")([_ ]|$)")
@@ -207,7 +214,7 @@ for (col in legacy_trt_cols) {
   var <- trt_var_name(fl[["factor"]])
   on <- trt_applied(pheno[[col]])
   if (!any(on)) next
-  if (is.null(treatment_factors[[var]])) treatment_factors[[var]] <- list(name = fl[["factor"]], var = var, source = "management factor", values = rep(NA_character_, nrow(pheno)))
+  if (is.null(treatment_factors[[var]])) treatment_factors[[var]] <- list(name = fl[["factor"]], var = var, source = "treatment project (legacy)", values = rep(NA_character_, nrow(pheno)))
   cur <- treatment_factors[[var]]$values
   cur[on] <- ifelse(is.na(cur[on]) | cur[on] == fl[["level"]], fl[["level"]], paste(cur[on], "+", fl[["level"]]))
   treatment_factors[[var]]$values <- cur
@@ -217,7 +224,7 @@ for (col in onto_trt_cols) {
   v <- trimws(as.character(pheno[[col]]))
   v[!trt_applied(v)] <- NA
   if (all(is.na(v))) next
-  treatment_factors[[var]] <- list(name = short_trait(col), var = var, source = "treatment variable", values = v)
+  treatment_factors[[var]] <- list(name = short_trait(col), var = var, source = "treatment ontology", values = v)
 }
 for (k in names(treatment_factors)) {
   v <- treatment_factors[[k]]$values; v[is.na(v)] <- "none"
@@ -1339,7 +1346,10 @@ build_A <- function() {
   A
 }
 read_dosages <- function(f) {
-  g <- read.delim(f, header = TRUE, sep = "\t", quote = "", comment.char = "", check.names = FALSE, stringsAsFactors = FALSE)
+  # first column: accession names, kept as text ("001" stays "001")
+  first <- scan(f, what = "", sep = "\t", nlines = 1, quote = "", quiet = TRUE)[1]
+  g <- read.delim(f, header = TRUE, sep = "\t", quote = "", comment.char = "", check.names = FALSE, stringsAsFactors = FALSE,
+                  colClasses = setNames("character", first))
   M <- as.matrix(g[, -1, drop = FALSE]); storage.mode(M) <- "numeric"
   rownames(M) <- as.character(g[[1]])
   M <- M[rownames(M) %in% unique(dat$accession) | (!is.null(pedigree) & rownames(M) %in% pedigree$accession), , drop = FALSE]

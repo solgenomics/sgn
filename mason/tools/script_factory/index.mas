@@ -374,8 +374,9 @@ $license_json =~ s/</\\u003c/g;
 
         <div class="bb-card" id="sf_treatments_card" style="display:none">
           <h3>Treatments</h3>
-          <p class="bb-help">Treatments recorded on the trials (management factors such as fertilizer, and treatment variables). They are not traits:
-            they can enter the models as factors. Management factors of one type are merged into one factor, plots without it are level <i>none</i>.</p>
+          <p class="bb-help">Treatments applied to the plots of the trials: terms of the treatment ontology and, on older trials, treatment projects.
+            They are not traits: they can enter the models as factors. Treatment projects of one type (Fertilizer, Irrigation...) are merged into one factor;
+            plots without a treatment are level <i>none</i>. Management regimes (how a whole trial was managed) are trial metadata, not treatments, and are not used here.</p>
           <div id="sf_treatments"></div>
         </div>
 

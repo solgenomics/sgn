@@ -966,7 +966,7 @@ function repeatedTerms(single) {
 }
 
 // ---------------------------------------------------------------------------
-// treatments (management factors, treatment variables): not traits, but
+// treatments (treatment ontology terms, legacy treatment projects): not traits, but
 // factors the models can adjust for
 // ---------------------------------------------------------------------------
 function toSet(a) { const o = {}; arr(a).forEach(x => { o[x] = true; }); return o; }

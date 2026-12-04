@@ -75,6 +75,12 @@ my $PIPELINE = 'R/script_factory/script_factory_pipeline.R';
 my $F90_PIPELINE = 'bin/script_factory_blupf90.pl';
 # optional last step of a run, after either engine: ANOVA by experimental design
 my $ANOVA_STEP = 'R/script_factory/script_factory_anova.R';
+# locale of the R steps: the job runs without one (C), and R then writes
+# non-ASCII strings read from JSON (script name, population names) as <U+...>
+# escapes. UTF-8 characters only; sorting, numbers and the rest stay C so
+# factor levels and orders do not change. LC_ALL would override LC_CTYPE.
+my $R_LOCALE = join(" ", "LC_ALL=", "LANG=C", "LC_CTYPE=C.UTF-8",
+    map { "$_=C" } qw(LC_COLLATE LC_NUMERIC LC_TIME LC_MONETARY LC_MESSAGES LC_PAPER LC_MEASUREMENT));
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -319,8 +325,8 @@ sub _write_pedigree {
     };
 }
 
-# management factor types (sgn.conf management_factor_types), used to merge
-# management factor projects of one type into one factor
+# treatment types (sgn.conf management_factor_types), used to merge legacy
+# treatment projects of one type into one factor
 sub _treatment_types {
     my $c = shift;
     my $types = $c->config->{management_factor_types} // '';
@@ -329,8 +335,8 @@ sub _treatment_types {
 }
 
 # Treatment factors of the dataset, derived like the R pipeline does:
-# management factor columns of one type become one factor (levels = rest of
-# the project names), treatment variables are a factor each; 'none' where a
+# legacy treatment project columns of one type become one factor (levels =
+# rest of the project names), treatment ontology terms are a factor each; 'none' where a
 # plot has no value.
 sub _treatment_factors {
     my ($c, $keys, $idx, $plot_rows, $legacy_cols, $treatment_cols) = @_;
@@ -342,7 +348,7 @@ sub _treatment_factors {
     foreach my $col (@$treatment_cols) {
         my ($name, $level, $source);
         if ($legacy{$col}) {
-            $source = 'management factor';
+            $source = 'treatment project (legacy)';
             ($name, $level) = ($col, 'applied');
             foreach my $type (@$types) {
                 (my $re = quotemeta($type)) =~ s/(\\ |_)+/[_ ]/g;
@@ -355,7 +361,7 @@ sub _treatment_factors {
                 }
             }
         } else {
-            $source = 'treatment variable';
+            $source = 'treatment ontology';
             ($name = $col) =~ s/\|.*$//;
         }
         my $var = $var_name->($name);
@@ -477,8 +483,8 @@ sub prepare : Path('/ajax/script_factory/prepare') Args(0) {
 
     my ($keys, $idx, $rows) = _read_pheno_file($pheno_file);
 
-    # treatments are not traits: management factor columns come after 'notes',
-    # treatment variables belong to the experiment treatment ontologies
+    # treatments are not traits: legacy treatment project columns come after
+    # 'notes', treatment ontology terms belong to the experiment treatment ontologies
     my $notes_i = $idx->{notes};
     my @legacy_trt_cols = defined($notes_i) ? @$keys[ $notes_i + 1 .. $#$keys ] : ();
     my %is_treatment = map { $_ => 1 } (@legacy_trt_cols, grep { /\|(EXPERIMENT_TREATMENT|COMP_EXP_TREATMENT):/ } @$keys);
@@ -1620,7 +1626,12 @@ sub run : Path('/ajax/script_factory/run') Args(0) {
         my $person = $c->user()->get_object();
         my $email = $person->get_contact_email() || $person->get_private_email();
         if ($email && $email =~ /^[^\s@]+@[^\s@]+$/) {
-            (my $site = $c->req->base . '') =~ s{/+$}{};
+            # public address of the site: behind a reverse proxy the request
+            # base is the backend address (http://127.0.0.1:...)
+            my $site = $c->config->{main_production_site_url};
+            $site = $c->req->base . '' if !defined($site) || $site !~ /\S/;
+            $site =~ s{^\s+|\s+$}{}g;
+            $site =~ s{/+$}{};
             $meta{notify_email} = $email;
             $meta{site_url} = $site;
         }
@@ -1665,7 +1676,7 @@ sub run : Path('/ajax/script_factory/run') Args(0) {
     my $cmd = ($engine eq 'blupf90')
         # BLUPF90+ engine: Perl and blupf90+ only, R is not started
         ? join(" ", "BLUPF90_DIR=" . _shell_quote($f90_dir), "perl", "-I" . _shell_quote("$basepath/lib"), map { _shell_quote($_) } ("$basepath/$F90_PIPELINE", @args))
-        : join(" ", "Rscript", map { _shell_quote($_) } ("$basepath/$PIPELINE", @args));
+        : join(" ", $R_LOCALE, "Rscript", map { _shell_quote($_) } ("$basepath/$PIPELINE", @args));
     $cmd .= " > " . _shell_quote("$run_base.log") . " 2>&1";
     # genotypes first (its messages start the log)
     $cmd = "$geno_cmd > " . _shell_quote("$run_base.log") . " 2>&1; " . ($cmd =~ s/ > (\S+) 2>&1$/ >> $1 2>&1/r) if $geno_cmd;
@@ -1675,7 +1686,7 @@ sub run : Path('/ajax/script_factory/run') Args(0) {
     if ($anova) {
         # the results are kept when the step fails
         my ($in, $out) = map { _shell_quote($_) } ("$run_base.model_results.json", "$run_base.results.json");
-        $cmd .= "; if [ -s $in ]; then Rscript " . _shell_quote("$basepath/$ANOVA_STEP") . " $in $out >> " . _shell_quote("$run_base.log")
+        $cmd .= "; if [ -s $in ]; then $R_LOCALE Rscript " . _shell_quote("$basepath/$ANOVA_STEP") . " $in $out >> " . _shell_quote("$run_base.log")
             . " 2>&1 || cp $in $out; rm -f $in; fi";
     }
     # the analysis has ended (with or without results): /status and the
