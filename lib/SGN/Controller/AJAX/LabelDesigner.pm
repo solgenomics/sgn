@@ -1198,7 +1198,8 @@ sub get_trial_design {
                 @detail_hash{@keys} = @{$outer_array[$i]};
 
                 $detail_hash{'brief_management_regime'} = _format_management_regime($trial_management_regime);
-                $detail_hash{'full_management_regime'} = $trial_management_regime ? encode_json($trial_management_regime) : '';
+                # to_json() returns characters, like every other value in this hash
+                $detail_hash{'full_management_regime'} = $trial_management_regime ? to_json($trial_management_regime) : '';
                 $detail_hash{'entry_number'} = $entry_numbers ? $entry_numbers->{$detail_hash{accession_id}} : undef;
                 $mapped_design{$detail_hash{$unique_identifier{$type}}} = \%detail_hash;
 
