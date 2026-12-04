@@ -18,23 +18,19 @@ sub treatment_design_page : Path('/treatments/design/') Args(0) {
         return;
     }
 
-    my $editable_ontologies_str = $c->config->{allow_trait_edits}; #this can be 1 or a list of dbnames
+    # The experiment treatment ontology (set in cvprop) must be marked editable
+    my $onto = CXGN::Onto->new({ schema => $schema });
+    my $editable_treatment_ontologies = $onto->editable_ontologies_of_type('experiment_treatment_ontology');
+    my ($db_name) = sort grep { defined $_ } map { $_->{db_name} } values %$editable_treatment_ontologies;
 
-    if ($editable_ontologies_str == 1) { #shorthand for first trait ontology only - not treatments
+    if ($db_name) {
+        $c->stash(
+            template => '/tools/treatment_designer.mas',
+            db_name => $db_name,
+            cv_ids  => join(",", $onto->visible_cv_ids_for_db_names([ $db_name ])),
+        );
+    } else {
         $c->stash->{template} = '/site/error/permission_denied.mas';
-    } else { #need to actually check if treatment ontology is editable
-        my @editable_ontologies = split(",", $editable_ontologies_str);
-
-        if (grep {$_ eq "EXPERIMENT_TREATMENT"} @editable_ontologies) {
-            my $onto = CXGN::Onto->new({ schema => $schema });
-            $c->stash(
-                template => '/tools/treatment_designer.mas',
-                db_name => "EXPERIMENT_TREATMENT",
-                cv_ids  => join(",", $onto->visible_cv_ids_for_db_names([ "EXPERIMENT_TREATMENT" ])),
-            );
-        } else {
-            $c->stash->{template} = '/site/error/permission_denied.mas';
-        }
     }
 }
 

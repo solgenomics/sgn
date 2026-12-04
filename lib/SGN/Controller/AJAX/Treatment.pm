@@ -3,6 +3,7 @@ package SGN::Controller::AJAX::Treatment;
 use Moose;
 use CXGN::Trait::Treatment;
 use CXGN::Chado::Cvterm;
+use CXGN::Onto;
 use JSON;
 
 BEGIN {extends 'Catalyst::Controller::REST'};
@@ -28,10 +29,9 @@ sub create_treatment :Path('/ajax/treatment/create') {
         return;
     }
 
-    my $editable_ontologies_str = $c->config->{allow_trait_edits};
-    my @editable_ontologies = split(",", $editable_ontologies_str);
-
-    if (! grep {$_ eq "EXPERIMENT_TREATMENT"} @editable_ontologies) {
+    # The experiment treatment ontology (set in cvprop) must be marked editable
+    my $editable_treatment_ontologies = CXGN::Onto->new({ schema => $schema })->editable_ontologies_of_type('experiment_treatment_ontology');
+    if (!%$editable_treatment_ontologies) {
         $c->stash->{rest} = {error => "You do not have permission to design new treatments.\n"};
         return;
     }

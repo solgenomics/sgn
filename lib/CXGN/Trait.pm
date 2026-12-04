@@ -481,7 +481,7 @@ sub store {
 	# new variable
     my $name = _trim($self->name());
 	my $description = $self->definition();
-	my $ontology_id = $self->ontology_id(); # db_id of the trait ontology to add to; optional when there is only one
+	my $ontology_id = $self->ontology_id(); # db_id of the trait ontology to add to; optional when there is only one or a default
 	my $synonyms = $self->synonyms();
 	my $active = $self->active();
 	my $additional_info = $self->additional_info();
@@ -515,9 +515,15 @@ sub store {
 	} else {
 		my @trait_cv_ids = keys %$trait_ontologies;
 		if (@trait_cv_ids > 1) {
-			CXGN::BrAPI::Exceptions::ServerException->throw({message => "Error: Unable to create trait, several trait ontologies exist; give an ontologyDbId to choose one"});
+			# no ontology was asked for: fall back to the default trait ontology (cvprop value 'default')
+			my $default_cv_id = $onto->default_trait_ontology_cv_id();
+			if (!defined $default_cv_id || !exists $trait_ontologies->{$default_cv_id}) {
+				CXGN::BrAPI::Exceptions::ServerException->throw({message => "Error: Unable to create trait, several trait ontologies exist and none is the default; give an ontologyDbId to choose one"});
+			}
+			$cv_id = $default_cv_id;
+		} else {
+			$cv_id = $trait_cv_ids[0];
 		}
-		$cv_id = $trait_cv_ids[0];
 	}
 	my $cv_name = $trait_ontologies->{$cv_id}->{cv_name};
 	my $ontology_name = $trait_ontologies->{$cv_id}->{db_name};

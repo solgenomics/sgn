@@ -16,6 +16,10 @@ see the perldoc of parent class for more details.
 This patch adds the 'cv_property' cv, with the cvterms 'cv_visible' and
 'cv_editable', which control whether a CV is visible and editable through
 the user interface. Relevant to ontology browser and trait designer.
+Where several trait ontologies share a db, it keeps only the one with the
+lowest cv_id as a trait ontology. It then makes the first trait ontology
+(lowest cv_id) the default trait ontology, by setting the value of its
+trait_ontology cvprop to 'default'.
 This subclass uses L<Moose>. The parent class uses L<MooseX::Runnable>
 
 =head1 AUTHOR
@@ -41,7 +45,7 @@ extends 'CXGN::Metadata::Dbpatch';
 
 
 has '+description' => ( default => <<'' );
-This patch adds the 'cv_property' cv with the 'cv_visible' and 'cv_editable' cvterms
+This patch adds the 'cv_property' cv with the 'cv_visible' and 'cv_editable' cvterms, keeps one trait ontology per db, and makes the first trait ontology the default
 
 has '+prereq' => (
     default => sub {
@@ -132,6 +136,67 @@ WHERE db.name IN ('GO', 'PO', 'SO', 'PATO')
     SELECT 1 FROM cvprop existing
     WHERE existing.cv_id = cvterm.cv_id AND existing.type_id = ?
   )
+EOSQL
+
+        # Step 4: Only one trait ontology is allowed per db (the db used by most of a cv's
+        # non-obsolete terms, as in CXGN::Onto). Where several trait ontologies share a db, keep
+        # the one with the lowest cv_id and drop the trait_ontology cvprop of the others.
+        print STDERR "DROPPING TRAIT ONTOLOGIES THAT SHARE A DB WITH ANOTHER ONE...\n";
+        my $dropped = $dbh->do(<<'EOSQL');
+WITH trait_cvs AS (
+    SELECT DISTINCT cp.cv_id, top_db.name AS db_name
+    FROM cvprop cp
+    JOIN cvterm type ON type.cvterm_id = cp.type_id
+    JOIN cv type_cv ON type_cv.cv_id = type.cv_id
+    LEFT JOIN LATERAL (
+        SELECT db.name
+        FROM cvterm
+        JOIN dbxref USING(dbxref_id)
+        JOIN db USING(db_id)
+        WHERE cvterm.cv_id = cp.cv_id AND cvterm.is_obsolete = 0 AND db.name <> '' AND db.name <> 'null'
+        GROUP BY db.name
+        ORDER BY count(*) DESC, db.name
+        LIMIT 1
+    ) top_db ON true
+    WHERE type_cv.name = 'composable_cvtypes' AND type.name = 'trait_ontology'
+)
+DELETE FROM cvprop
+USING cvterm type, cv type_cv
+WHERE type.cvterm_id = cvprop.type_id
+  AND type_cv.cv_id = type.cv_id
+  AND type_cv.name = 'composable_cvtypes' AND type.name = 'trait_ontology'
+  AND EXISTS (
+    SELECT 1
+    FROM trait_cvs this_cv
+    JOIN trait_cvs lower_cv ON lower_cv.db_name = this_cv.db_name AND lower_cv.cv_id < this_cv.cv_id
+    WHERE this_cv.cv_id = cvprop.cv_id
+  )
+EOSQL
+        print STDERR "DROPPED ".($dropped + 0)." TRAIT_ONTOLOGY CVPROP(S).\n";
+
+        # Step 5: Make the first trait ontology (lowest cv_id) the default one, where new
+        # variables go when no ontology is asked for, by giving its trait_ontology cvprop the
+        # value 'default'. Skipped if a trait ontology is already the default, or if there are none.
+        print STDERR "MARKING THE FIRST TRAIT ONTOLOGY AS THE DEFAULT...\n";
+        $dbh->do(<<'EOSQL');
+UPDATE cvprop SET value = 'default'
+WHERE cvprop_id = (
+    SELECT cp.cvprop_id
+    FROM cvprop cp
+    JOIN cvterm type ON type.cvterm_id = cp.type_id
+    JOIN cv type_cv ON type_cv.cv_id = type.cv_id
+    WHERE type_cv.name = 'composable_cvtypes' AND type.name = 'trait_ontology'
+    ORDER BY cp.cv_id, cp.rank, cp.cvprop_id
+    LIMIT 1
+)
+AND NOT EXISTS (
+    SELECT 1
+    FROM cvprop cp
+    JOIN cvterm type ON type.cvterm_id = cp.type_id
+    JOIN cv type_cv ON type_cv.cv_id = type.cv_id
+    WHERE type_cv.name = 'composable_cvtypes' AND type.name = 'trait_ontology'
+      AND cp.value = 'default'
+)
 EOSQL
     };
 

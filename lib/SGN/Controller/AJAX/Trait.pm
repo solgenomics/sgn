@@ -3,6 +3,7 @@ package SGN::Controller::AJAX::Trait;
 use Moose;
 use CXGN::Trait;
 use CXGN::Chado::Cvterm;
+use CXGN::Onto;
 use JSON;
 
 BEGIN {extends 'Catalyst::Controller::REST'};
@@ -47,18 +48,18 @@ sub create_trait :Path('/ajax/trait/create') {
         return;
     }
 
-    my $editable_ontologies_str = $c->config->{allow_trait_edits};
-    my @editable_ontologies = split(",", $editable_ontologies_str);
-    my @parent_dbs = split(",", $parent_dbs);
-    foreach my $parent_db (@parent_dbs) { # ALL of the parent DBs need to be editable, or traits need to be editable in general
-        if (! ($editable_ontologies_str == 1 || (grep {$parent_db eq $_} @editable_ontologies))) {
+    # db names of the cvs marked editable in cvprop
+    my %editable_db_names = map { $_ => 1 } @{ CXGN::Onto->new({ schema => $schema })->editable_ontology_db_names() };
+    my @parent_dbs = split(",", $parent_dbs // '');
+    foreach my $parent_db (@parent_dbs) { # ALL of the parent DBs need to be editable
+        if (!$editable_db_names{$parent_db}) {
             $c->stash->{rest} = {error => "Ontology $parent_db is not editable on this server - contact a system administrator.\n"};
             return;
         }
     }
 
     # the ontology the new term is stored in must be editable in its own right, since the parent dbs are supplied by the client
-    if (! ($editable_ontologies_str == 1 || (grep {$ontology_db_name eq $_} @editable_ontologies))) {
+    if (!$editable_db_names{$ontology_db_name}) {
         $c->stash->{rest} = {error => "Ontology $ontology_db_name is not editable on this server - contact a system administrator.\n"};
         return;
     }
@@ -264,10 +265,8 @@ sub edit_trait :Path('/ajax/trait/edit') {
         return;
     }
 
-    my $editable_ontologies_str = $c->config->{allow_trait_edits};
-    my @editable_ontologies = split(",", $editable_ontologies_str);
-
-    if (! ($editable_ontologies_str == 1 || (grep {$_ eq $trait->db()} @editable_ontologies ) ) ) {
+    # the trait's cv must be marked editable in cvprop
+    if (!_is_cvterm_editable($schema, $cvterm_id)) {
         $c->stash->{rest} = {error => "You do not have permission to edit traits.\n"};
         return;
     }
@@ -310,15 +309,13 @@ sub delete_trait :Path('/ajax/trait/delete') {
         return;
     }
 
-    my $editable_ontologies_str = $c->config->{allow_trait_edits};
-    my @editable_ontologies = split(",", $editable_ontologies_str);
-
     my $trait = CXGN::Trait->new({
         bcs_schema => $schema,
         cvterm_id => $cvterm_id
     });
 
-    if (! ($editable_ontologies_str == 1 || (grep {$_ eq $trait->db()} @editable_ontologies ) ) ) {
+    # the trait's cv must be marked editable in cvprop
+    if (!_is_cvterm_editable($schema, $cvterm_id)) {
         $c->stash->{rest} = {error => "You do not have permission to delete traits.\n"};
         return;
     }
@@ -334,6 +331,15 @@ sub delete_trait :Path('/ajax/trait/delete') {
     }
 
     $c->stash->{rest} = {success => 1};
+}
+
+# Whether the cv of the cvterm is marked editable in cvprop (see CXGN::Onto::is_cv_editable).
+# CXGN::Trait's own cv_id is the trait_property cv, so look the term's cv up directly.
+sub _is_cvterm_editable {
+    my ($schema, $cvterm_id) = @_;
+    my $cvterm = $schema->resultset('Cv::Cvterm')->find({ cvterm_id => $cvterm_id });
+    return 0 if !$cvterm;
+    return CXGN::Onto->new({ schema => $schema })->is_cv_editable($cvterm->cv_id());
 }
 
 1;

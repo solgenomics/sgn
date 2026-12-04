@@ -131,27 +131,13 @@ sub people_top_level : Path('/solpeople/profile') Args(1) {
         $c->stash->{user_status} = $user_info->{$user_type};
     }
 
-    my $allow_trait_edits = 0;
-    my $allow_treatment_edits = 0;
-    my $editable_ontologies_str = $c->config->{allow_trait_edits};
-    if ($editable_ontologies_str == 1) {
-        $allow_trait_edits = 1;
-    } else {
-        my @editable_ontologies = split(",", $editable_ontologies_str);
-        my $ontology_obj = CXGN::Onto->new({
-            schema => $schema
-        });
-        my @root_nodes = $ontology_obj->get_root_nodes('trait_ontology');
-
-        my $root_term_name = $root_nodes[0]->[1] =~ s/\w+:\d+ //r;
-        my $db_name = $root_nodes[0]->[1] =~ s/:.*//r;
-        if (grep {$_ eq $db_name} @editable_ontologies) {
-            $allow_trait_edits = 1;
-        }
-        if (grep {$_ eq "EXPERIMENT_TREATMENT"} @editable_ontologies) {
-            $allow_treatment_edits = 1;
-        }
-    }
+    # Links to the trait and treatment designers: shown when a trait ontology / the experiment
+    # treatment ontology (set in cvprop) is marked editable
+    my $ontology_obj = CXGN::Onto->new({
+        schema => $schema
+    });
+    my $allow_trait_edits = %{ $ontology_obj->editable_ontologies_of_type('trait_ontology') } ? 1 : 0;
+    my $allow_treatment_edits = %{ $ontology_obj->editable_ontologies_of_type('experiment_treatment_ontology') } ? 1 : 0;
 
     $c->stash->{site_name} = $c->config->{project_name};
     $c->stash->{allow_trait_edits} = $allow_trait_edits;

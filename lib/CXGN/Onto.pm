@@ -289,7 +289,128 @@ sub trait_ontology_cv_names {
     return \@cv_names;
 }
 
-=head2 trait_ontology_cvterm_names 
+=head2 trait_ontology_cv_ids
+
+Returns a listref of the cv_ids of trait ontologies, sorted ascending, as
+determined by the cvprop table.
+
+=cut
+
+sub trait_ontology_cv_ids {
+    my $self = shift;
+    my $trait_ontologies = $self->trait_ontologies();
+
+    my @cv_ids = sort { $a <=> $b } keys %$trait_ontologies;
+
+    return \@cv_ids;
+}
+
+=head2 default_trait_ontology_cv_id
+
+Returns the cv_id of the default trait ontology: the trait ontology whose
+trait_ontology cvprop row has the value 'default'. This is where new
+variables go when no ontology is asked for and there are several trait
+ontologies.
+
+Only one trait ontology should be the default; if several are, the one with
+the lowest cv_id is returned. Returns undef if none is the default.
+
+The default is kept up to date by set_default_trait_ontology,
+assign_composable_cvtype and unassign_composable_cvtype: whenever there is at
+least one trait ontology, exactly one of them is the default.
+
+=cut
+
+sub default_trait_ontology_cv_id {
+    my $self = shift;
+
+    my $type_term = $self->_get_composable_cvtype_term('trait_ontology');
+
+    my ($cv_id) = $self->schema()->storage->dbh->selectrow_array(
+        "SELECT cv_id FROM cvprop WHERE type_id = ? AND value = 'default' ORDER BY cv_id LIMIT 1",
+        undef, $type_term->cvterm_id
+    );
+
+    return $cv_id;
+}
+
+=head2 set_default_trait_ontology
+
+parameters: cv_id (of a trait ontology)
+
+Makes the trait ontology the default one, by setting the value of its
+trait_ontology cvprop to 'default'. The previous default (if any) loses its
+'default' value in the same transaction, so there is never more or less than
+one default. The cvprop table is locked for the transaction (see
+assign_composable_cvtype).
+
+There is deliberately no way to unset the default: it only moves from one
+trait ontology to another.
+
+Dies if the cv_id does not exist or is not a trait ontology.
+
+=cut
+
+sub set_default_trait_ontology {
+    my $self = shift;
+    my $cv_id = shift;
+    my $schema = $self->schema();
+
+    if (!defined $cv_id || $cv_id !~ /^\d+$/) {
+        die "A valid cv_id is required.\n";
+    }
+    my $cv = $schema->resultset('Cv::Cv')->find({ cv_id => $cv_id });
+    if (!$cv) {
+        die "No cv found with cv_id $cv_id.\n";
+    }
+    my $type_id = $self->_get_composable_cvtype_term('trait_ontology')->cvterm_id;
+
+    $schema->txn_do(sub {
+        $self->_lock_cvprop();
+        my $is_trait_ontology = $schema->resultset('Cv::Cvprop')->search({ cv_id => $cv_id, type_id => $type_id })->count();
+        if (!$is_trait_ontology) {
+            die "cv_id $cv_id is not a trait ontology.\n";
+        }
+        $self->_move_default_trait_ontology($type_id, $cv_id);
+    });
+
+    return 1;
+}
+
+# Makes $cv_id the only default trait ontology: clears 'default' from every other trait_ontology
+# cvprop and sets it on $cv_id's. Call it inside a transaction; $cv_id must be a trait ontology.
+sub _move_default_trait_ontology {
+    my $self = shift;
+    my $type_id = shift;
+    my $cv_id = shift;
+
+    my $trait_ontology_props = $self->schema()->resultset('Cv::Cvprop')->search({ type_id => $type_id });
+    $trait_ontology_props->search({ cv_id => { '!=' => $cv_id }, value => 'default' })->update({ value => undef });
+    $trait_ontology_props->search({ cv_id => $cv_id })->update({ value => 'default' });
+}
+
+# Makes sure a default trait ontology exists whenever there is a trait ontology. If none is the
+# default, $preferred_cv_id becomes the default when given, otherwise the trait ontology with the
+# lowest cv_id. Call it inside a transaction.
+sub _ensure_default_trait_ontology {
+    my $self = shift;
+    my $preferred_cv_id = shift;
+
+    my $type_id = $self->_get_composable_cvtype_term('trait_ontology')->cvterm_id;
+    my $trait_ontology_props = $self->schema()->resultset('Cv::Cvprop')->search({ type_id => $type_id });
+
+    return if $trait_ontology_props->search({ value => 'default' })->count();
+
+    my $new_default_cv_id = $preferred_cv_id;
+    if (!defined $new_default_cv_id) {
+        my $first = $trait_ontology_props->search({}, { order_by => 'cv_id', rows => 1 })->single();
+        return if !$first; # no trait ontologies left
+        $new_default_cv_id = $first->cv_id;
+    }
+    $self->_move_default_trait_ontology($type_id, $new_default_cv_id);
+}
+
+=head2 trait_ontology_cvterm_names
 
 Replaces the deprecated config key of the same name.
 
@@ -379,19 +500,11 @@ sub editable_ontologies {
         die "The 'cv_editable' term was not found in the 'cv_property' cv. Have the dbpatches been run?\n";
     }
 
+    my $top_db_sql = _top_db_of_cv_sql('cv.cv_id');
     my $q = "SELECT cv.cv_id, cv.name, top_db.name
         FROM cv
         JOIN cvprop ON(cvprop.cv_id = cv.cv_id AND cvprop.type_id = ?)
-        LEFT JOIN LATERAL (
-            SELECT db.name
-            FROM cvterm
-            JOIN dbxref USING(dbxref_id)
-            JOIN db USING(db_id)
-            WHERE cvterm.cv_id = cv.cv_id AND cvterm.is_obsolete = 0 AND db.name <> '' AND db.name <> 'null'
-            GROUP BY db.name
-            ORDER BY count(*) DESC, db.name
-            LIMIT 1
-        ) top_db ON true
+        LEFT JOIN LATERAL ($top_db_sql) top_db ON true
         WHERE cvprop.value = '1'";
 
     my $h = $schema->storage->dbh->prepare($q);
@@ -403,6 +516,61 @@ sub editable_ontologies {
     }
 
     return \%cvs;
+}
+
+=head2 editable_ontology_db_names
+
+Returns a sorted listref of the distinct db names of the editable ontologies
+(see editable_ontologies). Editable cvs with no terms have no db and are left out.
+
+=cut
+
+sub editable_ontology_db_names {
+    my $self = shift;
+    my $editable = $self->editable_ontologies();
+
+    my %seen;
+    my @db_names = sort grep { defined $_ && !$seen{$_}++ } map { $_->{db_name} } values %$editable;
+
+    return \@db_names;
+}
+
+=head2 editable_ontologies_of_type
+
+parameters: composable_cvtype (e.g. 'trait_ontology', 'experiment_treatment_ontology')
+
+Returns the cvs assigned that composable cvtype (see get_composable_cvs_of_type)
+that are also editable (see editable_ontologies), in the same
+cv_id => { cv_name, db_name } hashref shape.
+
+=cut
+
+sub editable_ontologies_of_type {
+    my $self = shift;
+    my $composable_cvtype = shift;
+
+    my $of_type = $self->get_composable_cvs_of_type($composable_cvtype);
+    my $editable = $self->editable_ontologies();
+
+    my %cvs = map { $_ => $of_type->{$_} } grep { exists $editable->{$_} } keys %$of_type;
+
+    return \%cvs;
+}
+
+=head2 is_cv_editable
+
+parameters: cv_id
+
+Returns 1 if the cv is editable (see editable_ontologies), 0 otherwise.
+
+=cut
+
+sub is_cv_editable {
+    my $self = shift;
+    my $cv_id = shift;
+
+    return 0 if !defined $cv_id;
+    return exists $self->editable_ontologies()->{$cv_id} ? 1 : 0;
 }
 
 =head2 visible_cv_ids_for_db_names
@@ -444,6 +612,38 @@ sub _get_composable_cvtype_term {
     return $term;
 }
 
+# The db of a cv is the db used by most of its non-obsolete terms (ties go to the first db name).
+# Returns SQL selecting that db's name for the cv whose cv_id is $cv_id_sql (a column or a
+# placeholder); it selects no row if the cv has no such terms.
+sub _top_db_of_cv_sql {
+    my $cv_id_sql = shift;
+    return "SELECT db.name
+        FROM cvterm
+        JOIN dbxref USING(dbxref_id)
+        JOIN db USING(db_id)
+        WHERE cvterm.cv_id = $cv_id_sql AND cvterm.is_obsolete = 0 AND db.name <> '' AND db.name <> 'null'
+        GROUP BY db.name
+        ORDER BY count(*) DESC, db.name
+        LIMIT 1";
+}
+
+# Returns the name of the db of the cv (see _top_db_of_cv_sql), or undef if it has no terms.
+sub _cv_db_name {
+    my $self = shift;
+    my $cv_id = shift;
+    my ($db_name) = $self->schema()->storage->dbh->selectrow_array(_top_db_of_cv_sql('?'), undef, $cv_id);
+    return $db_name;
+}
+
+# Locks the cvprop table against other writers until the current transaction ends, so that
+# concurrent changes to composable cvtypes and the default trait ontology are serialized: their
+# checks (one default trait ontology, one trait ontology per db) can't race. Readers are not
+# blocked. Call it first thing inside a transaction.
+sub _lock_cvprop {
+    my $self = shift;
+    $self->schema()->storage->dbh->do('LOCK TABLE cvprop IN SHARE ROW EXCLUSIVE MODE');
+}
+
 =head2 get_composable_cvs_of_type
 
 parameters: composable_cvtype (the name of a cvterm in the 'composable_cvtypes'
@@ -464,19 +664,11 @@ sub get_composable_cvs_of_type {
 
     my $type_term = $self->_get_composable_cvtype_term($composable_cvtype);
 
+    my $top_db_sql = _top_db_of_cv_sql('cv.cv_id');
     my $q = "SELECT cv.cv_id, cv.name, top_db.name
         FROM cv
         JOIN cvprop ON(cvprop.cv_id = cv.cv_id AND cvprop.type_id = ?)
-        LEFT JOIN LATERAL (
-            SELECT db.name
-            FROM cvterm
-            JOIN dbxref USING(dbxref_id)
-            JOIN db USING(db_id)
-            WHERE cvterm.cv_id = cv.cv_id AND cvterm.is_obsolete = 0 AND db.name <> '' AND db.name <> 'null'
-            GROUP BY db.name
-            ORDER BY count(*) DESC, db.name
-            LIMIT 1
-        ) top_db ON true";
+        LEFT JOIN LATERAL ($top_db_sql) top_db ON true";
 
     my $h = $self->schema()->storage->dbh->prepare($q);
     $h->execute($type_term->cvterm_id);
@@ -505,8 +697,20 @@ cvtype, any existing cvprop rows of that type (on any cv) are deleted first, so
 that the given cv is the only one of that type. The delete and insert run in a
 single transaction that is rolled back on error.
 
-Dies if the cv_id does not exist or the composable_cvtype does not exist in the
-'composable_cvtypes' cv.
+Two trait ontologies may not share a db (the db used by most of a cv's
+non-obsolete terms): assigning trait_ontology to a cv dies if another trait
+ontology has the same db. A cv with no terms has no db, so it never conflicts.
+
+When a cv becomes a trait ontology and no trait ontology is the default, it
+becomes the default (see set_default_trait_ontology). When a cv that was the
+default trait ontology is given another cvtype, the default moves to the
+trait ontology with the lowest cv_id, if there is one left.
+
+The cvprop table is locked for the transaction, so concurrent calls can't
+break these rules.
+
+Dies if the cv_id does not exist, the composable_cvtype does not exist in the
+'composable_cvtypes' cv, or another trait ontology has the cv's db.
 
 =cut
 
@@ -531,7 +735,25 @@ sub assign_composable_cvtype {
     )->get_column('cvterm_id')->as_query;
 
     $schema->txn_do(sub {
+        $self->_lock_cvprop();
         my $cvprop_rs = $schema->resultset('Cv::Cvprop');
+
+        # Only one trait ontology per db
+        if ($composable_cvtype eq 'trait_ontology') {
+            my $db_name = $self->_cv_db_name($cv_id);
+            if (defined $db_name) {
+                my $trait_ontologies = $self->trait_ontologies();
+                my ($other_cv_id) = sort { $a <=> $b } grep {
+                    $_ != $cv_id
+                    && defined $trait_ontologies->{$_}->{db_name}
+                    && $trait_ontologies->{$_}->{db_name} eq $db_name
+                } keys %$trait_ontologies;
+                if (defined $other_cv_id) {
+                    die "Cannot make ".$cv->name()." a trait ontology: ".$trait_ontologies->{$other_cv_id}->{cv_name}
+                        ." is already the trait ontology for the $db_name db.\n";
+                }
+            }
+        }
 
         # A cv may only have one composable cvtype: drop any other type it currently has.
         $cvprop_rs->search({
@@ -547,6 +769,10 @@ sub assign_composable_cvtype {
             { cv_id => $cv_id, type_id => $type_id, rank => 0 },
             { key => 'cvprop_c1' }
         );
+
+        # Keep exactly one default trait ontology: a new trait ontology becomes the default if
+        # there is none, and a default moved off trait_ontology hands it to another trait ontology.
+        $self->_ensure_default_trait_ontology($composable_cvtype eq 'trait_ontology' ? $cv_id : undef);
     });
 
     return 1;
@@ -559,6 +785,11 @@ parameters: cv_id
 Removes the cv's composable cvtype by deleting every cvprop row on the cv whose
 type is a cvterm in the 'composable_cvtypes' cv. Does nothing if the cv has no
 composable cvtype.
+
+If the cv was the default trait ontology, the default moves to the trait
+ontology with the lowest cv_id, if there is one left. The delete and the move
+run in a single transaction that is rolled back on error, with the cvprop table
+locked (see assign_composable_cvtype).
 
 returns: the number of cvprop rows deleted
 
@@ -584,10 +815,17 @@ sub unassign_composable_cvtype {
         { join => 'cv' }
     )->get_column('cvterm_id')->as_query;
 
-    my $deleted = $schema->resultset('Cv::Cvprop')->search({
-        cv_id   => $cv_id,
-        type_id => { -in => $composable_type_ids },
-    })->delete();
+    my $deleted;
+    $schema->txn_do(sub {
+        $self->_lock_cvprop();
+        $deleted = $schema->resultset('Cv::Cvprop')->search({
+            cv_id   => $cv_id,
+            type_id => { -in => $composable_type_ids },
+        })->delete();
+
+        # If this was the default trait ontology, hand the default to another trait ontology
+        $self->_ensure_default_trait_ontology();
+    });
 
     return $deleted + 0;
 }

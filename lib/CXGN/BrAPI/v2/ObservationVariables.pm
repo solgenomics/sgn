@@ -13,25 +13,21 @@ use CXGN::BrAPI::v2::ExternalReferences;
 use CXGN::BrAPI::v2::Methods;
 use CXGN::BrAPI::v2::Scales;
 use CXGN::BrAPI::Exceptions::NotFoundException;
+use CXGN::Onto;
 
 extends 'CXGN::BrAPI::v2::Common';
 
-has 'trait_ontology_cv_id' => (
-    isa => 'Int',
+# cv_ids of the trait ontologies, as defined in the cvprop table (empty if none are set up)
+has 'trait_ontology_cv_ids' => (
+    isa => 'ArrayRef[Int]',
     is => 'ro',
     lazy => 1,
     default => sub {
         my $self = shift;
-        my $context = SGN::Context->new;
-        my $cv_name = $context->get_conf('trait_ontology_cv_name');
-        # get cv_id for external references
-        my $cv_id = $self->bcs_schema->resultset("Cv::Cv")->find(
-            {
-                name => $cv_name
-            },
-            { key => 'cv_c1' }
-        )->get_column('cv_id');
-        return $cv_id;
+        my $onto = CXGN::Onto->new({
+            schema => $self->bcs_schema()
+        });
+        return $onto->trait_ontology_cv_ids();
     }
 );
 

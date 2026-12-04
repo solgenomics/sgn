@@ -670,13 +670,8 @@ sub delete_parent_term_POST {
         my $cvterm = CXGN::Cvterm->new({ schema => $schema, cvterm_id => $cvterm_id });
         die "Term not found.\n" unless $cvterm->cvterm();
 
-        # allow_trait_edits is a list of editable ontologies, or 1 for the first trait ontology
-        my @editable = split(/,/, $c->config->{allow_trait_edits} // '');
-        if (@editable == 1 && $editable[0] eq '1') {
-            my @root_nodes = CXGN::Onto->new({ schema => $schema })->get_root_nodes('trait_ontology');
-            @editable = @root_nodes ? ($root_nodes[0]->[1] =~ s/:.*//r) : ();
-        }
-        if (!any { $_ eq $cvterm->db->name() } @editable) {
+        # the term's cv must be marked editable in cvprop
+        if (!CXGN::Onto->new({ schema => $schema })->is_cv_editable($cvterm->cvterm()->cv_id())) {
             die "This ontology is not editable on this server.\n";
         }
 
