@@ -134,19 +134,16 @@ for (trait in userResponse) {
     kn <- knearneigh(coordinates, k = k)
     nb <- knn2nb(kn)
     weights <- nb2listw(nb)
-    moran <- NULL
-    tryCatch({
-            moran <- moran.test(corrected, weights, na.action = na.exclude )
+    moran_p_value <- tryCatch({
+            moran.test(corrected, weights, na.action = na.exclude )$p.value
         },
         error = function(e) { #This happens when there is missing data. 
-            moran$p.value <- NaN
-        }, 
-        finally = {
-            print(paste("Moran p-value for trait ",trait, " : ", moran$p.value)) #sanity check, spatial autocorrelation should be gone, residuals should not show a spatial pattern
-            cat(trait, moran$p.value, sep="\t", file = moran_outfile, append = TRUE)
-            cat("\n", sep="\t", file = moran_outfile, append = TRUE)
+            NaN
         }
     )
+    print(paste("Moran p-value for trait ",trait, " : ", moran_p_value)) #sanity check, spatial autocorrelation should be gone, residuals should not show a spatial pattern
+    cat(trait, moran_p_value, sep="\t", file = moran_outfile, append = TRUE)
+    cat("\n", sep="\t", file = moran_outfile, append = TRUE)
     domain <- NULL
     range <- list(min = min(userPheno[[trait]], na.rm = TRUE), max = max(userPheno[[trait]], na.rm = TRUE))
     if (range$min >= 0 & range$max > 0) { #strictly positive trait vals
