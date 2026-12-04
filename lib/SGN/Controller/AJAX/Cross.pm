@@ -760,7 +760,7 @@ sub add_individual_cross {
     my $user_id = $c->user()->get_object()->get_sp_person_id();
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
     # Stock ownership must use the same transaction as the Chado writes.
-    # The shared connection keeps the site search path: changing it here breaks later requests.
+    # The connection is shared with later requests, so its search path is only changed inside the transaction.
     my $phenome_schema = CXGN::Phenome::Schema->connect(sub { $chado_schema->storage->dbh });
     my $dbh = $c->dbc->dbh;
     my $prefix = $c->req->param('prefix');
@@ -865,6 +865,12 @@ sub add_individual_cross {
 
     my $error = 'The cross could not be created.';
     my $store_cross = sub {
+        # Other code may have left the shared connection without the phenome schema.
+        # SET LOCAL ends with the transaction.
+        my $shared_dbh = $chado_schema->storage->dbh;
+        my ($search_path) = $shared_dbh->selectrow_array('SHOW search_path');
+        $shared_dbh->do("SET LOCAL search_path TO $search_path, phenome") if $search_path !~ /\bphenome\b/;
+
         #create array of pedigree objects to add, in this case just one pedigree
         my @array_of_pedigree_objects = ($cross_to_add);
         my $cross_add = CXGN::Pedigree::AddCrosses
