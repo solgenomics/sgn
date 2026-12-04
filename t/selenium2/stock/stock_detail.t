@@ -216,8 +216,8 @@ my $ok = eval { $t->while_logged_in_as("submitter", sub {
     wait_for_element_ok("//select[\@id='add_parent_cross_type']/option[\@value='biparental']", 'xpath', 'select biparental cross type')->click();
     save_parents_ok('parents test_accession1 and test_accession2 added');
 
-    # Test if parents were added to database and now in a view
-    open_stock_page();
+    # Test if parents were added to database and now in a view.
+    # The save has reloaded the page: loading it again at once would cut off its requests.
     open_pedigree_section();
 
     my $pedigree_view = wait_for_element_ok('//div[@id="pdgv-wrap"]', 'xpath', 'find a content of pedigree view');
@@ -239,7 +239,6 @@ my $ok = eval { $t->while_logged_in_as("submitter", sub {
     open_pedigree_section();
     remove_first_parent();
 
-    open_stock_page();
     open_pedigree_section();
     wait_for_element_ok('remove_parent_link', 'id', 'find remove parent button')->click();
     ok(wait_for(sub { $t->find_element('remove_parent_list', 'id')->get_text() !~ /loading/ }), 'parent list loaded');
