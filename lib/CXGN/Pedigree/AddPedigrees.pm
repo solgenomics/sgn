@@ -30,6 +30,7 @@ use Data::Dumper;
 use Bio::GeneticRelationships::Pedigree;
 use Bio::GeneticRelationships::Individual;
 use Bio::GeneticRelationships::Population;
+use CXGN::Stock;
 use CXGN::Stock::StockLookup;
 use SGN::Model::Cvterm;
 
@@ -67,6 +68,7 @@ sub add_pedigrees {
 
     my @added_stock_ids;
     my $transaction_error = "";
+    my $cycle_error;
 
     my $coderef = sub {
         #print STDERR "Getting cvterms...\n";
@@ -104,6 +106,13 @@ sub add_pedigrees {
             print STDERR "Creating pedigree $cross_type\n";
 
             my $progeny_accession = $accessions_crosses_hash{$pedigree->get_name()};
+
+            for my $parent ([$female_parent, $female_parent_name], [$male_parent, $male_parent_name]) {
+                next unless $parent->[0];
+                $cycle_error = CXGN::Stock->parent_cycle_error($schema, $progeny_accession->[0],
+                    $parent->[0]->[0], $pedigree->get_name(), $parent->[1]);
+                return if $cycle_error;
+            }
 
             # organism of cross experiment will be the same as the female parent
             if ($female_parent) {
@@ -157,12 +166,16 @@ sub add_pedigrees {
     # try to add all crosses in a transaction
     try {
         print STDERR "Performing database operations... \n";
-        $self->get_schema()->txn_do($coderef);
+        my $txn = $schema->txn_scope_guard();
+        $coderef->();
+        return if $cycle_error;
+        $txn->commit();
         print STDERR "Done.\n";
     } catch {
         $transaction_error =  $_;
     };
 
+    return { error => $cycle_error } if $cycle_error;
     if ($transaction_error) {
         $return{error} = "Transaction error creating pedigrees: $transaction_error";
         print STDERR "Transaction error creating pedigrees: $transaction_error\n";
