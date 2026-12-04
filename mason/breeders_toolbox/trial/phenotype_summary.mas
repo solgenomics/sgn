@@ -83,6 +83,10 @@ input[type="text"] {
                 </div>
             </div>
 % }
+            <div style="display: flex; align-items: center; gap: 6px;">
+                <input type="checkbox" id="exclude_outliers_check" title="Leave out values marked as outliers (as downloads do when this site excludes outliers)" <% $c->config->{exclude_phenotype_outliers} ? 'checked' : '' %> />
+                <label for="exclude_outliers_check">Exclude outliers</label>
+            </div>
         </div>
     </form>
     <br>
@@ -119,7 +123,7 @@ input[type="text"] {
     <div class="panel panel-default">
         <div class="panel-body">
 
-            <&| /page/info_section.mas, title => 'Copy Selected Results to a List', collapsible=>1, collapsed=>0, subtitle=>'<i>Copy the names currently selected in the first column of the summary table to a new or exisiting list</i>'&>
+            <&| /page/info_section.mas, title => 'Copy Selected Results to a List', collapsible=>1, collapsed=>0, subtitle=>'<i>Copy the names currently selected in the first column of the summary table to a new or existing list</i>'&>
             <br>
             <p><em><span id="selected_row_count">0</span> row(s) selected.</em></p>
             <div style="text-align:right" id="names_to_list_menu"></div>
@@ -279,6 +283,15 @@ input[type="text"] {
             jQuery('#pheno_summary_table_div').empty().html(html);
             datatables_display_phenosummary(type);
         });
+        jQuery("#exclude_outliers_check").change( function() {
+            var html = setup_tables(type);
+            jQuery('#pheno_summary_table_div').empty().html(html);
+            datatables_display_phenosummary(type);
+            var hist_trait = jQuery('#trial_summary_hist_dropdown').val();
+            if (hist_trait) {
+                trait_summary_hist_change(hist_trait);
+            }
+        });
         jQuery('input[name="pheno_summary_table_data_level"]').on('change', function() {
             
             let level = jQuery('input[name="pheno_summary_table_data_level"]:checked').val();
@@ -394,6 +407,7 @@ input[type="text"] {
         var end_date = jQuery('#summary_end_date').val();
         var group_by_treatments = jQuery('#group_by_treatments_check').prop('checked') ? 1 : 0;
         var group_by_accession = jQuery('#group_by_accession_check').prop('checked') ? 1 : 0;
+        var exclude_outliers = jQuery('#exclude_outliers_check').prop('checked') ? 1 : 0;
 
         //alert('datatables_display_phenosummary: START: '+start_date+' END: '+end_date);
         var summary_table = jQuery('#phenotype_summary_data').DataTable( {
@@ -411,7 +425,7 @@ input[type="text"] {
             "buttons":  [
                 'pageLength','copy', 'excel', 'csv', 'pdf'
             ],
-            "ajax": '/ajax/breeders/trial/'+ trial_id + '/phenotypes?display='+jQuery('input[name="pheno_summary_table_data_level"]:checked').val() + '&trial_stock_type='+type + '&start_date='+start_date+'&end_date='+end_date+'&include_dateless_items=1&group_by_treatments='+group_by_treatments+'&group_by_accession='+group_by_accession,
+            "ajax": '/ajax/breeders/trial/'+ trial_id + '/phenotypes?display='+jQuery('input[name="pheno_summary_table_data_level"]:checked').val() + '&trial_stock_type='+type + '&start_date='+start_date+'&end_date='+end_date+'&include_dateless_items=1&group_by_treatments='+group_by_treatments+'&group_by_accession='+group_by_accession+'&exclude_outliers='+exclude_outliers,
             "processing": true,
             'language':{
                 "zeroRecords": "No data available",
@@ -529,7 +543,7 @@ input[type="text"] {
 		        }			
 
                     jQuery.ajax( {
-                        url : '/ajax/breeders/trial/'+ trial_id +'/trait_phenotypes/?trait='+trait_value+'&display='+value+'&start_date='+start_date+'&end_date='+end_date+'&include_dateless_items=1',
+                        url : '/ajax/breeders/trial/'+ trial_id +'/trait_phenotypes/?trait='+trait_value+'&display='+value+'&start_date='+start_date+'&end_date='+end_date+'&include_dateless_items=1&exclude_outliers='+(jQuery('#exclude_outliers_check').prop('checked') ? 1 : 0),
                         type: 'POST',
                         success: function(response){
                             jQuery("#working_modal").modal("hide");
@@ -545,7 +559,7 @@ input[type="text"] {
                         },
                         error: function(response) {
                             jQuery("#working_modal").modal("hide");
-                            alert('An error occured retrieving trait histogram data.');
+                            alert('An error occurred retrieving trait histogram data.');
                         }
                     });
                 } else {
@@ -607,7 +621,7 @@ input[type="text"] {
     
         // console.log("value",value);
         jQuery.ajax( {
-            url : '/ajax/breeders/trial/'+ trial_id +'/trait_phenotypes/?trait='+value+'&display='+jQuery('#display_trial_phenosummary_hist').val()+'&start_date='+start_date+'&end_date='+end_date+'&include_dateless_items=1',
+            url : '/ajax/breeders/trial/'+ trial_id +'/trait_phenotypes/?trait='+value+'&display='+jQuery('#display_trial_phenosummary_hist').val()+'&start_date='+start_date+'&end_date='+end_date+'&include_dateless_items=1&exclude_outliers='+(jQuery('#exclude_outliers_check').prop('checked') ? 1 : 0),
             type: 'POST',
             beforeSend: function() {
                 jQuery("#working_modal").modal("show");
@@ -626,7 +640,7 @@ input[type="text"] {
             },
             error: function(response) {
                 jQuery("#working_modal").modal("hide");
-                alert('An error occured retrieving trait histogram data.');
+                alert('An error occurred retrieving trait histogram data.');
             }
         });
     }
