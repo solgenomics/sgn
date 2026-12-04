@@ -66,7 +66,7 @@ replicate <- "replicate"
 # 3. Process the phenotypic data
 ###################################################################
 # read in the phenotypic data
-userPheno <- read.delim(phenotypeFile, header = TRUE, sep = "\t", fill = TRUE, check.names = FALSE)
+userPheno <- read.delim(phenotypeFile, header = TRUE, sep = "\t", fill = TRUE, check.names = FALSE, quote = "")
 # and the traits
 userResponse <- unlist(strsplit(traits, split = ",", fixed = T))
 userResponse <- userResponse[!userResponse == "notes"] # x[ !x == 'A'] # remove notes from userResponse
@@ -161,7 +161,7 @@ for (i in 1:length(userResponse)) {
         quality <- "too much missing data"
         Moran_pvalue <- NA
         spatial_correction_needed <- "NO"
-    } else if (quality_summary$outliers > 10) {
+    } else if (quality_summary$outliers > max(10, 0.01 * sum(!is.na(userPheno[[userResponse[i]]])))) {
         quality <- "too many outliers"
         Moran_pvalue <- NA
         spatial_correction_needed <- "NO"
