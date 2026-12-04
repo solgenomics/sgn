@@ -201,10 +201,20 @@ sub get_full_pedigree_GET {
     my $father_cvterm = SGN::Model::Cvterm->get_cvterm_row($schema, 'male_parent', 'stock_relationship')->cvterm_id();
     my $accession_cvterm = SGN::Model::Cvterm->get_cvterm_row($schema, 'accession', 'stock_type')->cvterm_id();
     my @queue = ($stock_id);
+    my %seen;
     my $nodes = [];
     while (@queue){
         my $node = pop @queue;
+        if (!defined($node) || ref($node) || $node !~ /^[1-9][0-9]*$/) {
+            $c->stash->{rest} = {error => 'A valid stock ID is required.'};
+            return;
+        }
+        next if $seen{$node}++;
         my $relationships = _get_relationships($schema, $mother_cvterm, $father_cvterm, $accession_cvterm, $node);
+        if (!$relationships) {
+            $c->stash->{rest} = {error => 'The stock was not found.'};
+            return;
+        }
         if ($relationships->{parents}->{mother}){
             push @queue, $relationships->{parents}->{mother};
         }
@@ -241,7 +251,12 @@ sub get_relationships_POST {
     my $accession_cvterm = SGN::Model::Cvterm->get_cvterm_row($schema, 'accession', 'stock_type')->cvterm_id();
     my $nodes = [];
     while (@{$stock_ids}){
-        push @{$nodes}, _get_relationships($schema, $mother_cvterm, $father_cvterm, $accession_cvterm, (shift @{$stock_ids}));
+        my $node = _get_relationships($schema, $mother_cvterm, $father_cvterm, $accession_cvterm, (shift @{$stock_ids}));
+        if (!$node) {
+            $c->stash->{rest} = {error => 'A requested stock was not found.'};
+            return;
+        }
+        push @{$nodes}, $node;
     }
     $c->stash->{rest} = $nodes;
 }
@@ -252,7 +267,10 @@ sub _get_relationships {
     my $father_cvterm = shift;
     my $accession_cvterm = shift;
     my $stock_id = shift;
-    my $name = $schema->resultset("Stock::Stock")->find({stock_id=>$stock_id})->uniquename();
+    return unless defined($stock_id) && !ref($stock_id) && $stock_id =~ /^[1-9][0-9]*$/;
+    my $stock = $schema->resultset("Stock::Stock")->find({stock_id=>$stock_id});
+    return unless $stock;
+    my $name = $stock->uniquename();
     my $parents = _get_pedigree_parents($schema, $mother_cvterm, $father_cvterm, $accession_cvterm, $stock_id);
     my $children = _get_pedigree_children($schema, $mother_cvterm, $father_cvterm, $accession_cvterm, $stock_id);
     return {
