@@ -101,11 +101,11 @@ jQuery(document).ready(function($) {
         });
 
         $('input[id*="_parent"]').autocomplete({
-            source: '/ajax/stock/accession_or_cross_autocomplete'
+            source: '/ajax/stock/accession_autocomplete'
         });
 
         $('input[id*="_population"]').autocomplete({
-            source: '/ajax/stock/stock_autocomplete'
+            source: '/ajax/stock/population_autocomplete'
         });
 
 //        $("#pollination_date_checkbox").change(function() {
