@@ -167,7 +167,7 @@ has 'get_grm_for_parental_accessions' => (
 has 'genotypeprop_hash_select' => (
     isa => 'ArrayRef[Str]',
     is => 'ro',
-    default => sub {['DS']} #THESE ARE THE GENERIC AND EXPECTED VCF ATRRIBUTES. For dosage matrix we only need DS
+    default => sub {['DS']} #THESE ARE THE GENERIC AND EXPECTED VCF ATTRIBUTES. For dosage matrix we only need DS
 );
 
 has 'protocolprop_top_key_select' => (
