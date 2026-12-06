@@ -38,13 +38,11 @@ sub gebvs_data :Path('/solgs/trait/gebvs/data') Args(0) {
     $c->controller('solGS::Trait')->get_trait_details($c, $trait_id);
 
     my $gebvs_file;
-    my $page = $c->req->referer();
-
     my $training_pop_id = $c->stash->{training_pop_id};
     my $selection_pop_id = $c->stash->{selection_pop_id};
 
     my $type;
-    if ($page =~ /solgs\/selection\//) {
+    if ($selection_pop_id) {
         $type = 'selection';
         $c->controller('solGS::Files')->rrblup_selection_gebvs_file($c, $training_pop_id, $selection_pop_id, $trait_id);
         $gebvs_file = $c->stash->{rrblup_selection_gebvs_file};
