@@ -156,28 +156,27 @@ Please contact your Breedbase provider.
 Briefly, a configuration parameter needs to be added to the sgn_local.conf file, show_grafting_interface.
 It should be set to 1 in sgn_local.conf, the default is 0 in sgn.conf.
 
-Grafts to be created need to be specified using an Excel file (xlsx format) with two columns.
-The first column should have the header "scion accession" and should list accession names that will be scions.
-The second column should have the header "rootstock accession" and should list accession names that will be rootstocks.
+Prepare a UTF-8 tab-separated text file (TSV) with two columns.
+Use the header `scion accession` in the first column and list the scion accession names there.
+Use the header `rootstock accession` in the second column and list the rootstock accession names there.
 
 In the database, the graft accessions will be created as single accessions.
 The graft accession will have two relationships, one to the scion accession (scion_of relationship) and one to the rootstock (rootstock_of relationship).
 These relationships are displayed on the pedigree viewer.
 The graft accession name is created from the scion accession name and the rootstock accession name, separated by the graft separator character.
-By default, the graft separator character is the plus sign '+'.
-The graft separator character can be changed in the sgn_local.conf file, using the parameter graft_separator_string.
+The default graft separator is `_on_`. For example, scion `Scion1` and rootstock `Rootstock1` produce `Scion1_on_Rootstock1`.
+The graft separator can be changed in `sgn_local.conf` using the `graft_separator_string` setting.
 The graft separator string should not occur in any other accession names that are not grafts.
 
 When the grafting interface is activated, a new button will be shown on the manage accessions page, called "Upload Grafts".
 
 Clicking the button brings up the upload grafts dialog.
 
-Select the Excel file containing the grafting information.
-The system will validate the file, for example, check whether the accessions are in the database, and if the headers are correct.
+Select the TSV file containing the grafting information.
+Click **Validate** to check the column headers and confirm that the accessions exist in the database.
 
-The validation result will be presented, and if problems are found, they will be listed.
-In addition, if there are problems, the Upload button will be grayed out and upload will not be possible.
-Conversely, if there are no problems, the Upload button will be activated and can be clicked to store the data.
+If validation reports problems, correct the file and validate it again.
+If validation succeeds, click **Store** to save the grafts.
 
 If the upload completes, a completion message is displayed with a summary what was uploaded.
 
