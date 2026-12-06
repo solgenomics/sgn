@@ -205,7 +205,9 @@ export function init(datasetId, datasetName, baseWidth) {
 
             // Handle Select Events
             let selection = document.getElementById("trait_selection");
+            let traitSelectionVersion = 0;
             selection.addEventListener("change", (event) => {
+                traitSelectionVersion++;
                 jQuery(".hide_until_trait_selected").css("display", event.target.value === 'default' ? 'none' : 'flex');
                 d3.select("svg").remove();
                 LocalThis.selection = event.target.value;
@@ -284,23 +286,35 @@ export function init(datasetId, datasetName, baseWidth) {
 
             let rosnersTestButton = document.getElementById("rosner_test");
             rosnersTestButton.onclick = function () {
-                if (document.getElementById("trait_selection").value == 'default') return;
-                // add spinner 
-                document.getElementById("loading-spinner").style.visibility = 'visible';
-                new jQuery.ajax({
+                if (selection.value === 'default' || rosnersTestButton.disabled) return;
+                const trait = selection.value;
+                const selectionVersion = traitSelectionVersion;
+                rosnersTestButton.disabled = true;
+                removeRosnserTable();
+                jQuery.ajax({
                     type: 'POST',
                     url: '/ajax/dataset/rosner_test/' + LocalThis.datasetId,
-                    data: { dataset_trait: document.getElementById("trait_selection").value },
+                    data: { dataset_trait: trait },
                     success: function (response) {
-                        // alert(response.message);
+                        if (selectionVersion !== traitSelectionVersion) return;
+                        if (response?.error || !Array.isArray(response?.file) ||
+                            response.file.length < 1 ||
+                            !Array.isArray(response.file[0]) || response.file[0].length < 8 ||
+                            !response.file.every(row => Array.isArray(row) && row.length === response.file[0].length)) {
+                            alert('Could not run Rosner outlier test: invalid or failed response.');
+                            return;
+                        }
                         createOutlierTable(response.file);
-                        document.getElementById("loading-spinner").style.visibility = 'hidden';
                     },
-                    error: function (response) {
-                        console.log(response);
-                        document.getElementById("loading-spinner").style.visibility = 'visible';
+                    error: function () {
+                        if (selectionVersion === traitSelectionVersion) {
+                            alert('Could not run Rosner outlier test. Please try again.');
+                        }
+                    },
+                    complete: function () {
+                        rosnersTestButton.disabled = false;
                     }
-                })
+                });
             }
 
             function createOutlierTable(file) {
