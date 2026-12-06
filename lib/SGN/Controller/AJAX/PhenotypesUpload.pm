@@ -52,7 +52,7 @@ sub upload_phenotype_verify_POST : Args(1) {
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
     my $phenome_schema = $c->dbic_schema("CXGN::Phenome::Schema");
 
-    my ($success_status, $error_status, $parsed_data, $plots, $traits, $phenotype_metadata, $timestamp_included, $overwrite_values, $remove_values, $image_zip, $user_id, $validate_type) = _prep_upload($c, $file_type, $is_treatment, $schema);
+    my ($success_status, $error_status, $parsed_data, $plots, $traits, $phenotype_metadata, $timestamp_included, $overwrite_values, $remove_values, $image_zip, $user_id, $validate_type) = _prep_upload($c, $file_type, $is_treatment, $schema, 1);
     if (scalar(@$error_status)>0) {
         $c->stash->{rest} = {success => $success_status, error => $error_status };
         return;
@@ -201,7 +201,7 @@ sub upload_phenotype_store_POST : Args(1) {
 }
 
 sub _prep_upload {
-    my ($c, $file_type, $is_treatment, $schema) = @_;
+    my ($c, $file_type, $is_treatment, $schema, $verify_only) = @_;
 	my @success_status;
 	my @error_status;
 
@@ -364,7 +364,10 @@ sub _prep_upload {
     $phenotype_metadata{'operator'} = $operator;
     $phenotype_metadata{'date'} = $timestamp;
 
-    my $parsed_file = $parser->parse($validate_type, $archived_filename_with_path, $timestamp_included, $data_level, $schema, $archived_image_zipfile_with_path, $user_id, $c, undef);
+    # Verify has already checked the ZIP. Only Store passes it to the image uploader.
+    my $parse_zip = $verify_only && $validate_type eq 'phenotype spreadsheet associated_images'
+        ? undef : $archived_image_zipfile_with_path;
+    my $parsed_file = $parser->parse($validate_type, $archived_filename_with_path, $timestamp_included, $data_level, $schema, $parse_zip, $user_id, $c, undef);
     if (!$parsed_file) {
         push @error_status, "Error parsing file $upload_original_name.";
         return (\@success_status, \@error_status);
