@@ -1,12 +1,12 @@
 
 =head1 NAME
 
-t/unit_mech/AJAX/BreedersToolbox/StoreBreedingProgram.t - storing a breeding program needs a role; Database stats keeps program names as data
+t/unit_mech/AJAX/BreedersToolbox/StoreBreedingProgram.t - only curators can store a breeding program; Database stats keeps program names as data
 
 =head1 DESCRIPTION
 
-/breeders/program/store must refuse a user without the submitter or curator
-role (and store nothing), and keep working for a submitter. The public
+/breeders/program/store must allow a curator to create a breeding program and
+refuse other users without storing anything. The public
 /breeders/dbstats page puts the program list into a script: an apostrophe or
 "</script>" in a program name must stay part of the name.
 
@@ -55,12 +55,19 @@ if ($existing) {
     is($schema->resultset('Project::Project')->find({ project_id => $existing->project_id() })->name(), $existing_name, 'a plain user cannot rename a program');
 }
 
-# a submitter still can; the name carries an apostrophe and a closing script tag
-my $tricky_name = q{O'Neil </script><b id="dbstats_probe">x</b>};
+# a submitter cannot create a program
 my $johndoe = browser('johndoe');
-$johndoe->post("$server/breeders/program/store", { name => $tricky_name, desc => 'x' });
+$johndoe->post("$server/breeders/program/store", { name => 'store_program_submitter', desc => 'x' });
 $r = eval { decode_json($johndoe->content) } || {};
-ok(!$r->{error}, 'a submitter stores a program') or diag explain $r;
+ok($r->{error}, 'a submitter gets an error') or diag explain $r;
+ok(!program_id('store_program_submitter'), 'a submitter stores no program');
+
+# a curator creates the program used to check Database stats
+my $tricky_name = q{O'Neil </script><b id="dbstats_probe">x</b>};
+my $janedoe = browser('janedoe');
+$janedoe->post("$server/breeders/program/store", { name => $tricky_name, desc => 'x' });
+$r = eval { decode_json($janedoe->content) } || {};
+ok($r->{success}, 'a curator stores a program') or diag explain $r;
 my $tricky_id = program_id($tricky_name);
 ok($tricky_id, 'the program exists');
 
@@ -73,6 +80,6 @@ unlike($page, qr{JSON\.parse\('}, 'the program list is not put inside a quoted s
 like($page, qr{O'Neil \\u003c/script\\u003e\\u003cb id=\\"dbstats_probe\\"\\u003ex\\u003c/b\\u003e}, 'the name is in the page as JSON data');
 
 # clean up
-browser('janedoe')->get("$server/breeders/program/delete/$tricky_id") if $tricky_id;
+$janedoe->get("$server/breeders/program/delete/$tricky_id") if $tricky_id;
 
 done_testing();
