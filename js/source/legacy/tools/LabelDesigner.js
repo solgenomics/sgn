@@ -1247,7 +1247,7 @@ function switchLabelDependentOptions(label) {
         $('#d3-add-type-input').focus();
         enableDrawArea();
     }
-    //set addtional options
+    //set additional options
     document.getElementById("top_margin").value = convertPixelsToPageDimensions(label_sizes[label].top_margin);
     document.getElementById("left_margin").value = convertPixelsToPageDimensions(label_sizes[label].left_margin);
     document.getElementById("horizontal_gap").value = convertPixelsToPageDimensions(label_sizes[label].horizontal_gap);
