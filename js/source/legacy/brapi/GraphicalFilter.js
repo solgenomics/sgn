@@ -7,7 +7,7 @@
 function GraphicalFilter(brapi_node,trait_accessor,table_col_accessor,table_col_order,group_key_accessor){
   "use strict";
   
-  //statics
+  // Filter state and configuration
   var gfilter = {};
   var colors = ["#ffffff","#b3e2cd","#f1e2cc","#fff2ae","#f4cae4","#e6f5c9","#cbd5e8","#fdcdac"];
   var color = d3.scaleOrdinal()
@@ -203,7 +203,7 @@ function GraphicalFilter(brapi_node,trait_accessor,table_col_accessor,table_col_
   Filter.prototype.updateData = function(data){};
   
   /**  
-   * Filter.prototype.draw - redraws componants shared by both filter groups and range filters (all filter types).
+   * Filter.prototype.draw - redraws components shared by both filter groups and range filters (all filter types).
    *    
    * @param  {DOM node} node where to draw   
    */   
@@ -756,7 +756,7 @@ function GraphicalFilter(brapi_node,trait_accessor,table_col_accessor,table_col_
               .map(function(d){return d-hist.margin.left;})
               .map(hist.x.invert);
             }
-            //if there arent enough items in the selection (2) expand the selection to include the nearest ones.
+            // If fewer than two items match, expand the selection to include the nearest ones.
             if (hist.getFilter()&&hist.data.filter(hist.getFilter()).length<2){
               console.log("adjusted");
               var values = hist.data.map(hist.valueAccessor);
