@@ -100,12 +100,13 @@ jQuery(document).ready(function($) {
             $("#paternal_accessions").toggle($("#cross_type").val() == "multicross");
         });
 
-        $('input[id*="_parent"]').autocomplete({
-            source: '/ajax/stock/accession_or_cross_autocomplete'
-        });
-
-        $('input[id*="_population"]').autocomplete({
-            source: '/ajax/stock/stock_autocomplete'
+        // suggest only the stocks that the chosen cross type accepts as a parent
+        $('input[id*="_parent"], input[id*="_population"]').autocomplete({
+            source: function(request, response) {
+                $.getJSON('/ajax/stock/cross_parent_autocomplete', { term: request.term, cross_type: $("#cross_type").val() })
+                    .done(response)
+                    .fail(function() { response([]); });
+            }
         });
 
 //        $("#pollination_date_checkbox").change(function() {

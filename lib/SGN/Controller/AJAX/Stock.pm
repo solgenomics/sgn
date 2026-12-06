@@ -1037,6 +1037,43 @@ sub accession_or_cross_autocomplete_GET :Args(0) {
     $c->stash->{rest} = \@response_list;
 }
 
+=head2 cross_parent_autocomplete
+
+Public Path: /ajax/stock/cross_parent_autocomplete?term=<text>&cross_type=<cross type>
+
+Suggests only the stocks that Add Cross accepts as a parent of the cross type:
+accessions and crosses for a backcross; accessions, populations and vector
+constructs for the other types (see CXGN::Pedigree::AddCrosses).
+
+=cut
+
+sub cross_parent_autocomplete : Local : ActionClass('REST') { }
+
+sub cross_parent_autocomplete_GET :Args(0) {
+    my ($self, $c) = @_;
+
+    my $term = $c->req->param('term') // '';
+    my $cross_type = $c->req->param('cross_type') // '';
+
+    $term =~ s/^\s+|\s+$//g;
+    $term =~ s/\s+/ /g;
+
+    my @parent_types = $cross_type eq 'backcross' ? ('accession', 'cross') : ('accession', 'population', 'vector_construct');
+    my $type_placeholders = join(', ', ('?') x @parent_types);
+
+    my @response_list;
+    my $q = "SELECT DISTINCT stock.uniquename FROM stock JOIN cvterm ON (stock.type_id = cvterm.cvterm_id) JOIN cv USING (cv_id)
+        WHERE cv.name = 'stock_type' AND cvterm.name IN ($type_placeholders) AND stock.uniquename ILIKE ?
+        ORDER BY stock.uniquename LIMIT 20";
+    my $sth = $c->dbc->dbh->prepare($q);
+    $sth->execute(@parent_types, '%'.$term.'%');
+    while (my ($stock_name) = $sth->fetchrow_array) {
+        push @response_list, $stock_name;
+    }
+
+    $c->stash->{rest} = \@response_list;
+}
+
 =head2 cross_autocomplete
 
  Usage:
