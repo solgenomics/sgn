@@ -15,6 +15,7 @@ has '+prereq' => (default => sub { [] });
 sub patch {
     my $self = shift;
     my $schema = Bio::Chado::Schema->connect(sub { $self->dbh->clone });
+    my $transaction = $schema->txn_scope_guard;
 
     for my $name ('field_number', 'project_second_harvest_date') {
         next if SGN::Model::Cvterm->get_cvterm_row($schema, $name, 'project_property');
@@ -23,6 +24,9 @@ sub patch {
             cv => 'project_property',
         });
     }
+
+    $transaction->commit unless $self->trial;
+    return 1;
 }
 
 1;
