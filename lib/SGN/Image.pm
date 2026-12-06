@@ -20,8 +20,8 @@ the conf parameter "image_dir" plus the directory name "image_files"
 for the production server and the directory "image_files_sandbox" for
 the test server. In those directories, it creates a subdirectory for
 each image, with the subdirectory name being the corresponding image
-id. In that directory are then several files, the originial image file
-with the orignial name, the converted image into jpg in the standard
+id. In that directory are then several files, the original image file
+with the original name, the converted image into jpg in the standard
 image sizes: large, medium, small and thumbnail with the names:
 large.jpg, medium.jpg, small.jpg and thumbnail.jpg . All other
 metadata about the image is stored in the database.
@@ -291,7 +291,7 @@ sub apache_upload_image {
     my $self   = shift;
     my $upload = shift;
     ###  deanx jan 03 2007
-# Adjust File name if using Windows IE - it sends whole paht; drive letter, path, and filename
+# Adjust File name if using Windows IE - it sends whole path; drive letter, path, and filename
     my $upload_filename;
     if ( $ENV{HTTP_USER_AGENT} =~ /msie/i ) {
         my ( $directory, $filename ) = $upload->filename =~ m/(.*\\)(.*)$/;
@@ -884,7 +884,7 @@ sub associate_locus {
 =head2 get_loci
 
  Usage:   $self->get_loci
- Desc:    find the locus objects asociated with this image
+ Desc:    find the locus objects associated with this image
  Ret:     a list of locus objects
  Args:    none
  Side Effects: none
@@ -940,7 +940,7 @@ sub associate_organism {
 =head2 get_organisms
 
  Usage:   $self->get_organisms
- Desc:    find the organism objects asociated with this image
+ Desc:    find the organism objects associated with this image
  Ret:     a list of BCS Organism objects
  Args:    none
  Side Effects: none
@@ -1042,7 +1042,7 @@ sub associate_cvterm {
 =head2 get_cvterms
 
  Usage:   $self->get_cvterms
- Desc:    find the cvterm objects asociated with this image
+ Desc:    find the cvterm objects associated with this image
  Ret:     a list of BCS Cvterm objects
  Args:    none
  Side Effects: none
