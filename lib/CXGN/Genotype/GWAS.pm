@@ -515,7 +515,7 @@ sub get_gwas {
             temp_base => $tmp_output_dir,
             queue => $web_cluster_queue_config,
             do_cleanup => 0,
-            out_file => $gwas_tempfile,
+            out_file => $gwas_tempfile . ".log",
             # don't block and wait if the cluster looks full
             max_cluster_jobs => 1_000_000_000,
         }
@@ -560,7 +560,7 @@ sub download_gwas {
     my $web_cluster_queue_config = shift;
     my $basepath_config = shift;
 
-    my $key = $self->grm_cache_key("download_gwas_v01");
+    my $key = $self->grm_cache_key("download_gwas_v02");
     $self->_cache_key($key);
     $self->cache( Cache::File->new( cache_root => $self->cache_root() ));
 
