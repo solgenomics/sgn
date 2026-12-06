@@ -4981,7 +4981,13 @@ ok($parsed_file, "Check if parse parse associated_images phenotype spreadsheet w
 
 print STDERR Dumper $parsed_file;
 
-is_deeply($parsed_file, {'data' => {'test_trial22' => {'CO_334:0000011' => ['0','','','',2429],'CO_334:0000010' => ['5','','nmorales','',2429]},'test_trial21' => {'CO_334:0000008' => ['12','','nmorales','',2430],'CO_334:0000013' => ['23','','','',2430]}},'variables' => ['CO_334:0000008','CO_334:0000010','CO_334:0000011','CO_334:0000013'],'units' => ['test_trial21','test_trial22']}, "check parse associated_images phenotype spreadsheet file");
+my %image_ids = @{$f->bcs_schema->storage->dbh()->selectcol_arrayref(
+    "SELECT original_filename, image_id FROM metadata.md_image JOIN phenome.project_md_image USING(image_id) WHERE project_id = 137 AND original_filename IN ('1','2','3','4')",
+    {Columns => [1, 2]})};
+is_deeply($parsed_file->{data}, {
+    test_trial21 => {'CO_334:0000008' => ['12','','nmorales','',$image_ids{'1'}], 'CO_334:0000013' => ['23','','','',$image_ids{'2'}]},
+    test_trial22 => {'CO_334:0000010' => ['5','','nmorales','',$image_ids{'3'}], 'CO_334:0000011' => ['0','','','',$image_ids{'4'}]},
+}, "match images to the spreadsheet rows by filename");
 
 $phenotype_metadata{'archived_file'} = $filename;
 $phenotype_metadata{'archived_file_type'}="spreadsheet phenotype associated_images file";
@@ -5014,6 +5020,10 @@ my ($verified_warning, $verified_error) = $store_phenotypes->verify();
 ok(!$verified_error);
 my ($stored_phenotype_error_msg, $store_success) = $store_phenotypes->store();
 ok(!$stored_phenotype_error_msg, "check that store phenotype spreadsheet associated_images works");
+my $image_values = $f->bcs_schema->storage->dbh()->selectall_arrayref(
+    "SELECT original_filename, value FROM metadata.md_image JOIN phenome.nd_experiment_md_images USING(image_id) JOIN nd_experiment_phenotype USING(nd_experiment_id) JOIN phenotype USING(phenotype_id) WHERE image_id IN (?, ?, ?, ?) ORDER BY original_filename",
+    undef, @image_ids{qw(1 2 3 4)});
+is_deeply($image_values, [['1','12'], ['2','23'], ['3','5'], ['4','0']], "link each original to its own stored value");
 
 my $bs = CXGN::BreederSearch->new( { dbh=>$f->bcs_schema->storage->dbh, dbname=>$f->config->{dbname} } );
 my $refresh = $bs->refresh_matviews($f->config->{dbhost}, $f->config->{dbname}, $f->config->{dbuser}, $f->config->{dbpass}, 'phenotypes', 'concurrent', $f->config->{basepath});

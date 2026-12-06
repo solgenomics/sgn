@@ -391,7 +391,7 @@ sub upload_phenotypes_associated_images_zipfile {
     }
     my $image_tag = CXGN::Tag->new($schema->storage->dbh, $image_tag_id);
 
-    my %observationunit_stock_id_image_id;
+    my %image_ids_by_name;
     foreach (@$file_members) {
         my $image = SGN::Image->new( $dbh, undef, $c );
         my $img_name = basename($_->fileName());
@@ -432,13 +432,13 @@ sub upload_phenotypes_associated_images_zipfile {
                 $image_id = $image->get_image_id();
                 my $added_image_tag_id = $image->add_tag($image_tag);
             }
-            $observationunit_stock_id_image_id{$stock_id} = $image_id;
+            $image_ids_by_name{$img_name} = $image_id;
         }
         else {
             print STDERR "$img_name Not Included in the uploaded phenotype spreadsheet, skipping..\n";
         }
     }
-    return {return => \%observationunit_stock_id_image_id};
+    return {return => \%image_ids_by_name};
 }
 
 sub upload_drone_imagery_zipfile {
