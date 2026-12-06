@@ -2,6 +2,8 @@ package CXGN::Trial::ParseUpload::Plugin::MultipleTrialDesignGeneric;
 
 use Moose::Role;
 use List::MoreUtils qw(uniq);
+use POSIX qw(isfinite);
+use Scalar::Util qw(looks_like_number);
 use JSON;
 use CXGN::File::Parse;
 use SGN::Model::Cvterm;
@@ -310,7 +312,7 @@ sub _validate_with_plugin {
         }
 
         # Seedlots: add seedlot_name / accession_name to seedlot_pairs
-        # count and weight must be a positive integer
+        # count must be an integer and weight must be a finite non-negative number
         # return a warning if both count and weight are not provided
         if ( $seedlot_name ) {
             if ($trial_stock_type eq 'family_name') {
@@ -321,8 +323,8 @@ sub _validate_with_plugin {
             if ( $num_seed_per_plot && $num_seed_per_plot ne '' && !($num_seed_per_plot =~ /^\d+?$/) ) {
                 push @error_messages, "Row $row: num_seed_per_plot <strong>$num_seed_per_plot</strong> must be a positive integer.";
             }
-            if ( $weight_gram_seed_per_plot && $weight_gram_seed_per_plot ne '' && !($weight_gram_seed_per_plot =~ /^\d+?$/) ) {
-                push @error_messages, "Row $row: weight_gram_seed_per_plot <strong>$weight_gram_seed_per_plot</strong> must be a positive integer.";
+            if ( $weight_gram_seed_per_plot && !(looks_like_number($weight_gram_seed_per_plot) && isfinite(0 + $weight_gram_seed_per_plot) && $weight_gram_seed_per_plot >= 0) ) {
+                push @error_messages, "Row $row: weight_gram_seed_per_plot <strong>$weight_gram_seed_per_plot</strong> must be a finite non-negative number.";
             }
             if ( !$num_seed_per_plot && !$weight_gram_seed_per_plot ) {
                 push @warning_messages, "Row $row: this plot does not have a count or weight of seed to be used from seedlot <strong>$seedlot_name</strong>."
