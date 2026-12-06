@@ -43,15 +43,20 @@ GetOptions(
     "test" => \$test
 );
 
-print STDERR "Using pw $dbpass\n";
+# Match run_all_patches.pl: psql and mx-run read credentials from the environment.
+$ENV{PGUSER} = $dbuser;
+$ENV{PGPASSWORD} = $dbpass;
 
 my $fxtr_patch_path = dirname(abs_path($0));
 chdir($fxtr_patch_path);
 my $db_patch_path = abs_path('../../../../db/');
 print STDERR "\nDIR: ".$db_patch_path."\n";
 
-my $cmd = "echo -ne \"$dbpass\n\" | psql -h $host -U $dbuser -t -c \"select patch_name from Metadata.md_dbversion\" -d $db";
-my @installed = grep { !/^$/ } map { s/^\s+|\s+$//gr } `$cmd`;
+open my $patch_names, '-|', 'psql', '-h', $host, '-U', $dbuser, '-t',
+    '-c', 'select patch_name from Metadata.md_dbversion', '-d', $db
+    or die "Could not start psql: $!\n";
+my @installed = grep { !/^$/ } map { s/^\s+|\s+$//gr } <$patch_names>;
+close $patch_names or die "Could not read installed patches for $db on $host.\n";
 
 chdir($db_patch_path);
 my @dbfolders = grep /[0-9]{5}/, (split "\n", `ls -d */`);
@@ -108,9 +113,10 @@ sub run_patches {
 	}
 
 	
-        my $cmd = "echo -ne \"$dbuser\\n$dbpass\" | mx-run $patch -H $host -D $db -u $editinguser".($test?' -t':'');
-        print STDERR $cmd."\n";
-        system("bash -c '$cmd'");
+        my @command = ('mx-run', $patch, '-H', $host, '-D', $db, '-u', $editinguser);
+        push @command, '-t' if $test;
+        print STDERR "@command\n";
+        system(@command);
         print STDERR "\n\n\n";
     }
 }
