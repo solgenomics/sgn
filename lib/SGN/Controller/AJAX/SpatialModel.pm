@@ -26,6 +26,7 @@ use namespace::autoclean;
 use Storable qw(retrieve);
 use Storable qw(store);
 use POSIX qw(strftime);
+use CXGN::Tools::ShellQuote qw(shell_quote);
 
 BEGIN { extends 'Catalyst::Controller::REST' }
 
@@ -294,6 +295,12 @@ sub correct_spatial: Path('/ajax/spatial_model/correct_spatial') Args(1) {
     my $headers = $c->req->param("headers");
     my $phenotype_file = $c->req->param("phenotype_file");
     print STDERR "PHENOTYPE FILE: $phenotype_file\n";
+    # Only the cleaned phenotype file that generate_results wrote and sent back.
+    my $spatial_dir = $c->config->{cluster_shared_tempdir} . "/spatial_model_files";
+    if (!defined($phenotype_file) || $phenotype_file !~ m{\A\Q$spatial_dir\E/spatial_model_download_[A-Za-z0-9_]+_phenotype\.txt\.clean\z} || !-f $phenotype_file) {
+        $c->stash->{rest} = { error => "Unknown phenotype file." };
+        return;
+    }
     # Convert the data and headers to a format suitable for passing to the second R script
     my $data_string = join("\n", map { join("\t", @$_) } @$dataTableData);
     my $headers_string = join(",", map { $_->{title} } @$headers);
@@ -303,6 +310,16 @@ sub correct_spatial: Path('/ajax/spatial_model/correct_spatial') Args(1) {
     close($temp_fh);
     print STDERR "TEMP FILE: $temp_file\n";
 
+
+    # Remove previous output before starting a new correction.
+    for my $suffix (qw(spatially_corrected moran model_string)) {
+        my $file = "$phenotype_file.$suffix";
+        if (-e $file && !unlink($file)) {
+            print STDERR "Could not remove spatial correction output $file: $!\n";
+            $c->stash->{rest} = { error => "Spatial correction failed: could not clear previous results." };
+            return;
+        }
+    }
 
     # Define the command to run the second R script
     my $cmd = CXGN::Tools::Run->new({
@@ -315,19 +332,27 @@ sub correct_spatial: Path('/ajax/spatial_model/correct_spatial') Args(1) {
         max_cluster_jobs => 1_000_000_000,
     });
 
+    # Every argument is quoted: values come from the request, and the job runs the command in bash.
     $cmd->run_cluster(
-	    "Rscript ",
+	    "Rscript",
+        shell_quote(
         $c->config->{basepath} . "/R/Spatial_Correction.R",
         $phenotype_file,
         $phenotype_file.".spatial_correlation_summary",
         $include_rc_random,
         $genotype_as_random,
         $nseg_degree,
-        "'".$headers_string."'",
+        $headers_string,
+        ),
 	);
 
     while ($cmd->alive) {
 	    sleep(1);
+    }
+
+    if (!-s "$phenotype_file.spatially_corrected" || !-e "$phenotype_file.moran" || !-e "$phenotype_file.model_string") {
+        $c->stash->{rest} = { error => "Spatial correction failed: no result was produced." };
+        return;
     }
 
    #getting the spatial correlation results
@@ -529,6 +554,16 @@ sub make_R_trait_name {
 sub store_spatial_adjustments: Path('/ajax/spatial_model/store_spatial_adjustments') Args(1) {
     my $self = shift;
     my $c = shift;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error => 'You must be logged in to store spatial adjustments.' };
+        return;
+    }
+    if (!$c->user()->check_roles('curator') && !$c->user()->check_roles('submitter')) {
+        $c->stash->{rest} = { error => 'You must be a curator or submitter to store spatial adjustments.' };
+        return;
+    }
+
     my $trial_id = shift;
 
     my $spatial_adjustments = $c->req->param("spatial_adjustments"); # should be a JSON of plot->trait->adjustment
