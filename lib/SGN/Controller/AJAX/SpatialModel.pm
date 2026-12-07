@@ -311,6 +311,16 @@ sub correct_spatial: Path('/ajax/spatial_model/correct_spatial') Args(1) {
     print STDERR "TEMP FILE: $temp_file\n";
 
 
+    # Remove previous output before starting a new correction.
+    for my $suffix (qw(spatially_corrected moran model_string)) {
+        my $file = "$phenotype_file.$suffix";
+        if (-e $file && !unlink($file)) {
+            print STDERR "Could not remove spatial correction output $file: $!\n";
+            $c->stash->{rest} = { error => "Spatial correction failed: could not clear previous results." };
+            return;
+        }
+    }
+
     # Define the command to run the second R script
     my $cmd = CXGN::Tools::Run->new({
         backend => $c->config->{backend},
@@ -338,6 +348,11 @@ sub correct_spatial: Path('/ajax/spatial_model/correct_spatial') Args(1) {
 
     while ($cmd->alive) {
 	    sleep(1);
+    }
+
+    if (!-s "$phenotype_file.spatially_corrected" || !-e "$phenotype_file.moran" || !-e "$phenotype_file.model_string") {
+        $c->stash->{rest} = { error => "Spatial correction failed: no result was produced." };
+        return;
     }
 
    #getting the spatial correlation results
@@ -539,6 +554,16 @@ sub make_R_trait_name {
 sub store_spatial_adjustments: Path('/ajax/spatial_model/store_spatial_adjustments') Args(1) {
     my $self = shift;
     my $c = shift;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error => 'You must be logged in to store spatial adjustments.' };
+        return;
+    }
+    if (!$c->user()->check_roles('curator') && !$c->user()->check_roles('submitter')) {
+        $c->stash->{rest} = { error => 'You must be a curator or submitter to store spatial adjustments.' };
+        return;
+    }
+
     my $trial_id = shift;
 
     my $spatial_adjustments = $c->req->param("spatial_adjustments"); # should be a JSON of plot->trait->adjustment
