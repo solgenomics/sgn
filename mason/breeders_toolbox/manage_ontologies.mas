@@ -662,7 +662,7 @@ jQuery(function() {
         <a data-toggle="tab" href="#manage_ontologies_manage_tab">Manage CVs</a>
     </li>
     <li>
-        <a data-toggle="tab" href="#manage_ontologies_manage_types_tab">Manage CV Types</a>
+        <a data-toggle="tab" href="#manage_ontologies_manage_types_tab">CV Types Overview</a>
     </li>
     <li>
         <a data-toggle="tab" href="#manage_ontologies_upload_download_tab">Upload/Download</a>
