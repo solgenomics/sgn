@@ -50,7 +50,7 @@ sub store_breeding_program :Path('/breeders/program/store') Args(0) {
 
     if (!($c->user() && $c->user()->check_roles('curator'))) {
         $c->stash->{rest} = { error => 'You need to be logged in and have sufficient privileges to add or edit a breeding program.' };
-        return;
+        $c->detach();
     }
 
     my $sp_person_id = $c->user() ? $c->user->get_object()->get_sp_person_id() : undef;
