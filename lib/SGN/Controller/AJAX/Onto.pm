@@ -35,6 +35,7 @@ use Data::Dumper;
 use JSON;
 use CXGN::Job;
 use Encode;
+use HTML::Entities qw(encode_entities);
 use Cwd;
 
 use namespace::autoclean;
@@ -272,8 +273,13 @@ sub compose_trait: Path('/ajax/onto/store_composed_term') Args(0) {
   my $self = shift;
   my $c = shift;
 
-  if (!$c->user()) {
-      $c->stash->{rest} = { error => 'You must be logged in to store composed terms.' };
+  # Only a signed-in curator may add composed terms to the ontology.
+  if (!$c->user) {
+      $c->stash->{rest} = { error => 'You must be logged in to compose terms.' };
+      return;
+  }
+  if (!$c->user->check_roles('curator')) {
+      $c->stash->{rest} = { error => 'You have insufficient privileges to compose terms.' };
       return;
   }
 
@@ -295,7 +301,7 @@ sub compose_trait: Path('/ajax/onto/store_composed_term') Args(0) {
       my $message = '';
       my @names;
       foreach (@$new_terms){
-          $message .= 'Saved new trait <a href="/cvterm/'.$_->[0].'/view">'.$_->[1].'</a><br>';
+          $message .= 'Saved new trait <a href="/cvterm/'.$_->[0].'/view">'.encode_entities($_->[1]).'</a><br>';
           push @names, $_->[1];
       }
       $c->stash->{rest} = { success => $message,
