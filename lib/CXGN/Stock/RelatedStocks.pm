@@ -52,7 +52,9 @@ sub get_trial_related_stock {
             INNER JOIN stock ON (stock_relationship.object_id = stock.stock_id)
             INNER JOIN cvterm ON (stock.type_id = cvterm.cvterm_id)
             WHERE stock_relationship.subject_id = ? AND (stock_relationship.type_id = ?
-            OR stock_relationship.type_id = ? OR stock_relationship.type_id = ? OR stock_relationship.type_id = ? OR stock_relationship.type_id = ? ) ";
+            OR stock_relationship.type_id = ? OR stock_relationship.type_id = ? OR stock_relationship.type_id = ? OR stock_relationship.type_id = ? )
+
+            ORDER BY stock_id ";
 
     my $h = $schema->storage->dbh()->prepare($q);
 
@@ -76,14 +78,28 @@ sub get_progenies {
     my $male_parent_type_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'male_parent', 'stock_relationship')->cvterm_id();
     my $accession_type_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'accession', 'stock_type')->cvterm_id();
 
-    my $q = "SELECT cvterm.name, stock.stock_id, stock.uniquename, stock_relationship.value FROM stock_relationship
+    my $q = "SELECT DISTINCT ON (cvterm.name, stock.uniquename, stock.stock_id)
+                 cvterm.name, stock.stock_id, stock.uniquename,
+                 COALESCE(
+                     NULLIF((SELECT maternal.value FROM stock_relationship maternal
+                             WHERE maternal.object_id = stock.stock_id AND maternal.type_id = ?
+                             ORDER BY maternal.rank, maternal.stock_relationship_id LIMIT 1), ''),
+                     NULLIF(stock_relationship.value, ''),
+                     (SELECT paternal.value FROM stock_relationship paternal
+                      WHERE paternal.object_id = stock.stock_id AND paternal.type_id = ?
+                        AND paternal.value <> ''
+                      ORDER BY paternal.rank, paternal.stock_relationship_id LIMIT 1),
+                     stock_relationship.value)
+             FROM stock_relationship
              INNER JOIN stock ON (stock_relationship.object_id = stock.stock_id)
              INNER JOIN cvterm ON (stock_relationship.type_id =cvterm.cvterm_id)
              WHERE stock_relationship.subject_id = ? AND(stock_relationship.type_id =?
-             OR stock_relationship.type_id = ?) AND stock.type_id = ? ORDER BY cvterm.name DESC, stock.uniquename ASC";
+             OR stock_relationship.type_id = ?) AND stock.type_id = ?
+             ORDER BY cvterm.name DESC, stock.uniquename ASC, stock.stock_id,
+                      stock_relationship.rank, stock_relationship.stock_relationship_id";
 
     my $h = $schema->storage->dbh->prepare($q);
-    $h->execute($stock_id, $female_parent_type_id, $male_parent_type_id, $accession_type_id);
+    $h->execute($female_parent_type_id, $male_parent_type_id, $stock_id, $female_parent_type_id, $male_parent_type_id, $accession_type_id);
 
     my @progenies =();
         while(my($cvterm_name, $stock_id, $stock_name, $cross_type) = $h->fetchrow_array()){
