@@ -45,10 +45,12 @@ use strict;
 use warnings;
 use Moose;
 use Try::Tiny;
+use Scalar::Util qw(looks_like_number);
 use Data::Dumper;
 use SGN::Model::Cvterm;
 use CXGN::Stock::StockLookup;
 use CXGN::Trial;
+use CXGN::Project;
 use CXGN::Trial::TrialLayout;
 use CXGN::Calendar;
 
@@ -241,11 +243,21 @@ sub search {
     my $phenotypeprop_sql = '';
     my %design_layout_hash;
     my $using_layout_hash;
+    my $trial_observationunit_list;
     #For performance reasons the number of joins to stock can be reduced if a trial is given. If trial(s) given, use the cached layout from TrialLayout instead.
 
-    print STDERR "start date here: ".$self->start_date()." and the end date here: ".$self->end_date()."\n";
+    my $requested_start_date = $self->start_date // '';
+    my $requested_end_date = $self->end_date // '';
+    print STDERR "start date here: $requested_start_date and the end date here: $requested_end_date\n";
 
     if ($self->trial_list && scalar(@{$self->trial_list})>0) {
+
+        my $has_observationunit_filter =
+            (ref($self->plot_list) eq 'ARRAY' && @{$self->plot_list})
+            || (ref($self->plant_list) eq 'ARRAY' && @{$self->plant_list})
+            || (ref($self->subplot_list) eq 'ARRAY' && @{$self->subplot_list});
+        $trial_observationunit_list = []
+            if $self->data_level eq 'all' && !$has_observationunit_filter;
 
         $using_layout_hash = 1;
         foreach (@{$self->trial_list}){
@@ -277,7 +289,7 @@ sub search {
             }
 
 
-            #For performace reasons it is faster to include specific stock_ids in the query.
+            #For performance reasons it is faster to include specific stock_ids in the query.
             if ($self->data_level eq 'analysis_instance'){
                 if (!$self->plot_list){
                     $self->plot_list(\@plots_list);
@@ -285,6 +297,13 @@ sub search {
             }
 
             print STDERR "\n\n fetching layout for  ".$self->data_level. " time: ".  localtime ."\n";
+            if (defined $trial_observationunit_list) {
+                # Prefetch explicit IDs to keep PostgreSQL from joining the
+                # global phenotype table before filtering large trial searches.
+                my $units = CXGN::Project->new({ bcs_schema => $schema, trial_id => $_ })
+                    ->get_observation_units_direct([qw(plot plant analysis_instance subplot tissue_sample)]);
+                push @$trial_observationunit_list, map { $_->[0] } @$units;
+            }
             if ($self->data_level eq 'plot'){
                 if (!$self->plot_list){
                     $self->plot_list([]);
@@ -485,9 +504,22 @@ sub search {
                     male_parent.stock_id,
                     external_references.value ".$design_layout_select;
 
+    my $dbh = $schema->storage->dbh();
     my @where_clause;
+    my @bind_values;
     my $accession_list = $self->accession_list;
     print STDERR "Native search Accession list is ".Dumper($accession_list)."\n";
+
+    if (defined($trial_observationunit_list)) {
+        if (scalar(@$trial_observationunit_list) > 0) {
+            my %seen;
+            my @unit_ids = grep { !$seen{$_}++ } @$trial_observationunit_list;
+            push @where_clause, "observationunit.stock_id = ANY(?::integer[])";
+            push @bind_values, \@unit_ids;
+        } else {
+            push @where_clause, "1 = 0";
+        }
+    }
 
     my $analysis_result_stock_list = $self->analysis_result_stock_list;
 
@@ -549,21 +581,18 @@ sub search {
         push @where_clause, "(cvterm.cvterm_id in ($trait_sql) OR cvterm.cvterm_id IS NULL)";
     }
     if ($self->location_list && scalar(@{$self->location_list})>0) {
-        my $arrayref = $self->location_list;
-        my $sql = join ("','" , @$arrayref);
-        my $location_sql = "'" . $sql . "'";
+        my $location_sql = _quoted_sql_from_arrayref($dbh, $self->location_list);
         push @where_clause, "location.value in ($location_sql)";
     }
     if ($self->year_list && scalar(@{$self->year_list})>0) {
-        my $arrayref = $self->year_list;
-        my $sql = join ("','" , @$arrayref);
-        my $year_sql = "'" . $sql . "'";
+        my $year_sql = _quoted_sql_from_arrayref($dbh, $self->year_list);
         push @where_clause, "year.value in ($year_sql)";
     }
     if ($self->trait_contains && scalar(@{$self->trait_contains})>0) {
         foreach (@{$self->trait_contains}) {
             if ( $_ ne '' ) {
-                push @where_clause, "(((cvterm.name::text || '|'::text) || db.name::text) || ':'::text) || dbxref.accession::text like '%".lc($_)."%'";
+                my $trait_pattern = $dbh->quote('%' . lc($_) . '%');
+                push @where_clause, "(((cvterm.name::text || '|'::text) || db.name::text) || ':'::text) || dbxref.accession::text like $trait_pattern";
             }
         }
     }
@@ -575,40 +604,39 @@ sub search {
     }
 
     my ($start_date, $end_date);
-    if ($self->start_date() =~ m/(\d{4}\-\d{2}\-\d{2})/) {
+    if ($requested_start_date =~ m/(\d{4}\-\d{2}\-\d{2})/) {
 	$start_date = $1;
     }
 
-    if ($self->end_date() =~ m/(\d{4}\-\d{2}\-\d{2})/) {
+    if ($requested_end_date =~ m/(\d{4}\-\d{2}\-\d{2})/) {
 	$end_date = $1;
     }
 
     #print STDERR "the start date here: $start_date. And the end date here: $end_date\n";
 
     if ($start_date && $end_date) {
-        #print STDERR "including the date query\n";
-	    push @where_clause, " ( $datelessq ( phenotype.collect_date >= '$start_date'::date and phenotype.collect_date <= '$end_date'::date ) ) ";
+        # Include the entire end date, including fractional seconds before midnight.
+        push @where_clause, " ( $datelessq ( phenotype.collect_date >= '$start_date'::date and phenotype.collect_date < ('$end_date'::date + 1) ) ) ";
         #push @where_clause, " ( $datelessq ( phenotype.collect_date >= $start_date and phenotype.collect_date <= $end_date ) ) ";
     }
 
     if ($self->observation_id_list && scalar(@{$self->observation_id_list})>0) {
-        my $arrayref = $self->observation_id_list;
-        my $sql = join ("','" , @$arrayref);
-        my $phenotype_id_sql = "'" . $sql . "'";
-
+        my $phenotype_id_sql = _quoted_sql_from_arrayref($dbh, $self->observation_id_list);
         push @where_clause, "phenotype.phenotype_id in ($phenotype_id_sql)";
     }
 
+    my $phenotype_min_sql = _real_sql_from_value($dbh, $self->phenotype_min_value, 'phenotype_min_value');
+    my $phenotype_max_sql = _real_sql_from_value($dbh, $self->phenotype_max_value, 'phenotype_max_value');
     if ($self->phenotype_min_value && !$self->phenotype_max_value) {
-        push @where_clause, "phenotype.value::real >= ".$self->phenotype_min_value;
+        push @where_clause, "phenotype.value::real >= $phenotype_min_sql";
         push @where_clause, "phenotype.value~\'$numeric_regex\'";
     }
     if ($self->phenotype_max_value && !$self->phenotype_min_value) {
-        push @where_clause, "phenotype.value::real <= ".$self->phenotype_max_value;
+        push @where_clause, "phenotype.value::real <= $phenotype_max_sql";
         push @where_clause, "phenotype.value~\'$numeric_regex\'";
     }
     if ($self->phenotype_max_value && $self->phenotype_min_value) {
-        push @where_clause, "phenotype.value::real BETWEEN ".$self->phenotype_min_value." AND ".$self->phenotype_max_value;
+        push @where_clause, "phenotype.value::real BETWEEN $phenotype_min_sql AND $phenotype_max_sql";
         push @where_clause, "phenotype.value~\'$numeric_regex\'";
     }
 
@@ -633,10 +661,10 @@ sub search {
     my $offset_clause = '';
     my $limit_clause = '';
     if ($self->limit){
-        $limit_clause = " LIMIT ".$self->limit;
+        $limit_clause = " LIMIT "._non_negative_integer($self->limit, 'limit');
     }
     if ($self->offset){
-        $offset_clause = " OFFSET ".$self->offset;
+        $offset_clause = " OFFSET "._non_negative_integer($self->offset, 'offset');
     }
 
     my  $q = $select_clause . $from_clause . $where_clause . $group_by . $order_clause . $limit_clause . $offset_clause;
@@ -647,7 +675,7 @@ sub search {
         $location_id_lookup{$r->nd_geolocation_id} = $r->description;
     }
     my $h = $schema->storage->dbh()->prepare($q);
-    $h->execute();
+    $h->execute(@bind_values);
     my @result;
 
     my $calendar_funcs = CXGN::Calendar->new({});
@@ -779,10 +807,47 @@ sub search {
     return \@result;
 }
 
+# Joins database IDs for an SQL "IN (...)" list. Only integer IDs are
+# accepted, so the result is always safe to place in SQL text.
 sub _sql_from_arrayref {
     my $arrayref = shift;
-    my $sql = join ("," , @$arrayref);
-    return $sql;
+    my @ids;
+    foreach my $id (@$arrayref) {
+        if (!defined($id) || $id !~ m/\A\s*(-?[0-9]+)\s*\z/) {
+            die "Phenotype search: ID lists must contain only integer database IDs.\n";
+        }
+        push @ids, $1;
+    }
+    return join ("," , @ids);
+}
+
+# Quotes every value with the database handle for an SQL "IN (...)" list.
+sub _quoted_sql_from_arrayref {
+    my $dbh = shift;
+    my $arrayref = shift;
+    return join ("," , map { $dbh->quote($_) } @$arrayref);
+}
+
+# Returns a quoted SQL real literal for a numeric filter value, or nothing when
+# the value is not set. Dies when the value is not a number.
+sub _real_sql_from_value {
+    my $dbh = shift;
+    my $value = shift;
+    my $name = shift;
+    return if !defined($value) || $value eq '';
+    if (!looks_like_number($value)) {
+        die "Phenotype search: $name must be a number.\n";
+    }
+    return $dbh->quote($value) . "::real";
+}
+
+sub _non_negative_integer {
+    my $value = shift;
+    my $name = shift;
+    if ($value !~ m/\A\s*([0-9]+)\s*\z/) {
+        die "Phenotype search: $name must be a non-negative integer.\n";
+    }
+    return $1;
 }
 
 

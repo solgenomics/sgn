@@ -30,6 +30,7 @@ use Data::Dumper;
 use Bio::GeneticRelationships::Pedigree;
 use Bio::GeneticRelationships::Individual;
 use Bio::GeneticRelationships::Population;
+use CXGN::Stock;
 use CXGN::Stock::StockLookup;
 use SGN::Model::Cvterm;
 
@@ -67,6 +68,7 @@ sub add_pedigrees {
 
     my @added_stock_ids;
     my $transaction_error = "";
+    my $cycle_error;
 
     my $coderef = sub {
         #print STDERR "Getting cvterms...\n";
@@ -104,6 +106,13 @@ sub add_pedigrees {
             print STDERR "Creating pedigree $cross_type\n";
 
             my $progeny_accession = $accessions_crosses_hash{$pedigree->get_name()};
+
+            for my $parent ([$female_parent, $female_parent_name], [$male_parent, $male_parent_name]) {
+                next unless $parent->[0];
+                $cycle_error = CXGN::Stock->parent_cycle_error($schema, $progeny_accession->[0],
+                    $parent->[0]->[0], $pedigree->get_name(), $parent->[1]);
+                return if $cycle_error;
+            }
 
             # organism of cross experiment will be the same as the female parent
             if ($female_parent) {
@@ -157,12 +166,16 @@ sub add_pedigrees {
     # try to add all crosses in a transaction
     try {
         print STDERR "Performing database operations... \n";
-        $self->get_schema()->txn_do($coderef);
+        my $txn = $schema->txn_scope_guard();
+        $coderef->();
+        return if $cycle_error;
+        $txn->commit();
         print STDERR "Done.\n";
     } catch {
         $transaction_error =  $_;
     };
 
+    return { error => $cycle_error } if $cycle_error;
     if ($transaction_error) {
         $return{error} = "Transaction error creating pedigrees: $transaction_error";
         print STDERR "Transaction error creating pedigrees: $transaction_error\n";
@@ -289,6 +302,7 @@ sub _get_available_stocks {
 
     my %accessions_crosses_hash;
     my %accessions_crosses_populations_hash;
+    my %stock_synonyms;
     my $q = "SELECT stock.uniquename, stock.type_id, stock.stock_id, stock.organism_id, stockprop.value, stockprop.type_id FROM stock LEFT JOIN stockprop USING(stock_id) WHERE stock.type_id=$accession_cvterm OR stock.type_id=$population_cvterm OR stock.type_id=$cross_cvterm OR stock.type_id=$vector_construct_cvterm_id";
     my $h = $schema->storage->dbh()->prepare($q);
     $h->execute();
@@ -299,10 +313,14 @@ sub _get_available_stocks {
         $accessions_crosses_populations_hash{$uniquename} = [$stock_id, $organism_id];
         if ($type_id){
             if ($type_id == $synonym_type_id){
-                $accessions_crosses_hash{$synonym} = [$stock_id, $organism_id];
-                $accessions_crosses_populations_hash{$synonym} = [$stock_id, $organism_id];
+                $stock_synonyms{$synonym} = [$stock_id, $organism_id];
             }
         }
+    }
+    foreach my $synonym (keys %stock_synonyms) {
+        next if exists $accessions_crosses_populations_hash{$synonym};
+        $accessions_crosses_hash{$synonym} = $stock_synonyms{$synonym};
+        $accessions_crosses_populations_hash{$synonym} = $stock_synonyms{$synonym};
     }
     return (\%accessions_crosses_hash, \%accessions_crosses_populations_hash);
 }

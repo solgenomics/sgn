@@ -54,6 +54,11 @@ $context->mock(req => sub { $request });
 my $logger = Test::MockObject->new;
 $logger->mock(error => sub { die "Unexpected cache removal error: $_[1]" });
 $context->mock(log => sub { $logger });
+# The clear action requires a signed-in curator or submitter.
+my $user = Test::MockObject->new;
+$user->mock(check_roles => sub { $_[1] eq 'curator' });
+my $current_user = $user;
+$context->mock(user => sub { $current_user });
 
 my $raw_file = $anova->trial_phenotype_file($context, $trial_id);
 my $old_content = "unit\tsynthetic_trait\nsynthetic_unit\t1\n";
@@ -106,6 +111,15 @@ $async->mock(run_async => sub {
 
 $anova->create_anova_phenodata_file($context);
 is($queries, 0, 'an existing raw input is reused before a manual clear');
+
+# A clear request without a signed-in user is refused and deletes nothing.
+$current_user = undef;
+$request_args = {analysis_types => 'anova', trials => "$trial_id"};
+$clear->solgs_cache_clear($context);
+like($context->stash->{rest}{error}, qr/logged in/, 'clearing without a signed-in user is refused');
+ok(-e $anova_output, 'a refused clear leaves the ANOVA output in place');
+delete $context->stash->{rest};
+$current_user = $user;
 is(scalar read_file($raw_file), $old_content, 'cached input starts with the old observations');
 
 $request_args = {analysis_types => 'correlation', trials => "$trial_id"};
