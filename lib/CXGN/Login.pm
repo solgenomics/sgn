@@ -176,7 +176,7 @@ sub verify_session {
             if ( $user_must_be_type ne $user_type )
             {            #if they are not the required type, send them away
 
-                return;;
+                return;
             }
         }
     }
@@ -268,7 +268,14 @@ sub query_from_cookie {
     #if TWO rows are found with the SAME cookie_string, scream!
     if ( scalar(@result) && $sth->fetchrow_array() ) {
         die
-"Duplicate cookie_string entries found for cookie string '$cookie_string'";
+    "Duplicate cookie_string entries found for cookie string '$cookie_string'";
+    }
+
+    # A token past the idle timeout is not a session. The row carries an
+    # "expired" flag (the 4th column); most callers read only the person id
+    # and never test it, so an expired token must not resolve to a user here.
+    if ( $result[3] ) {
+        return;
     }
 
 #Return info, or just the person_id, depending on array/scalar context of function
