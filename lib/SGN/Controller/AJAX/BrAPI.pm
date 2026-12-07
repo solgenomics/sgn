@@ -4202,6 +4202,7 @@ sub variants_detail :  Chained('variants_single') PathPart('') Args(0) ActionCla
 sub variants_detail_GET {
     my $self = shift;
     my $c = shift;
+    my ($auth) = _authenticate_user($c);
     my $clean_inputs = $c->stash->{clean_inputs};
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('Variants');
