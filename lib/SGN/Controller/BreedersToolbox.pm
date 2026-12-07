@@ -21,6 +21,7 @@ use CXGN::People::Roles;
 use CXGN::Trial::TrialLayout;
 use CXGN::Genotype::Search;
 use CXGN::Trial;
+use CXGN::Onto;
 
 
 BEGIN { extends 'Catalyst::Controller'; }
@@ -630,6 +631,8 @@ sub manage_ontologies : Path("/breeders/ontologies") Args(0) {
     )->get_column('me.name')->all();
 
     $c->stash->{composable_cvtypes} = \@composable_cvtypes;
+    # Composable cvtypes whose ontologies can't be reassigned, for disabling them in the UI
+    $c->stash->{protected_composable_cvtypes} = CXGN::Onto->protected_composable_cvtypes();
     $c->stash->{template} = '/breeders_toolbox/manage_ontologies.mas';
 }
 

@@ -205,6 +205,10 @@ Assigns the cv to the composable cvtype (see CXGN::Onto::assign_composable_cvtyp
 Any other composable cvtype the cv had is removed. For every cvtype except
 trait_ontology, any other cv previously assigned that type is unassigned.
 
+Protected cvtypes (see CXGN::Onto::protected_composable_cvtypes) can't move:
+returns an error if the cv has one, or if composable_cvtype is one the cv
+doesn't already have.
+
 Requires curator privileges.
 
 =cut
@@ -230,6 +234,17 @@ sub assign_composable_cvtype_POST {
     my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado', $sp_person_id);
     my $onto = CXGN::Onto->new({ schema => $schema });
 
+    # Refuse changes to protected cvtypes up front (CXGN::Onto checks again under its lock)
+    my $protected = $onto->protected_composable_cvtype_of_cv($cv_id);
+    if (defined $protected && !(defined $composable_cvtype && $composable_cvtype eq $protected)) {
+        $c->stash->{rest} = { error => "This CV is the $protected, which is protected: its composable cvtype cannot be changed." };
+        return;
+    }
+    if (!defined $protected && $onto->is_protected_composable_cvtype($composable_cvtype)) {
+        $c->stash->{rest} = { error => "$composable_cvtype is a protected composable cvtype: it cannot be assigned to another CV." };
+        return;
+    }
+
     eval { $onto->assign_composable_cvtype($cv_id, $composable_cvtype) };
     if (my $error = $@) {
         chomp $error;
@@ -248,6 +263,8 @@ Public Path: /ajax/cv/unassign_composable_cvtype
 POST parameters: cv_id
 
 Removes the cv's composable cvtype (see CXGN::Onto::unassign_composable_cvtype).
+Returns an error if the cv has a protected cvtype (see
+CXGN::Onto::protected_composable_cvtypes).
 
 Requires curator privileges.
 
@@ -272,6 +289,13 @@ sub unassign_composable_cvtype_POST {
     my $sp_person_id = $c->user()->get_object()->get_sp_person_id();
     my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado', $sp_person_id);
     my $onto = CXGN::Onto->new({ schema => $schema });
+
+    # Refuse changes to protected cvtypes up front (CXGN::Onto checks again under its lock)
+    my $protected = $onto->protected_composable_cvtype_of_cv($cv_id);
+    if (defined $protected) {
+        $c->stash->{rest} = { error => "This CV is the $protected, which is protected: its composable cvtype cannot be unassigned." };
+        return;
+    }
 
     eval { $onto->unassign_composable_cvtype($cv_id) };
     if (my $error = $@) {

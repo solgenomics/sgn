@@ -1,5 +1,6 @@
 <%args>
     $composable_cvtypes => []
+    $protected_composable_cvtypes => []
 </%args>
 
 <%once>
@@ -9,6 +10,7 @@
 <%init>
     # Embedded in a <script> block, so keep '</' from closing it
     (my $composable_cvtypes_json = JSON->new->encode($composable_cvtypes)) =~ s{</}{<\\/}g;
+    (my $protected_composable_cvtypes_json = JSON->new->encode($protected_composable_cvtypes)) =~ s{</}{<\\/}g;
 </%init>
 
 <& /util/import_javascript.mas, classes => [ 'bootstrap_min.js', 'jquery.iframe-post-form','CXGN.List', 'CXGN.BreedersToolbox.AddTrial','CXGN.BreedersToolbox.UploadTrial','CXGN.BreedersToolbox.Trial', 'CXGN.Trial','CXGN.BreedersToolbox.GenotypingTrial','CXGN.BreedersToolbox.Accessions', 'CXGN.BreedersToolbox.UploadPedigrees','CXGN.BreedersToolbox.Crosses','CXGN.BreedersToolbox.FieldBook','CXGN.BreedersToolbox.UploadPhenotype', 'CXGN.BreederSearch', 'CXGN.Trial','CXGN.TrialTreeFolders' ] &>
@@ -204,6 +206,9 @@ jQuery(function() {
     var cvLockButton = jQuery('#manage_ontologies_cv_lock');
     var cvLocked = true; // toggles start locked to prevent accidental changes
     var composableCvtypes = <% $composable_cvtypes_json %>; // names of the cvterms in the composable_cvtypes cv
+    // Composable cvtypes whose ontologies are fixed: the cv with one can't be given another type,
+    // and the type can't be given to another cv (the server refuses both)
+    var protectedCvtypes = <% $protected_composable_cvtypes_json %>;
     var cvRequestCount = 0; // used to ignore responses from superseded clicks
     var browserContainer = jQuery('#manage_ontologies_browser');
     var browserMessage = jQuery('#manage_ontologies_browser_message');
@@ -216,20 +221,57 @@ jQuery(function() {
             .prop('checked', String(value) === '1');
     }
 
+    // How a composable cvtype name is shown: words separated by spaces, first word capitalized
+    // (trait_ontology -> Trait ontology). Only for display; values sent to the server stay snake_case.
+    function cvtypeLabel(name) {
+        var words = String(name).replace(/_+/g, ' ').trim();
+        return words.charAt(0).toUpperCase() + words.slice(1);
+    }
+
+    // Labels a list of cvtype names (e.g. a legacy cv's several types), joined with ' or '
+    function cvtypeLabels(names) {
+        return jQuery.map(names, cvtypeLabel).join(' or ');
+    }
+
+    // The protected cvtype in a saved composable type value (comma-joined for legacy multi-type
+    // cvs), or null if it has none
+    function protectedCvtypeOf(value) {
+        var types = (value || '').split(/\s*,\s*/);
+        for (var i = 0; i < types.length; i++) {
+            if (protectedCvtypes.indexOf(types[i]) !== -1) { return types[i]; }
+        }
+        return null;
+    }
+
+    // Lock icon shown beside the type of a cv with a protected cvtype
+    function makeProtectedIcon(protectedType) {
+        return jQuery('<span class="glyphicon glyphicon-lock text-muted mo-protected-icon"></span>')
+            .attr('title', cvtypeLabel(protectedType) + ' is a protected type: this CV keeps it, and it can\'t be given to another CV.');
+    }
+
     // Builds the composable cvtype select: "none" plus every type from the server, preselected
-    // with the cv's current type. Choosing "none" unassigns the cv's type.
+    // with the cv's current type. Choosing "none" unassigns the cv's type. Protected types can't
+    // be chosen, and a cv with a protected type gets a select that stays disabled (mo-protected).
     function makeCvtypeSelect(cvId, cvName, cvtype) {
         var select = jQuery('<select class="form-control input-sm mo-cvtype-select"></select>')
             .attr({ 'data-cv-id': cvId, 'data-cv-name': cvName });
         select.append(jQuery('<option value=""></option>').text('none'));
         jQuery.each(composableCvtypes, function(i, name) {
-            select.append(jQuery('<option></option>').val(name).text(name));
+            var isProtected = protectedCvtypes.indexOf(name) !== -1;
+            select.append(jQuery('<option></option>').val(name)
+                .text(cvtypeLabel(name) + (isProtected ? ' (protected)' : ''))
+                .prop('disabled', isProtected));
         });
         // A cv assigned several types before they were made exclusive: show them, but not as a choice
         if (cvtype && composableCvtypes.indexOf(cvtype) === -1) {
-            select.append(jQuery('<option disabled></option>').val(cvtype).text(cvtype));
+            select.append(jQuery('<option disabled class="mo-legacy-option"></option>').val(cvtype).text(cvtypeLabels(cvtype.split(/\s*,\s*/))));
         }
         setCvtypeSelectValue(select, cvtype || '');
+        var protectedType = protectedCvtypeOf(cvtype);
+        if (protectedType) {
+            select.addClass('mo-protected').prop('disabled', true)
+                .attr('title', cvtypeLabel(protectedType) + ' is a protected type: it can\'t be changed.');
+        }
         return select;
     }
 
@@ -295,7 +337,7 @@ jQuery(function() {
     // Controls with a save in flight stay disabled; they are released when it finishes.
     function applyCvLock() {
         cvTableBody.find('input[type=checkbox]').not('.mo-saving').bootstrapToggle(cvLocked ? 'disable' : 'enable');
-        cvTableBody.find('select').not('.mo-saving').prop('disabled', cvLocked);
+        cvTableBody.find('select').not('.mo-saving').not('.mo-protected').prop('disabled', cvLocked);
         cvTableBody.find('button.mo-set-default').not('.mo-saving').prop('disabled', cvLocked);
     }
 
@@ -392,9 +434,13 @@ jQuery(function() {
                         'data-default': String(cv.default_trait_ontology) === '1' ? '1' : '0'
                     });
                     row.append(jQuery('<td></td>').text(cleanCvName(cv.cv_name)));
-                    row.append(jQuery('<td></td>').append(jQuery('<div class="mo-cvtype-cell"></div>')
-                        .append(makeCvtypeSelect(cv.cv_id, cleanCvName(cv.cv_name), cv.composable_cvtype))
-                        .append('<span class="mo-default-slot"></span>')));
+                    var cvtypeCell = jQuery('<div class="mo-cvtype-cell"></div>')
+                        .append(makeCvtypeSelect(cv.cv_id, cleanCvName(cv.cv_name), cv.composable_cvtype));
+                    var protectedType = protectedCvtypeOf(cv.composable_cvtype);
+                    if (protectedType) {
+                        cvtypeCell.append(makeProtectedIcon(protectedType).css('margin-left', '8px'));
+                    }
+                    row.append(jQuery('<td></td>').append(cvtypeCell.append('<span class="mo-default-slot"></span>')));
                     row.append(jQuery('<td></td>').append(makeToggle(cv.cv_id, 'visible', cv.cv_visible)));
                     row.append(jQuery('<td></td>').append(makeToggle(cv.cv_id, 'editable', cv.cv_editable)));
                     cvTableBody.append(row);
@@ -434,7 +480,7 @@ jQuery(function() {
         var wasDefault = wasTrait && !!hooks.isDefault;
 
         function release() {
-            select.removeClass('mo-saving').prop('disabled', hooks.isLocked());
+            select.removeClass('mo-saving').prop('disabled', hooks.isLocked() || select.hasClass('mo-protected'));
         }
 
         function cancel() {
@@ -466,12 +512,12 @@ jQuery(function() {
             var lines = [];
 
             if (unassigning) {
-                lines.push('"' + cvName + '" will no longer be ' + previousTypes.join(' or ') + '.');
+                lines.push('"' + cvName + '" will no longer be ' + cvtypeLabels(previousTypes) + '.');
                 if (wasTrait) {
                     lines.push(others.length
                         ? 'After this change, ' + others.length + ' ontolog' + (others.length === 1 ? 'y' : 'ies')
-                            + ' will remain trait_ontology: ' + others.join(', ') + '.'
-                        : 'After this change, no ontology will be a trait_ontology.');
+                            + ' will remain ' + cvtypeLabel('trait_ontology') + ': ' + others.join(', ') + '.'
+                        : 'After this change, no ontology will be ' + cvtypeLabel('trait_ontology') + '.');
                 }
                 if (wasDefault) {
                     var nextDefault = lowestOtherCvName(currentCvs);
@@ -481,7 +527,7 @@ jQuery(function() {
                 }
                 var exclusive = previousTypes.filter(function(t) { return t !== 'trait_ontology'; });
                 if (exclusive.length) {
-                    lines.push('After this change, no ontology will be a ' + exclusive.join(' or ') + '.');
+                    lines.push('After this change, no ontology will be ' + cvtypeLabels(exclusive) + '.');
                 }
                 lines.push('', 'Unassign the composable type of "' + cvName + '"?');
                 return lines.join('\n');
@@ -493,25 +539,25 @@ jQuery(function() {
                     ? 'Current trait ontologies: ' + others.join(', ') + '.'
                     : 'There are no other trait ontologies, so it will be the default trait ontology.');
             } else if (others.length) {
-                lines.push(cvtype + ' is currently assigned to: ' + others.join(', ') + '.');
+                lines.push(cvtypeLabel(cvtype) + ' is currently assigned to: ' + others.join(', ') + '.');
                 lines.push('Assigning it to "' + cvName + '" will unassign it from ' + (others.length > 1 ? 'those CVs.' : 'that CV.'));
             } else {
-                lines.push('No CV is currently assigned ' + cvtype + '.');
+                lines.push('No CV is currently assigned ' + cvtypeLabel(cvtype) + '.');
             }
             if (previous) {
-                lines.push('"' + cvName + '" will no longer be a ' + previousTypes.join(' or ') + '.');
+                lines.push('"' + cvName + '" will no longer be ' + cvtypeLabels(previousTypes) + '.');
             }
             if (wasDefault) {
                 lines.push('"' + cvName + '" is the default trait ontology. The default will move to another trait ontology, if there is one.');
             }
-            lines.push('', 'Assign ' + cvtype + ' to "' + cvName + '"?');
+            lines.push('', 'Assign ' + cvtypeLabel(cvtype) + ' to "' + cvName + '"?');
             return lines.join('\n');
         }
 
         function saved() {
             setCvtypeSelectValue(select, cvtype);
             // The legacy multi-type option no longer applies once the type is changed
-            select.children('option:disabled').filter(function() { return this.value !== ''; }).remove();
+            select.children('option.mo-legacy-option').remove();
             release();
             hooks.onSaved({ cvtype: cvtype, unassigning: unassigning, wasTrait: wasTrait });
         }
@@ -732,7 +778,7 @@ jQuery(function() {
     // Puts an Assign/Reassign button back in place of its temporary type select
     function closeAssignSelect(cell) {
         cell.find('.mo-assign-select').remove();
-        cell.find('button.mo-assign, button.mo-types-set-default').show().prop('disabled', typesLocked);
+        cell.find('button.mo-assign, button.mo-types-set-default').show().not('.mo-protected').prop('disabled', typesLocked);
     }
 
     // Enables or disables every control in the overview to match the lock state.
@@ -744,7 +790,7 @@ jQuery(function() {
                 closeAssignSelect(jQuery(this).closest('td'));
             });
         }
-        typesTableBody.find('button.mo-assign, button.mo-types-set-default').not('.mo-saving').prop('disabled', typesLocked);
+        typesTableBody.find('button.mo-assign, button.mo-types-set-default').not('.mo-saving').not('.mo-protected').prop('disabled', typesLocked);
     }
 
     function setTypesLock(locked) {
@@ -788,7 +834,7 @@ jQuery(function() {
             var groupCvs = cvsOfType[type];
             var typeCell = jQuery('<td class="mo-type-cell"></td>')
                 .attr('rowspan', Math.max(1, groupCvs.length))
-                .text(type === '' ? 'None' : type);
+                .text(type === '' ? 'None' : cvtypeLabel(type));
             if (type !== '' && composableCvtypes.indexOf(type) === -1) {
                 typeCell.attr('title', 'This type is no longer a valid composable cvtype.');
             }
@@ -823,6 +869,12 @@ jQuery(function() {
                             'data-current': cv.composable_cvtype || '',
                             'data-default': isDefault ? '1' : '0'
                         })));
+                // A cv with a protected type keeps it: its Reassign button stays disabled
+                var protectedType = protectedCvtypeOf(cv.composable_cvtype);
+                if (protectedType) {
+                    row.find('button.mo-assign').addClass('mo-protected').prop('disabled', true)
+                        .after(' ', makeProtectedIcon(protectedType));
+                }
                 if (type === 'trait_ontology' && !isDefault) {
                     row.children('td.mo-assign-cell').append(' ').append(
                         jQuery('<button type="button" class="btn btn-default btn-xs mo-types-set-default"></button>')
@@ -1071,7 +1123,7 @@ jQuery(function() {
                     </div>
                     <table class="table table-condensed table-hover" id="manage_ontologies_cv_table">
                         <thead>
-                            <tr><th>CV name</th><th>Composable type <span class="glyphicon glyphicon-question-sign" style="color:blue" title="The composable cvtype (e.g. trait_ontology, method_ontology) assigned to this CV. Every type except trait_ontology can belong to only one CV, so assigning one unassigns it from any other CV. One trait ontology is the default: new variables are added to it when no ontology is given."></span></th><th>Visible <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Changes whether this CV is visible in the ontology browser."></span></th><th>Editable <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Changes whether users can add or edit terms on this ontology."></span></th></tr>
+                            <tr><th>CV name</th><th>Composable type <span class="glyphicon glyphicon-question-sign" style="color:blue" title="The composable cvtype (e.g. Trait ontology, Method ontology) assigned to this CV. Every type except Trait ontology can belong to only one CV, so assigning one unassigns it from any other CV. Protected types (marked with a lock) stay with their CV and can't be assigned to another. One trait ontology is the default: new variables are added to it when no ontology is given."></span></th><th>Visible <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Changes whether this CV is visible in the ontology browser."></span></th><th>Editable <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Changes whether users can add or edit terms on this ontology."></span></th></tr>
                         </thead>
                         <tbody></tbody>
                     </table>
@@ -1088,7 +1140,7 @@ jQuery(function() {
             </div>
             <table class="table table-condensed table-hover" id="manage_ontologies_types_table">
                 <thead>
-                    <tr><th>CV Type <span class="glyphicon glyphicon-question-sign" style="color:blue" title="The composable cvtype (e.g. trait_ontology, method_ontology). Every type except trait_ontology can belong to only one CV. None lists the CVs with no composable type."></span></th><th>Ontologies</th><th>Visible <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Changes whether this CV is visible in the ontology browser."></span></th><th>Editable <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Changes whether users can add or edit terms on this ontology."></span></th><th>Manage <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Assign this CV a composable cvtype, or reassign it to a different one (or none). Assigning a type other than trait_ontology unassigns it from any other CV. A trait ontology can also be made the default one, where new variables are added when no ontology is given."></span></th></tr>
+                    <tr><th>CV Type <span class="glyphicon glyphicon-question-sign" style="color:blue" title="The composable cvtype (e.g. Trait ontology, Method ontology). Every type except Trait ontology can belong to only one CV. Protected types (marked with a lock) stay with their CV and can't be assigned to another. None lists the CVs with no composable type."></span></th><th>Ontologies</th><th>Visible <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Changes whether this CV is visible in the ontology browser."></span></th><th>Editable <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Changes whether users can add or edit terms on this ontology."></span></th><th>Manage <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Assign this CV a composable cvtype, or reassign it to a different one (or none). Assigning a type other than Trait ontology unassigns it from any other CV. CVs with a protected type can't be reassigned. A trait ontology can also be made the default one, where new variables are added when no ontology is given."></span></th></tr>
                 </thead>
                 <tbody></tbody>
             </table>

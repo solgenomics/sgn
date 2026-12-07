@@ -644,6 +644,101 @@ sub _lock_cvprop {
     $self->schema()->storage->dbh->do('LOCK TABLE cvprop IN SHARE ROW EXCLUSIVE MODE');
 }
 
+# Composable cvtypes whose ontologies are fixed: the cvs that have them are part of how
+# composed variables, treatments, time points and units work, so they can't be reassigned.
+my @PROTECTED_COMPOSABLE_CVTYPES = qw(
+    composed_trait_ontology
+    composed_experiment_treatment_ontology
+    time_ontology
+    unit_ontology
+);
+my %IS_PROTECTED_COMPOSABLE_CVTYPE = map { $_ => 1 } @PROTECTED_COMPOSABLE_CVTYPES;
+
+=head2 protected_composable_cvtypes
+
+returns: arrayref of the names of the protected composable cvtypes
+(composed_trait_ontology, composed_experiment_treatment_ontology, time_ontology
+and unit_ontology).
+
+The cv assigned a protected cvtype keeps it: assign_composable_cvtype and
+unassign_composable_cvtype die rather than remove it from that cv, give that cv
+another cvtype, or assign the protected cvtype to any other cv.
+
+May be called as a class or an object method.
+
+=cut
+
+sub protected_composable_cvtypes {
+    return [ @PROTECTED_COMPOSABLE_CVTYPES ];
+}
+
+=head2 is_protected_composable_cvtype
+
+parameters: composable_cvtype name
+
+returns: true if it is a protected composable cvtype (see protected_composable_cvtypes).
+May be called as a class or an object method.
+
+=cut
+
+sub is_protected_composable_cvtype {
+    my $self = shift;
+    my $composable_cvtype = shift;
+    return (defined $composable_cvtype && $IS_PROTECTED_COMPOSABLE_CVTYPE{$composable_cvtype}) ? 1 : 0;
+}
+
+=head2 protected_composable_cvtype_of_cv
+
+parameters: cv_id
+
+returns: the name of the protected composable cvtype assigned to the cv (see
+protected_composable_cvtypes), or undef if it has none.
+
+=cut
+
+sub protected_composable_cvtype_of_cv {
+    my $self = shift;
+    my $cv_id = shift;
+    return undef if !defined $cv_id || $cv_id !~ /^\d+$/;
+
+    my ($type) = sort grep { $IS_PROTECTED_COMPOSABLE_CVTYPE{$_} } $self->_composable_cvtypes_of_cv($cv_id);
+    return $type;
+}
+
+# Names of the composable cvtypes assigned to the cv through cvprop
+sub _composable_cvtypes_of_cv {
+    my $self = shift;
+    my $cv_id = shift;
+    return @{ $self->schema()->storage->dbh->selectcol_arrayref(
+        "SELECT DISTINCT type.name
+        FROM cvprop
+        JOIN cvterm type ON type.cvterm_id = cvprop.type_id
+        JOIN cv type_cv ON type_cv.cv_id = type.cv_id AND type_cv.name = 'composable_cvtypes'
+        WHERE cvprop.cv_id = ?",
+        undef, $cv_id
+    ) };
+}
+
+# Dies if changing the cv's composable cvtype to $new_cvtype (undef to unassign it) would move
+# a protected composable cvtype: off the cv that has it, or onto another cv. Reassigning a cv
+# its own protected cvtype (and nothing else) is allowed, as it changes nothing.
+sub _check_protected_cvtype_change {
+    my $self = shift;
+    my $cv = shift;
+    my $new_cvtype = shift;
+
+    my @current = $self->_composable_cvtypes_of_cv($cv->cv_id());
+    my ($protected) = sort grep { $IS_PROTECTED_COMPOSABLE_CVTYPE{$_} } @current;
+
+    if (defined $protected) {
+        return if defined $new_cvtype && $new_cvtype eq $protected && @current == 1;
+        die "Cannot change the composable cvtype of ".$cv->name().": it is the $protected, which is protected.\n";
+    }
+    if ($self->is_protected_composable_cvtype($new_cvtype)) {
+        die "Cannot assign $new_cvtype to ".$cv->name().": $new_cvtype is a protected composable cvtype and its ontology cannot be changed.\n";
+    }
+}
+
 =head2 get_composable_cvs_of_type
 
 parameters: composable_cvtype (the name of a cvterm in the 'composable_cvtypes'
@@ -701,6 +796,10 @@ Two trait ontologies may not share a db (the db used by most of a cv's
 non-obsolete terms): assigning trait_ontology to a cv dies if another trait
 ontology has the same db. A cv with no terms has no db, so it never conflicts.
 
+Protected cvtypes (see protected_composable_cvtypes) can't move: this dies if
+the cv has a protected cvtype (unless it is being assigned that same cvtype), or
+if composable_cvtype is a protected cvtype the cv doesn't already have.
+
 When a cv becomes a trait ontology and no trait ontology is the default, it
 becomes the default (see set_default_trait_ontology). When a cv that was the
 default trait ontology is given another cvtype, the default moves to the
@@ -710,7 +809,8 @@ The cvprop table is locked for the transaction, so concurrent calls can't
 break these rules.
 
 Dies if the cv_id does not exist, the composable_cvtype does not exist in the
-'composable_cvtypes' cv, or another trait ontology has the cv's db.
+'composable_cvtypes' cv, another trait ontology has the cv's db, or the change
+would move a protected cvtype.
 
 =cut
 
@@ -737,6 +837,8 @@ sub assign_composable_cvtype {
     $schema->txn_do(sub {
         $self->_lock_cvprop();
         my $cvprop_rs = $schema->resultset('Cv::Cvprop');
+
+        $self->_check_protected_cvtype_change($cv, $composable_cvtype);
 
         # Only one trait ontology per db
         if ($composable_cvtype eq 'trait_ontology') {
@@ -793,7 +895,8 @@ locked (see assign_composable_cvtype).
 
 returns: the number of cvprop rows deleted
 
-Dies if the cv_id does not exist.
+Dies if the cv_id does not exist, or if the cv has a protected cvtype (see
+protected_composable_cvtypes).
 
 =cut
 
@@ -818,6 +921,7 @@ sub unassign_composable_cvtype {
     my $deleted;
     $schema->txn_do(sub {
         $self->_lock_cvprop();
+        $self->_check_protected_cvtype_change($cv, undef);
         $deleted = $schema->resultset('Cv::Cvprop')->search({
             cv_id   => $cv_id,
             type_id => { -in => $composable_type_ids },
