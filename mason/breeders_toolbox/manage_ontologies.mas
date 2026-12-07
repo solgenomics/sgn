@@ -56,6 +56,22 @@
         white-space: nowrap;
     }
 
+    /* CV Types Overview table */
+    #manage_ontologies_types_table td {
+        vertical-align: middle;
+    }
+    #manage_ontologies_types_table > tbody > tr.mo-group-start > td {
+        border-top: 2px solid #ccc;
+    }
+    #manage_ontologies_types_table td.mo-type-cell {
+        font-weight: bold;
+        background-color: #f5f5f5;
+    }
+    .mo-assign-cell select {
+        display: inline-block;
+        width: auto;
+    }
+
     /* Resizable split layout for the Manage tab */
     .mo-split {
         display: flex;
@@ -283,14 +299,19 @@ jQuery(function() {
         cvTableBody.find('button.mo-set-default').not('.mo-saving').prop('disabled', cvLocked);
     }
 
-    function setCvLock(locked) {
-        cvLocked = locked;
-        cvLockButton.find('.glyphicon')
+    // Shows a lock button's state: a padlock when locked, a pencil when unlocked for editing
+    function renderLockButton(button, locked) {
+        button.find('.glyphicon')
             .toggleClass('glyphicon-lock', locked)
             .toggleClass('glyphicon-pencil', !locked);
-        cvLockButton.find('.mo-lock-label').text(locked ? 'Locked' : 'Unlocked');
-        cvLockButton.toggleClass('btn-default', locked).toggleClass('btn-warning', !locked);
-        cvLockButton.attr('title', locked ? 'Click to unlock the CV settings for editing.' : 'Click to lock the CV settings.');
+        button.find('.mo-lock-label').text(locked ? 'Locked' : 'Unlocked');
+        button.toggleClass('btn-default', locked).toggleClass('btn-warning', !locked);
+        button.attr('title', locked ? 'Click to unlock the CV settings for editing.' : 'Click to lock the CV settings.');
+    }
+
+    function setCvLock(locked) {
+        cvLocked = locked;
+        renderLockButton(cvLockButton, locked);
         applyCvLock();
     }
 
@@ -392,10 +413,14 @@ jQuery(function() {
         });
     });
 
-    // Composable type change: look up which cvs currently have the relevant type, confirm with
-    // the user, and only then assign (or, for "none", unassign) it.
-    cvTableBody.on('change', 'select.mo-cvtype-select', function() {
-        var select = jQuery(this);
+    // Composable type change made in a cvtype select (from makeCvtypeSelect): look up which cvs
+    // currently have the relevant type, confirm with the user, and only then assign (or, for
+    // "none", unassign) it. Shared by the Manage CVs table and the CV Types Overview.
+    //   hooks.isLocked()    whether the select's table is locked (the select is re-enabled if not)
+    //   hooks.isDefault     whether the cv is the default trait ontology
+    //   hooks.onSaved(info) after a successful save; info is { cvtype, unassigning, wasTrait }
+    //   hooks.onCancel()    after the change is declined or fails, once the select is put back
+    function changeCvtype(select, hooks) {
         var cvId = select.attr('data-cv-id');
         var cvName = select.attr('data-cv-name');
         var previous = select.attr('data-current');
@@ -406,16 +431,16 @@ jQuery(function() {
         // A cv assigned several types before they were made exclusive has them comma-joined
         var previousTypes = previous ? previous.split(/\s*,\s*/) : [];
         var wasTrait = previousTypes.indexOf('trait_ontology') !== -1;
-        var row = select.closest('tr');
-        var wasDefault = wasTrait && row.attr('data-default') === '1';
+        var wasDefault = wasTrait && !!hooks.isDefault;
 
         function release() {
-            select.removeClass('mo-saving').prop('disabled', cvLocked);
+            select.removeClass('mo-saving').prop('disabled', hooks.isLocked());
         }
 
         function cancel() {
             select.val(previous);
             release();
+            if (hooks.onCancel) { hooks.onCancel(); }
         }
 
         // Names of the cvs in a get_composable_cvs_of_type response other than this one
@@ -483,27 +508,12 @@ jQuery(function() {
             return lines.join('\n');
         }
 
-        // Updates the table after a successful save
         function saved() {
             setCvtypeSelectValue(select, cvtype);
-            // Every type except trait_ontology belongs to only one cv, so any other
-            // cv in the table that had it is now unassigned
-            if (!unassigning && cvtype !== 'trait_ontology') {
-                cvTableBody.find('select.mo-cvtype-select').not(select).each(function() {
-                    var other = jQuery(this);
-                    if (other.attr('data-current') === cvtype) {
-                        setCvtypeSelectValue(other, '');
-                    }
-                });
-            }
             // The legacy multi-type option no longer applies once the type is changed
             select.children('option:disabled').filter(function() { return this.value !== ''; }).remove();
             release();
-            // Show or hide this row's default slot now; the server may also have moved the default
-            renderDefaultSlot(row);
-            if (wasTrait || cvtype === 'trait_ontology') {
-                refreshDefaults();
-            }
+            hooks.onSaved({ cvtype: cvtype, unassigning: unassigning, wasTrait: wasTrait });
         }
 
         function save() {
@@ -565,14 +575,44 @@ jQuery(function() {
                 alert('Error checking composable type: ' + (err || status));
             }
         });
+    }
+
+    // Manage CVs table: composable type select
+    cvTableBody.on('change', 'select.mo-cvtype-select', function() {
+        var select = jQuery(this);
+        var row = select.closest('tr');
+        changeCvtype(select, {
+            isLocked: function() { return cvLocked; },
+            isDefault: row.attr('data-default') === '1',
+            onSaved: function(info) {
+                typesStale = true;
+                // Every type except trait_ontology belongs to only one cv, so any other
+                // cv in the table that had it is now unassigned
+                if (!info.unassigning && info.cvtype !== 'trait_ontology') {
+                    cvTableBody.find('select.mo-cvtype-select').not(select).each(function() {
+                        var other = jQuery(this);
+                        if (other.attr('data-current') === info.cvtype) {
+                            setCvtypeSelectValue(other, '');
+                        }
+                    });
+                }
+                // Show or hide this row's default slot now; the server may also have moved the default
+                renderDefaultSlot(row);
+                if (info.wasTrait || info.cvtype === 'trait_ontology') {
+                    refreshDefaults();
+                }
+            }
+        });
     });
 
-    // Set as default trait ontology: confirm, then move the default to this trait ontology
-    cvTableBody.on('click', 'button.mo-set-default', function() {
-        var button = jQuery(this);
+    // Set as default trait ontology button: confirm, then move the default to the button's cv.
+    // Shared by the Manage CVs table and the CV Types Overview.
+    //   buttons   every set-default button in the table: held disabled until this change finishes
+    //   release() re-applies the table's lock once the buttons are no longer held
+    //   onSaved() after the default has moved
+    function setDefaultTraitOntology(button, buttons, release, onSaved) {
         var cvId = button.attr('data-cv-id');
         var cvName = button.attr('data-cv-name');
-        var buttons = cvTableBody.find('button.mo-set-default');
 
         if (!confirm('Make "' + cvName + '" the default trait ontology?\n\n'
             + 'New variables are added to the default trait ontology when no ontology is given. '
@@ -582,9 +622,9 @@ jQuery(function() {
 
         // One change at a time: hold every set-default button until this one finishes
         buttons.addClass('mo-saving').prop('disabled', true);
-        function release() {
+        function done() {
             buttons.removeClass('mo-saving');
-            applyCvLock();
+            release();
         }
 
         jQuery('#working_modal').modal('show');
@@ -595,23 +635,34 @@ jQuery(function() {
             dataType: 'json',
             success: function(response) {
                 jQuery('#working_modal').modal('hide');
-                release();
+                done();
                 if (response.error) {
                     alert('Error setting the default trait ontology: ' + response.error);
                     return;
                 }
-                setDefaultRow(cvId);
+                onSaved(cvId);
             },
             error: function(xhr, status, err) {
                 jQuery('#working_modal').modal('hide');
-                release();
+                done();
                 alert('Error setting the default trait ontology: ' + (err || status));
             }
         });
+    }
+
+    // Manage CVs table: Set as default trait ontology
+    cvTableBody.on('click', 'button.mo-set-default', function() {
+        setDefaultTraitOntology(jQuery(this), cvTableBody.find('button.mo-set-default'), applyCvLock, function(cvId) {
+            typesStale = true;
+            setDefaultRow(cvId);
+        });
     });
 
-    cvTableBody.on('change', 'input[type=checkbox]', function() {
-        var input = jQuery(this);
+    // Saves a Visible/Editable toggle (from makeToggle) that was just switched; shared by
+    // the Manage CVs table and the CV Types Overview.
+    //   isLocked()                 whether the toggle's table is locked (it is re-enabled if not)
+    //   afterSave(property, value) after a successful save
+    function saveToggle(input, isLocked, afterSave) {
         var toggle = input.data('bs.toggle');
         var property = input.attr('data-property');
         var value = input.prop('checked') ? 1 : 0;
@@ -619,7 +670,7 @@ jQuery(function() {
         // Re-enables the switch unless the table was locked while the request was in flight
         function release() {
             input.removeClass('mo-saving');
-            if (!cvLocked) { toggle.enable(); }
+            if (!isLocked()) { toggle.enable(); }
         }
 
         // Puts the switch back without firing another change event
@@ -644,15 +695,341 @@ jQuery(function() {
                     return;
                 }
                 release();
-                if (property === 'visible') {
-                    loadBrowser(dbList.children('li.active'));
-                }
+                afterSave(property, value);
             },
             error: function(xhr, status, err) {
                 revert();
                 alert('Error saving ' + property + ' setting: ' + (err || status));
             }
         });
+    }
+
+    // Manage CVs table: Visible/Editable toggles
+    cvTableBody.on('change', 'input[type=checkbox]', function() {
+        saveToggle(jQuery(this), function() { return cvLocked; }, function(property) {
+            typesStale = true;
+            var activeItem = dbList.children('li.active');
+            if (property === 'visible' && activeItem.length) {
+                loadBrowser(activeItem);
+            }
+        });
+    });
+
+    // ---- CV Types Overview tab ----
+    // One group of rows per composable cvtype (plus "None"), with a row for each cv of that type.
+    var typesTable = jQuery('#manage_ontologies_types_table');
+    var typesTableBody = typesTable.children('tbody');
+    var typesMessage = jQuery('#manage_ontologies_types_message');
+    var typesPanel = jQuery('#manage_ontologies_types_panel'); // lock button + table
+    var typesLockButton = jQuery('#manage_ontologies_types_lock');
+    var typesLocked = true;
+    var typesRequestCount = 0; // used to ignore responses from superseded loads
+    var manageTabStale = false; // set when the overview changes something the Manage CVs tab shows
+    // Set when the overview needs rebuilding: until its first load, and after the Manage CVs tab
+    // saves a change. Cleared when a load starts, and set again if the load fails.
+    var typesStale = true;
+
+    // Puts an Assign/Reassign button back in place of its temporary type select
+    function closeAssignSelect(cell) {
+        cell.find('.mo-assign-select').remove();
+        cell.find('button.mo-assign, button.mo-types-set-default').show().prop('disabled', typesLocked);
+    }
+
+    // Enables or disables every control in the overview to match the lock state.
+    // Controls with a save in flight stay disabled; they are released when it finishes.
+    function applyTypesLock() {
+        typesTableBody.find('input[type=checkbox]').not('.mo-saving').bootstrapToggle(typesLocked ? 'disable' : 'enable');
+        if (typesLocked) {
+            typesTableBody.find('.mo-assign-select').not('.mo-saving').each(function() {
+                closeAssignSelect(jQuery(this).closest('td'));
+            });
+        }
+        typesTableBody.find('button.mo-assign, button.mo-types-set-default').not('.mo-saving').prop('disabled', typesLocked);
+    }
+
+    function setTypesLock(locked) {
+        typesLocked = locked;
+        renderLockButton(typesLockButton, locked);
+        applyTypesLock();
+    }
+
+    typesLockButton.on('click', function() { setTypesLock(!typesLocked); });
+
+    // "cv name (db name[, db name...])"
+    function cvLabel(cvName, dbNames) {
+        return cleanCvName(cvName) + (dbNames && dbNames.length ? ' (' + dbNames.join(', ') + ')' : '');
+    }
+
+    // Builds the overview table from get_properties' cvs. dbNamesFor is { cv_id: [db names] }.
+    function renderTypesTable(cvs, dbNamesFor) {
+        // Groups in order: every composable type, then types not in that list (e.g. obsolete
+        // ones still assigned to a cv), then "None" (key '') for cvs without a type
+        var groupOrder = composableCvtypes.slice();
+        var cvsOfType = {};
+        jQuery.each(groupOrder, function(i, type) { cvsOfType[type] = []; });
+        var extraTypes = [];
+        cvsOfType[''] = [];
+
+        jQuery.each(cvs, function(i, cv) {
+            // A cv assigned several types before they were made exclusive is listed under each
+            var types = cv.composable_cvtype ? cv.composable_cvtype.split(/\s*,\s*/) : [''];
+            jQuery.each(types, function(j, type) {
+                if (!cvsOfType[type]) {
+                    cvsOfType[type] = [];
+                    extraTypes.push(type);
+                }
+                cvsOfType[type].push(cv);
+            });
+        });
+        groupOrder = groupOrder.concat(extraTypes.sort(), ['']);
+
+        typesTableBody.empty();
+        jQuery.each(groupOrder, function(i, type) {
+            var groupCvs = cvsOfType[type];
+            var typeCell = jQuery('<td class="mo-type-cell"></td>')
+                .attr('rowspan', Math.max(1, groupCvs.length))
+                .text(type === '' ? 'None' : type);
+            if (type !== '' && composableCvtypes.indexOf(type) === -1) {
+                typeCell.attr('title', 'This type is no longer a valid composable cvtype.');
+            }
+
+            if (!groupCvs.length) {
+                typesTableBody.append(jQuery('<tr class="mo-group-start"></tr>').append(typeCell)
+                    .append(jQuery('<td colspan="4" class="text-muted"></td>').text('No CVs')));
+                return;
+            }
+
+            jQuery.each(groupCvs, function(j, cv) {
+                var isDefault = String(cv.default_trait_ontology) === '1';
+                var row = jQuery('<tr></tr>').attr('data-cv-id', cv.cv_id);
+                if (j === 0) {
+                    row.addClass('mo-group-start').append(typeCell);
+                }
+
+                var ontologyCell = jQuery('<td></td>').text(cvLabel(cv.cv_name, dbNamesFor[cv.cv_id]));
+                if (isDefault && type === 'trait_ontology') {
+                    ontologyCell.append(' ').append(jQuery('<span class="label label-primary mo-default-tag"></span>').text('(default)')
+                        .attr('title', 'New variables are added to this trait ontology when no ontology is given.'));
+                }
+                row.append(ontologyCell);
+                row.append(jQuery('<td></td>').append(makeToggle(cv.cv_id, 'visible', cv.cv_visible)));
+                row.append(jQuery('<td></td>').append(makeToggle(cv.cv_id, 'editable', cv.cv_editable)));
+                row.append(jQuery('<td class="mo-assign-cell"></td>').append(
+                    jQuery('<button type="button" class="btn btn-default btn-xs mo-assign"></button>')
+                        .text(cv.composable_cvtype ? 'Reassign' : 'Assign')
+                        .attr({
+                            'data-cv-id': cv.cv_id,
+                            'data-cv-name': cleanCvName(cv.cv_name),
+                            'data-current': cv.composable_cvtype || '',
+                            'data-default': isDefault ? '1' : '0'
+                        })));
+                if (type === 'trait_ontology' && !isDefault) {
+                    row.children('td.mo-assign-cell').append(' ').append(
+                        jQuery('<button type="button" class="btn btn-default btn-xs mo-types-set-default"></button>')
+                            .text('Set as default trait ontology')
+                            .attr({ 'data-cv-id': cv.cv_id, 'data-cv-name': cleanCvName(cv.cv_name) }));
+                }
+                typesTableBody.append(row);
+            });
+        });
+
+        typesTableBody.find('input[type=checkbox]').bootstrapToggle();
+        applyTypesLock();
+    }
+
+    // Loads (or reloads) the overview. Every populated cv is listed, plus every cv with a
+    // composable type, so that typed cvs without terms (e.g. a new trait ontology) still appear.
+    // relock: lock the table again, as when the tab is opened.
+    function loadTypesOverview(relock) {
+        var requestId = ++typesRequestCount;
+        typesStale = false;
+        // A reload after a change keeps the table on screen (and the scroll position) until it is rebuilt
+        if (relock) {
+            setTypesLock(true);
+            typesPanel.hide();
+            typesMessage.text('Loading CV types...').show();
+        }
+
+        var dbNamesFor = {}; // cv_id => [db names]
+        var errors = [];
+
+        function fail(what, err) {
+            errors.push('Error retrieving ' + what + ': ' + err);
+        }
+
+        var requests = [jQuery.ajax({
+            url: '/ajax/onto/get_populated_ontologies',
+            dataType: 'json'
+        }).then(function(response) {
+            if (response.error) { fail('ontologies', response.error); return; }
+            jQuery.each(response, function(dbName, cvs) {
+                jQuery.each(cvs, function(cvId) {
+                    (dbNamesFor[cvId] = dbNamesFor[cvId] || []).push(dbName);
+                });
+            });
+        }, function(xhr, status, err) {
+            fail('ontologies', err || status);
+            return jQuery.Deferred().resolve();
+        })];
+
+        var typedDbNameFor = {}; // cv_id => the cv's main db, for cvs with a composable type
+        jQuery.each(composableCvtypes, function(i, type) {
+            requests.push(jQuery.ajax({
+                url: '/ajax/cv/get_composable_cvs_of_type',
+                data: { composable_cvtype: type },
+                dataType: 'json'
+            }).then(function(response) {
+                if (response.error) { fail(type + ' CVs', response.error); return; }
+                jQuery.each(response.cvs || {}, function(cvId, info) {
+                    typedDbNameFor[cvId] = info.db_name;
+                });
+            }, function(xhr, status, err) {
+                fail(type + ' CVs', err || status);
+                return jQuery.Deferred().resolve();
+            }));
+        });
+
+        jQuery.when.apply(jQuery, requests).then(function() {
+            if (requestId !== typesRequestCount) { return; }
+            if (errors.length) {
+                typesStale = true;
+                typesMessage.text('');
+                alert(errors.join('\n') + '\nContact a server administrator.');
+                return;
+            }
+
+            // A typed cv is labelled with its main db; others with every db they have terms in
+            jQuery.each(typedDbNameFor, function(cvId, dbName) {
+                if (dbName) {
+                    dbNamesFor[cvId] = [dbName];
+                } else if (!dbNamesFor[cvId]) {
+                    dbNamesFor[cvId] = [];
+                }
+            });
+            jQuery.each(dbNamesFor, function(cvId, names) { names.sort(); });
+
+            var cvIds = Object.keys(dbNamesFor);
+            if (!cvIds.length) {
+                renderTypesTable([], dbNamesFor);
+                typesMessage.hide();
+                typesPanel.show();
+                return;
+            }
+
+            jQuery.ajax({
+                url: '/ajax/cv/get_properties',
+                data: { cv_ids: cvIds.join(',') },
+                dataType: 'json',
+                success: function(response) {
+                    if (requestId !== typesRequestCount) { return; }
+                    if (response.error) {
+                        typesStale = true;
+                        typesMessage.text('');
+                        alert('Error retrieving CV properties: ' + response.error);
+                        return;
+                    }
+                    // Show the panel first: bootstrap-toggle sizes itself from the rendered element
+                    typesMessage.hide();
+                    typesPanel.show();
+                    renderTypesTable(response.cvs, dbNamesFor);
+                },
+                error: function(xhr, status, err) {
+                    if (requestId !== typesRequestCount) { return; }
+                    typesStale = true;
+                    typesMessage.text('');
+                    alert('Error retrieving CV properties: ' + (err || status));
+                }
+            });
+        });
+    }
+
+    // Opening the overview re-locks it, so an unlock doesn't carry over from an earlier visit.
+    // It is (re)built only when stale: on first open, after a change on the Manage CVs tab, or
+    // after a failed load. (Built once the tab is visible, as bootstrap-toggle can't size hidden switches.)
+    jQuery('#manage_ontologies_tabs a[href="#manage_ontologies_manage_types_tab"]').on('shown.bs.tab', function() {
+        if (typesStale) {
+            loadTypesOverview(true);
+        } else {
+            setTypesLock(true);
+        }
+    });
+
+    // Returning to the Manage CVs tab re-locks its CV settings, so an unlock doesn't carry over
+    // from an earlier visit. Reload the selected ontology if the overview changed something.
+    jQuery('#manage_ontologies_tabs a[href="#manage_ontologies_manage_tab"]').on('shown.bs.tab', function() {
+        setCvLock(true);
+        if (!manageTabStale) { return; }
+        manageTabStale = false;
+        dbList.children('li.active').children('a').trigger('click');
+    });
+
+    // Visible/Editable toggles
+    typesTableBody.on('change', 'input[type=checkbox]', function() {
+        var input = jQuery(this);
+        saveToggle(input, function() { return typesLocked; }, function(property, value) {
+            manageTabStale = true;
+            // A cv listed under several (legacy) types has a switch in each group: match them
+            typesTableBody.find('input[type=checkbox]').not(input).filter(function() {
+                var other = jQuery(this);
+                return other.attr('data-cv-id') === input.attr('data-cv-id')
+                    && other.attr('data-property') === property;
+            }).each(function() {
+                var toggle = jQuery(this).data('bs.toggle');
+                toggle.enable();
+                if (value) { toggle.on(true); } else { toggle.off(true); }
+            });
+            applyTypesLock();
+        });
+    });
+
+    // Assign/Reassign: swap the button for a type select that saves on change
+    typesTableBody.on('click', 'button.mo-assign', function() {
+        var button = jQuery(this);
+        var cell = button.closest('td');
+        var select = makeCvtypeSelect(button.attr('data-cv-id'), button.attr('data-cv-name'), button.attr('data-current'))
+            .addClass('mo-assign-select');
+        button.hide();
+        cell.find('button.mo-types-set-default').hide();
+        cell.append(select);
+        select.trigger('focus');
+    });
+
+    typesTableBody.on('change', 'select.mo-assign-select', function() {
+        var select = jQuery(this);
+        var cell = select.closest('td');
+        changeCvtype(select, {
+            isLocked: function() { return typesLocked; },
+            isDefault: cell.find('button.mo-assign').attr('data-default') === '1',
+            onSaved: function() {
+                manageTabStale = true;
+                // Rows move between groups and the default may move, so rebuild the table
+                loadTypesOverview(false);
+            },
+            onCancel: function() { closeAssignSelect(cell); }
+        });
+    });
+
+    // Set as default trait ontology: the "(default)" tag and buttons move, so rebuild the table
+    typesTableBody.on('click', 'button.mo-types-set-default', function() {
+        setDefaultTraitOntology(jQuery(this), typesTableBody.find('button.mo-types-set-default'), applyTypesLock, function() {
+            manageTabStale = true;
+            loadTypesOverview(false);
+        });
+    });
+
+    // Leaving the select without choosing a new type (or pressing Escape) puts the button back.
+    // A select with a change in progress is left alone; it closes when the change finishes.
+    typesTableBody.on('blur', 'select.mo-assign-select', function() {
+        var select = jQuery(this);
+        if (select.hasClass('mo-saving') || select.val() !== select.attr('data-current')) { return; }
+        closeAssignSelect(select.closest('td'));
+    });
+
+    typesTableBody.on('keydown', 'select.mo-assign-select', function(e) {
+        var select = jQuery(this);
+        if (e.key !== 'Escape' || select.hasClass('mo-saving')) { return; }
+        select.val(select.attr('data-current'));
+        closeAssignSelect(select.closest('td'));
     });
 });
 </script>
@@ -704,7 +1081,18 @@ jQuery(function() {
         </div>
     </div>
     <div class="tab-pane fade" id="manage_ontologies_manage_types_tab">
-        <p>Pane 2</p>
+        <p class="text-muted" id="manage_ontologies_types_message">Loading CV types...</p>
+        <div id="manage_ontologies_types_panel" style="display: none">
+            <div class="clearfix" style="margin-bottom: 5px">
+                <button type="button" class="btn btn-default btn-sm pull-right" id="manage_ontologies_types_lock" title="Click to unlock the CV settings for editing."><span class="glyphicon glyphicon-lock"></span> <span class="mo-lock-label">Locked</span></button>
+            </div>
+            <table class="table table-condensed table-hover" id="manage_ontologies_types_table">
+                <thead>
+                    <tr><th>CV Type <span class="glyphicon glyphicon-question-sign" style="color:blue" title="The composable cvtype (e.g. trait_ontology, method_ontology). Every type except trait_ontology can belong to only one CV. None lists the CVs with no composable type."></span></th><th>Ontologies</th><th>Visible <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Changes whether this CV is visible in the ontology browser."></span></th><th>Editable <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Changes whether users can add or edit terms on this ontology."></span></th><th>Manage <span class="glyphicon glyphicon-question-sign" style="color:blue" title="Assign this CV a composable cvtype, or reassign it to a different one (or none). Assigning a type other than trait_ontology unassigns it from any other CV. A trait ontology can also be made the default one, where new variables are added when no ontology is given."></span></th></tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </div>
     </div>
     <div class="tab-pane fade" id="manage_ontologies_upload_download_tab">
         <p>Pane 3</p>
