@@ -311,6 +311,16 @@ sub correct_spatial: Path('/ajax/spatial_model/correct_spatial') Args(1) {
     print STDERR "TEMP FILE: $temp_file\n";
 
 
+    # Remove previous output before starting a new correction.
+    for my $suffix (qw(spatially_corrected moran model_string)) {
+        my $file = "$phenotype_file.$suffix";
+        if (-e $file && !unlink($file)) {
+            print STDERR "Could not remove spatial correction output $file: $!\n";
+            $c->stash->{rest} = { error => "Spatial correction failed: could not clear previous results." };
+            return;
+        }
+    }
+
     # Define the command to run the second R script
     my $cmd = CXGN::Tools::Run->new({
         backend => $c->config->{backend},
@@ -338,6 +348,11 @@ sub correct_spatial: Path('/ajax/spatial_model/correct_spatial') Args(1) {
 
     while ($cmd->alive) {
 	    sleep(1);
+    }
+
+    if (!-s "$phenotype_file.spatially_corrected" || !-e "$phenotype_file.moran" || !-e "$phenotype_file.model_string") {
+        $c->stash->{rest} = { error => "Spatial correction failed: no result was produced." };
+        return;
     }
 
    #getting the spatial correlation results
