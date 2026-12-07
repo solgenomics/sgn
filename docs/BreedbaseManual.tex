@@ -85,7 +85,7 @@
 
 \title{Breedbase User Manual}
 \author{Breedbase team}
-\date{2026-11-19}
+\date{2026-12-07}
 
 \begin{document}
 \maketitle
@@ -1673,6 +1673,38 @@ Select any accession that you want to replace, enter your new accession, then cl
 
 \begin{center}\includegraphics[width=0.95\linewidth]{assets/images/image85} \end{center}
 
+Before anything is changed, a summary shows how many plots get the new accession, which plots are renamed and any notes; nothing is changed until you confirm it.
+
+The plot names are kept unless ``Update plot names'' is checked: then a plot whose name contains the old accession name as a whole part gets the new name there (for example, TRIAL-rep1-OLD\_3 becomes TRIAL-rep1-NEW\_3), or, if the trial was created with a plot name template, the changed plots get their template names. Plants and tissue samples are renamed with their plot. Leave it unchecked when labels with the plot names are already printed.
+
+Changing the accession does not move the plot: plot numbers, blocks, rows and columns stay the same. The replicate counts the plots of each accession, so the replicates of the accessions involved are numbered again by plot number. The heritability models, and the model without spatial terms in the spatial correction, use the block number as the block effect (one level per block).
+
+A change that breaks the design is allowed, but the summary shown before you confirm says so: an accession that would be in two plots of a block (RCBD, Alpha, lattice), an accession that would have more or fewer plots than the others had, an accession that would have no plot left.
+
+Check plots follow the check accessions: a plot that gets a check accession of the trial becomes a check plot, and one that gets a test accession becomes a test plot. Phenotypes stay with their plots, so after a correction they count for the accession that really grew there; run the analyses of the trial again. Once a trial has phenotypes, only curators can change its accessions, after a warning, with ``Change Accessions'' or the plot form; ``Replace Accession'' is not available then.
+
+\hypertarget{correcting-the-trial-to-what-was-planted}{%
+\subsubsection{Correcting the trial to what was planted}\label{correcting-the-trial-to-what-was-planted}}
+
+The surest way to make the trial match the field is a file of what was planted, because the ways a planting can go wrong are many:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  Download the trial: ``Download the current layout'' in the ``Change Accessions'' window (on the ``Experimental Design'' section) gives plot\_name, accession\_name, plot number, block, replicate, row, column and seedlot, by plot number. ``Download Plot Order'' (Planting Order) in Field Layout Tools, for a trial with row and column numbers, gives the plots in the order of the planting, with the border rows, which makes shifts easy to correct. Upload the file as .xlsx or as CSV with commas; a CSV that Excel saved with semicolons is not read.
+\item
+  Write what was planted: change accession\_name where another accession grows. In a file in planting order, a shift is a cut and paste of accession\_name one row down, to where the shift ended. Border rows, and rows of other trials in the same field, are ignored, so it does not matter if you write the packet that went into a border there.
+\item
+  Upload it with ``Change Accessions''. Before anything is changed, a summary shows which plots get another accession, how the seed transactions move, and any notes; nothing is changed until you confirm it, and then exactly that is changed: if the trial was changed in the meantime, for example by someone else, you are asked to check again. Plots that already match the file are left as they are: uploading the same file again changes nothing while the plot names are kept (plots that were renamed are not found by their old names), and a later correction starts from a new download.
+\end{enumerate}
+
+``Keep the plot names'' is checked: keep it while labels with the plot names are in the field or data was collected with them. Unchecked, plot names that contain the old accession name, or that follow the plot name template of the trial, are updated, and you print new labels for those plots.
+
+If the plots were planted from seedlots, the seed transactions follow the packets: a plot that got the packet planned for another plot takes over its seed transaction, so the seedlot of each plot holds its accession (for a family name, one of its crosses). A packet that is in no plot any more, for example one planted into a border, stays taken from its seedlot, so the inventory does not change; if the seed of a place left empty went back into its seedlot, add it there on the seedlot page. An optional seedlot\_name column names the seedlot a plot was planted from where it is another one, for example another seedlot of the same accession; a plot that has no seed transaction yet gets one with ``Upload Seedlots Planted In Trial''. If a plot has several planting transactions and any would need to change, the preview lists the seedlots and stops so the curator can review the planting records. Seedlots harvested from corrected plots are named in the summary, to be corrected. Once seedlots are saved for the trial, only a curator can change it (as with the field map), after a warning: the summary shows the curator what moves.
+
+The file stays with the trial in ``Uploaded Additional Files'', as a record of the correction. After it, download new Field Book files and phenotyping spreadsheets. Correct the trial as often as needed, for example once after planting and again when a skipped place is found later, each time from a new download: a file describes the whole trial, so an old one would undo the corrections made after it was downloaded (the summary lists every change, so that this does not go unseen).
+
 \hypertarget{downloading-the-trial-layout-from-the-trial-detail-page}{%
 \subsection{\texorpdfstring{Downloading the Trial Layout from the \emph{Trial Detail} page}{Downloading the Trial Layout from the Trial Detail page}}\label{downloading-the-trial-layout-from-the-trial-detail-page}}
 
@@ -2601,6 +2633,8 @@ On the trait design page, you will see a form prompting you for the trait name, 
 The final input box allows you to choose the parent term for the new term. The trait format dropdown allows you to specify numeric traits, categorical traits, or a new ontology. New ontologies allow you to organize your traits into hierarchies. For example, an `Agronomic trait' sub-ontology could be made to include all agronomic trait measurements in the same group. Note that once a new term has been designated as numeric or categorical, it cannot have more child terms - it is the end of the hierarchy.
 
 Once a new trait has been submitted, the page will refresh and the trait will be available for use in the composition tool.
+
+In an editable ontology, curators can remove a parent from the \textbf{Relationships} section of a term's detail page. The term must keep at least one parent. After removing a parent, rebuild the ontology's cvterm paths in the trait or treatment designer so searches that use those paths reflect the change.
 
 \hypertarget{managing-drone-imagery}{%
 \chapter{Managing Drone Imagery}\label{managing-drone-imagery}}
