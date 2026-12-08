@@ -211,6 +211,10 @@ sub observations_store {
         push @$status, {'500' => 'Internal error.'};
         return CXGN::BrAPI::JSONResponse->return_error($status, "Error: Your request could not be processed correctly.", 500);
     }
+
+    ### remove cached analyses result of the trials whose phenotype data changed
+    $c->controller('solGS::clearCache')->clear_trials_cache($c, $store_observations->affected_trial_ids) if $c;
+
     if ($stored_observation_success) {
         #if no error refresh matviews 
         # my $bs = CXGN::BreederSearch->new( { dbh=>$dbh, dbname=>$c->config->{dbname}, } );

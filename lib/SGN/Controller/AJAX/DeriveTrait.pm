@@ -343,6 +343,9 @@ project.project_id=? ) );");
         return;
     }
 
+    ### remove cached analyses result of the trials whose phenotype data changed
+    $c->controller('solGS::clearCache')->clear_trials_cache($c, $store_phenotypes->affected_trial_ids);
+
 	$c->stash->{rest} = {success => 1, message => $store_success};
 }
 
@@ -444,6 +447,7 @@ sub store_generated_plot_phenotypes : Path('/ajax/breeders/trial/store_generated
     $phenotype_metadata{'operator'}=$user_id;
     $phenotype_metadata{'date'}="$timestamp";
 
+    my @affected_trial_ids;
     for (my $i=0; $i<scalar(@$data); $i++) {
         my $dir = $c->tempfiles_subdir('/delete_nd_experiment_ids');
         my $temp_file_nd_experiment_id = $c->config->{basepath}."/".$c->tempfile( TEMPLATE => 'delete_nd_experiment_ids/fileXXXX');
@@ -471,7 +475,12 @@ sub store_generated_plot_phenotypes : Path('/ajax/breeders/trial/store_generated
         if ($store_error) {
             $c->stash->{rest} = {error => $store_error};
         }
+        push @affected_trial_ids, @{$store_phenotypes->affected_trial_ids};
     }
+
+    ### remove cached analyses result of the trials whose phenotype data changed
+    $c->controller('solGS::clearCache')->clear_trials_cache($c, \@affected_trial_ids);
+
     $c->stash->{rest} = {success => 1};
 }
 
