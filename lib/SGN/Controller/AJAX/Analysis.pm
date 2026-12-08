@@ -1,5 +1,6 @@
 package SGN::Controller::AJAX::Analysis;
 
+use CXGN::Onto;
 use Moose;
 
 use File::Slurp;
@@ -531,7 +532,7 @@ sub store_data {
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema", undef, $sp_person_id);
     my $phenome_schema = $c->dbic_schema("CXGN::Phenome::Schema", undef, $sp_person_id);
 
-    my @allowed_composed_cvs = split ',', $c->config->{composable_cvs};
+    my @allowed_composed_cvs = @{ CXGN::Onto->new({ schema => $bcs_schema })->composable_cvs() };
     my $composable_cvterm_delimiter = $c->config->{composable_cvterm_delimiter};
     my $composable_cvterm_format = $c->config->{composable_cvterm_format};
 

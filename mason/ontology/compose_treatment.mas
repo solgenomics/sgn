@@ -7,7 +7,6 @@ $unit_select => undef
 $treatment_select => undef
 $meta_select => undef
 
-$composable_cvs => undef
 $composable_cvs_allowed_combinations => undef
 $composable_tod_root_cvterm => undef
 $composable_toy_root_cvterm => undef

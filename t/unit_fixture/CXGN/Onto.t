@@ -28,6 +28,28 @@ is_deeply(@results, [
                'CHEBI:00000 chebi_compounds'
              ], 'onto get root nodes test');
 
+# composable_cvs replaces the composable_cvs config key: the component categories
+# whose composable cvtype is assigned to a cv, in composed-name order
+my $composable_cvs = $onto->composable_cvs();
+is_deeply($composable_cvs, [qw(trait object attribute tod toy tiy gen evt unit method experiment_treatment)], 'composable_cvs lists the assigned component categories in order');
+
+is(CXGN::Onto->composable_cv_cvtype('meta'), 'metadata_ontology', 'meta comes from the metadata ontology');
+is(CXGN::Onto->composable_cv_cvtype('tod'), 'time_ontology', 'tod comes from the time ontology');
+is(CXGN::Onto->composable_cv_cvtype('not_a_category'), undef, 'unknown category has no cvtype');
+ok(CXGN::Onto->is_time_composable_cv('evt'), 'evt is a time category');
+ok(!CXGN::Onto->is_time_composable_cv('method'), 'method is not a time category');
+
+{
+    my ($method_cv_id) = keys %{ $onto->get_composable_cvs_of_type('method_ontology') };
+    ok($method_cv_id, 'fixture has a method ontology');
+
+    $onto->unassign_composable_cvtype($method_cv_id);
+    is_deeply($onto->composable_cvs(), [ grep { $_ ne 'method' } @$composable_cvs ], 'unassigning method_ontology removes method from composable_cvs');
+
+    $onto->assign_composable_cvtype($method_cv_id, 'method_ontology');
+    is_deeply($onto->composable_cvs(), $composable_cvs, 'reassigning method_ontology restores composable_cvs');
+}
+
 =for comment
 my $cv_id = 58; # CASSTISS ontology with cvprop 'object'
 @results = $onto->get_terms($cv_id);

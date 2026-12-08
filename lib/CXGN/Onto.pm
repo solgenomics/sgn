@@ -739,6 +739,88 @@ sub _check_protected_cvtype_change {
     }
 }
 
+# Component categories of composed terms, in the order their names appear in a composed term's
+# name (see SGN::Model::Cvterm::get_traits_from_component_categories), with the composable cvtype
+# each comes from. tod, toy, tiy, gen and evt are subtrees of the time ontology, picked by the
+# composable_*_root_cvterm config keys.
+my @COMPOSABLE_CVS = (
+    [ trait                => 'trait_ontology' ],
+    [ object               => 'object_ontology' ],
+    [ attribute            => 'attribute_ontology' ],
+    [ tod                  => 'time_ontology' ],
+    [ toy                  => 'time_ontology' ],
+    [ tiy                  => 'time_ontology' ],
+    [ gen                  => 'time_ontology' ],
+    [ evt                  => 'time_ontology' ],
+    [ unit                 => 'unit_ontology' ],
+    [ method               => 'method_ontology' ],
+    [ meta                 => 'metadata_ontology' ],
+    [ experiment_treatment => 'experiment_treatment_ontology' ],
+);
+my %COMPOSABLE_CV_CVTYPE = map { $_->[0] => $_->[1] } @COMPOSABLE_CVS;
+
+=head2 composable_cvs
+
+returns: arrayref of the component categories that can be composed, as short
+names (trait, object, attribute, tod, toy, tiy, gen, evt, unit, method, meta,
+experiment_treatment), for every category whose composable cvtype (see
+composable_cv_cvtype) is assigned to at least one cv in the cvprop table.
+
+Replaces the deprecated composable_cvs config key. Curators control the list by
+assigning and unassigning composable cvtypes in the ontology manager; assigning
+time_ontology enables tod, toy, tiy, gen and evt together.
+
+The list is always in the same order (the order above), which is the order the
+components appear in the names of composed terms.
+
+=cut
+
+sub composable_cvs {
+    my $self = shift;
+
+    my %assigned = map { $_ => 1 } @{ $self->schema()->storage->dbh->selectcol_arrayref(
+        "SELECT DISTINCT type.name
+        FROM cvprop
+        JOIN cvterm type ON type.cvterm_id = cvprop.type_id
+        JOIN cv type_cv ON type_cv.cv_id = type.cv_id AND type_cv.name = 'composable_cvtypes'"
+    ) };
+
+    return [ map { $_->[0] } grep { $assigned{ $_->[1] } } @COMPOSABLE_CVS ];
+}
+
+=head2 composable_cv_cvtype
+
+parameters: a component category short name, as returned by composable_cvs
+
+returns: the composable cvtype it comes from (e.g. 'meta' => 'metadata_ontology',
+'tod' => 'time_ontology'), or undef if the name is not a component category.
+May be called as a class or an object method.
+
+=cut
+
+sub composable_cv_cvtype {
+    my $self = shift;
+    my $name = shift;
+    return defined $name ? $COMPOSABLE_CV_CVTYPE{$name} : undef;
+}
+
+=head2 is_time_composable_cv
+
+parameters: a component category short name, as returned by composable_cvs
+
+returns: true if the category is part of the time ontology (tod, toy, tiy, gen,
+evt). These are picked from subtrees of the time ontology rather than from a
+whole cv. May be called as a class or an object method.
+
+=cut
+
+sub is_time_composable_cv {
+    my $self = shift;
+    my $name = shift;
+    my $cvtype = $self->composable_cv_cvtype($name);
+    return (defined $cvtype && $cvtype eq 'time_ontology') ? 1 : 0;
+}
+
 =head2 get_composable_cvs_of_type
 
 parameters: composable_cvtype (the name of a cvterm in the 'composable_cvtypes'

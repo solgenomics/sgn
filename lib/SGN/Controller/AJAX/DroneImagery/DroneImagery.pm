@@ -9913,7 +9913,7 @@ sub _perform_phenotype_automated {
     chomp($number_system_cores);
     print STDERR "NUMCORES $number_system_cores\n";
 
-    my @allowed_composed_cvs = split ',', $c->config->{composable_cvs};
+    my @allowed_composed_cvs = @{ CXGN::Onto->new({ schema => $schema })->composable_cvs() };
     my $composable_cvterm_delimiter = $c->config->{composable_cvterm_delimiter};
     my $composable_cvterm_format = $c->config->{composable_cvterm_format};
 
@@ -10397,7 +10397,7 @@ sub drone_imagery_calculate_phenotypes_POST : Args(0) {
     my $phenotype_method = $c->req->param('method');
     my $time_cvterm_id = $c->req->param('time_cvterm_id');
     my $plot_polygons_type = $c->req->param('plot_polygons_type');
-    my @allowed_composed_cvs = split ',', $c->config->{composable_cvs};
+    my @allowed_composed_cvs = @{ CXGN::Onto->new({ schema => $schema })->composable_cvs() };
     my $composable_cvterm_delimiter = $c->config->{composable_cvterm_delimiter};
     my $composable_cvterm_format = $c->config->{composable_cvterm_format};
     my ($user_id, $user_name, $user_role) = _check_user_login($c);
@@ -11593,7 +11593,7 @@ sub drone_imagery_predict_keras_model_POST : Args(0) {
     my @aux_trait_ids = $c->req->param('aux_trait_ids[]') ? $c->req->param('aux_trait_ids[]') : ();
     my ($user_id, $user_name, $user_role) = _check_user_login($c);
 
-    my @allowed_composed_cvs = split ',', $c->config->{composable_cvs};
+    my @allowed_composed_cvs = @{ CXGN::Onto->new({ schema => $schema })->composable_cvs() };
     my $composable_cvterm_delimiter = $c->config->{composable_cvterm_delimiter};
     my $composable_cvterm_format = $c->config->{composable_cvterm_format};
 
@@ -12357,7 +12357,7 @@ sub drone_imagery_autoencoder_keras_vi_model_POST : Args(0) {
         $c->detach();
     }
 
-    my @allowed_composed_cvs = split ',', $c->config->{composable_cvs};
+    my @allowed_composed_cvs = @{ CXGN::Onto->new({ schema => $schema })->composable_cvs() };
     my $composable_cvterm_delimiter = $c->config->{composable_cvterm_delimiter};
     my $composable_cvterm_format = $c->config->{composable_cvterm_format};
 

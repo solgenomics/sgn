@@ -611,7 +611,8 @@ sub get_traits_from_component_categories: Path('/ajax/onto/get_traits_from_compo
 
   my $self = shift;
   my $c = shift;
-  my @allowed_composed_cvs = split ',', $c->config->{composable_cvs};
+  my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
+  my @allowed_composed_cvs = @{ CXGN::Onto->new({ schema => $schema })->composable_cvs() };
   my $composable_cvterm_delimiter = $c->config->{composable_cvterm_delimiter};
   my $composable_cvterm_format = $c->config->{composable_cvterm_format};
   my @object_ids = $c->req->param("object_ids[]");
@@ -627,8 +628,6 @@ sub get_traits_from_component_categories: Path('/ajax/onto/get_traits_from_compo
   my @meta_ids = $c->req->param("meta_ids[]");
 
   print STDERR "Obj ids are @object_ids\n Attr ids are @attribute_ids\n Method ids are @method_ids\n unit ids are @unit_ids\n trait ids are @trait_ids\n tod ids are @tod_ids\n toy ids are @toy_ids\n tiy ids are @tiy_ids\n gen ids are @gen_ids\n evt ids are @evt_ids\n metadata ids are @meta_ids\n";
-  my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
-
   my $traits = SGN::Model::Cvterm->get_traits_from_component_categories($schema, \@allowed_composed_cvs, $composable_cvterm_delimiter, $composable_cvterm_format, {
       object => \@object_ids,
       attribute => \@attribute_ids,

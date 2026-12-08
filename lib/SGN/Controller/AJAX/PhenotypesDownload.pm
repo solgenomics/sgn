@@ -16,6 +16,7 @@ Jeremy Edwards <jde22@cornell.edu>
 
 package SGN::Controller::AJAX::PhenotypesDownload;
 
+use CXGN::Onto;
 use Moose;
 use Try::Tiny;
 use DateTime;
@@ -123,7 +124,7 @@ sub create_phenotype_spreadsheet_POST : Args(0) {
 
     #Add postcomposed terms from selected predefined_columns
     if (scalar(@$predefined_columns)>0){
-        my @allowed_composed_cvs = split ',', $c->config->{composable_cvs};
+        my @allowed_composed_cvs = @{ CXGN::Onto->new({ schema => $schema })->composable_cvs() };
         my $composable_cvterm_delimiter = $c->config->{composable_cvterm_delimiter};
         my $composable_cvterm_format = $c->config->{composable_cvterm_format};
         my @allowed_composed_cvs_minus_trait = grep { $_ ne 'trait' } @allowed_composed_cvs;

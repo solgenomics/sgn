@@ -1,5 +1,6 @@
 package SGN::Controller::AJAX::TrialMetadata;
 
+use CXGN::Onto;
 use Moose;
 use Data::Dumper;
 use Bio::Chado::Schema;
@@ -5551,7 +5552,7 @@ sub trial_calculate_numerical_derivative : Chained('trial') PathPart('calculate_
     my @sorted_rows = sort { $a <=> $b } keys %seen_rows;
     my @sorted_cols = sort { $a <=> $b } keys %seen_cols;
 
-    my @allowed_composed_cvs = split ',', $c->config->{composable_cvs};
+    my @allowed_composed_cvs = @{ CXGN::Onto->new({ schema => $schema })->composable_cvs() };
     my $composable_cvterm_delimiter = $c->config->{composable_cvterm_delimiter};
     my $composable_cvterm_format = $c->config->{composable_cvterm_format};
 

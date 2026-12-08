@@ -4,6 +4,7 @@ use Test::More 'no_plan';
 use Data::Dumper;
 use lib 't/lib';
 use SGN::Test::Fixture;
+use CXGN::Onto;
 use CXGN::Dataset;
 use CXGN::Analysis;
 use CXGN::Analysis::AnalysisCreate;
@@ -115,7 +116,7 @@ for my $extension ("xls", "xlsx") {
 
     my $protocol = 'lme(t1~replicate + 1|germplasmName, data=mat, na.action = na.omit)';
 
-    my @allowed_composed_cvs = split ',', $t->config->{composable_cvs};
+    my @allowed_composed_cvs = @{ CXGN::Onto->new({ schema => $t->bcs_schema() })->composable_cvs() };
     my $composable_cvterm_delimiter = $t->config->{composable_cvterm_delimiter};
     my $composable_cvterm_format = $t->config->{composable_cvterm_format};
 

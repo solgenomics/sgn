@@ -2,11 +2,11 @@
 
 =head1 NAME
 
-AddCVProperty
+OverhaulCvManagement
 
 =head1 SYNOPSIS
 
-mx-run AddCVProperty [options] -H hostname -D dbname -u username [-F]
+mx-run OverhaulCvManagement [options] -H hostname -D dbname -u username [-F]
 
 this is a subclass of L<CXGN::Metadata::Dbpatch>
 see the perldoc of parent class for more details.
@@ -36,7 +36,7 @@ it under the same terms as Perl itself.
 =cut
 
 
-package AddCVProperty;
+package OverhaulCvManagement;
 
 use Moose;
 use Bio::Chado::Schema;

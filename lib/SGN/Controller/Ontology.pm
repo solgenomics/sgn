@@ -48,18 +48,13 @@ sub compose_trait : Path('/tools/compose_trait') :Args(0) {
       return;
     }
     my $variable_conf = $c->config->{composable_variables};
-    my @composable_cvs = split ",", $c->config->{composable_cvs};
-    my $dbh = $c->dbc->dbh();
     my $sp_person_id = $c->user() ? $c->user->get_object()->get_sp_person_id() : undef;
     my $onto = CXGN::Onto->new( { schema => $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado', $sp_person_id) } );
     my %html_hash;
-    foreach my $name (@composable_cvs) {
-        $name =~ s/^\s+|\s+$//g; # remove whitespace
-        if ($name eq 'time' || $name eq 'tod' || $name eq 'toy' || $name eq 'gen' || $name eq 'evt' ) {
-            print STDERR "Skipping time-related cv\n";
-            next;
-        }
-        my $cv_type = $name."_ontology";
+    foreach my $name (@{ $onto->composable_cvs() }) {
+        # time components are picked from subtrees of the time ontology by the page itself
+        next if $onto->is_time_composable_cv($name);
+        my $cv_type = $onto->composable_cv_cvtype($name);
         #print STDERR "cv_type = $cv_type\n";
 
 
@@ -110,9 +105,8 @@ sub compose_trait : Path('/tools/compose_trait') :Args(0) {
     $c->stash->{method_select} = $html_hash{'method_ontology'};
     $c->stash->{unit_select} = $html_hash{'unit_ontology'};
     $c->stash->{trait_select} = $html_hash{'trait_ontology'};
-    $c->stash->{meta_select} = $html_hash{'meta_ontology'};
+    $c->stash->{meta_select} = $html_hash{'metadata_ontology'};
 
-    $c->stash->{composable_cvs} = $c->config->{composable_cvs};
     $c->stash->{composable_cvs_allowed_combinations} = $c->config->{composable_cvs_allowed_combinations};
     $c->stash->{composable_tod_root_cvterm} = $c->config->{composable_tod_root_cvterm};
     $c->stash->{composable_toy_root_cvterm} = $c->config->{composable_toy_root_cvterm};
@@ -135,18 +129,13 @@ sub compose_treatment : Path('/tools/compose_treatment') :Args(0) {
       return;
     }
     my $variable_conf = $c->config->{composable_variables};
-    my @composable_cvs = split ",", $c->config->{composable_cvs};
-    my $dbh = $c->dbc->dbh();
     my $sp_person_id = $c->user() ? $c->user->get_object()->get_sp_person_id() : undef;
     my $onto = CXGN::Onto->new( { schema => $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado', $sp_person_id) } );
     my %html_hash;
-    foreach my $name (@composable_cvs) {
-        $name =~ s/^\s+|\s+$//g; # remove whitespace
-        if ($name eq 'time' || $name eq 'tod' || $name eq 'toy' || $name eq 'gen' || $name eq 'evt' ) {
-            print STDERR "Skipping time-related cv\n";
-            next;
-        }
-        my $cv_type = $name."_ontology";
+    foreach my $name (@{ $onto->composable_cvs() }) {
+        # time components are picked from subtrees of the time ontology by the page itself
+        next if $onto->is_time_composable_cv($name);
+        my $cv_type = $onto->composable_cv_cvtype($name);
         #print STDERR "cv_type = $cv_type\n";
 
 
@@ -197,9 +186,8 @@ sub compose_treatment : Path('/tools/compose_treatment') :Args(0) {
     $c->stash->{method_select} = $html_hash{'method_ontology'};
     $c->stash->{unit_select} = $html_hash{'unit_ontology'};
     $c->stash->{treatment_select} = $html_hash{'experiment_treatment_ontology'};
-    $c->stash->{meta_select} = $html_hash{'meta_ontology'};
+    $c->stash->{meta_select} = $html_hash{'metadata_ontology'};
 
-    $c->stash->{composable_cvs} = $c->config->{composable_cvs};
     $c->stash->{composable_cvs_allowed_combinations} = $c->config->{composable_cvs_allowed_combinations};
     $c->stash->{composable_tod_root_cvterm} = $c->config->{composable_tod_root_cvterm};
     $c->stash->{composable_toy_root_cvterm} = $c->config->{composable_toy_root_cvterm};
