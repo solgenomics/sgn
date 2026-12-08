@@ -1588,6 +1588,34 @@ sub get_pedigree_rows {
     return $pedigree_rows;
 }
 
+=head2 parent_cycle_error($schema, $child_id, $parent_id, $child_name, $parent_name)
+
+Inside the writer's transaction, check whether the proposed parent already
+descends from the child. UNION visits each ancestor only once, even in legacy cycles.
+
+=cut
+
+sub parent_cycle_error {
+    my ($class, $schema, $child_id, $parent_id, $child_name, $parent_name) = @_;
+    return "$child_name cannot be its own parent" if $child_id == $parent_id;
+    my $error = "$parent_name descends from $child_name and cannot be its parent";
+
+    my ($found) = $schema->storage->dbh->selectrow_array(q{
+        WITH RECURSIVE ancestors(stock_id) AS (
+            SELECT ?::integer
+            UNION
+            SELECT r.subject_id FROM ancestors a
+            JOIN stock_relationship r ON r.object_id = a.stock_id
+            WHERE r.type_id IN (
+                SELECT t.cvterm_id FROM cvterm t JOIN cv USING (cv_id)
+                WHERE cv.name = 'stock_relationship' AND t.name IN ('female_parent', 'male_parent')
+            )
+        )
+        SELECT stock_id FROM ancestors WHERE stock_id = ? LIMIT 1
+    }, undef, $parent_id, $child_id);
+    return defined($found) ? $error : undef;
+}
+
 =head1 add_parent()
 
 =cut
@@ -1642,23 +1670,23 @@ sub add_parent {
 	return $error;
     }
 
-    my $new_row = $self->schema()->resultset("Stock::StockRelationship")->new(
-	{
-	    subject_id => $parent->stock_id,
-	    object_id  => $self->stock_id,
-	    type_id    => $type_id_row,
-	    value => $cross_type
-	});
-
     eval {
-	$new_row->insert();
+        $error = $self->schema()->txn_do(sub {
+            my $cycle_error = CXGN::Stock->parent_cycle_error($self->schema(), $self->stock_id(),
+                $parent->stock_id(), $self->uniquename(), $parent->uniquename());
+            return $cycle_error if $cycle_error;
+            $self->schema()->resultset("Stock::StockRelationship")->create({
+                subject_id => $parent->stock_id,
+                object_id  => $self->stock_id,
+                type_id    => $type_id_row,
+                value      => $cross_type,
+            });
+            return;
+        });
     };
 
     if ($@) {
 	$error = "An error occurred: $@";
-    }
-    else {
-	$error = undef;
     }
     return $error;
 }
