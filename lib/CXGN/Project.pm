@@ -9,7 +9,7 @@ CXGN::Project is the root object for information stored in the project table, su
 
 It should rarely be necessary to be instantiated on its own. Use the CXGN::Trial factory object to generate the appropriate object from a project_id.
 
-=head1 SYNOPSYS
+=head1 SYNOPSIS
 
  my $project = CXGN::Project->new( { bcs_schema => $schema, trial_id => $trial_id });
  $trial->set_description("yield trial with promising varieties");
@@ -1281,6 +1281,38 @@ sub remove_harvest_date {
 }
 
 
+=head2 accessors get_second_harvest_date(), set_second_harvest_date(), remove_second_harvest_date()
+
+Store a second harvest date independently of the primary harvest date, using
+the same calendar format.
+
+=cut
+
+sub get_second_harvest_date {
+    my $self = shift;
+    my $value = $self->_get_projectprop('project_second_harvest_date');
+    return unless $value;
+    return CXGN::Calendar->new({})->display_start_date($value);
+}
+
+sub set_second_harvest_date {
+    my ($self, $date) = @_;
+    my $event = CXGN::Calendar->new({})->check_value_format($date);
+    die "Invalid second harvest date: $date\n" unless $event;
+    $self->_set_projectprop('project_second_harvest_date', $event);
+}
+
+sub remove_second_harvest_date {
+    my $self = shift;
+    my $cvterm = SGN::Model::Cvterm->get_cvterm_row(
+        $self->bcs_schema, 'project_second_harvest_date', 'project_property'
+    );
+    $self->bcs_schema->resultset('Project::Projectprop')->search({
+        project_id => $self->get_trial_id(),
+        type_id => $cvterm->cvterm_id(),
+    })->delete();
+}
+
 =head2 accessors get_planting_date(), set_planting_date()
 
  Usage:
@@ -2006,6 +2038,22 @@ sub set_field_size {
     $self->_set_projectprop('field_size', $value);
 }
 
+=head2 accessors get_field_number(), set_field_number()
+
+Store the trial's field identifier as text, preserving leading zeroes and letters.
+
+=cut
+
+sub get_field_number {
+    my $self = shift;
+    return $self->_get_projectprop('field_number');
+}
+
+sub set_field_number {
+    my ($self, $value) = @_;
+    $self->_set_projectprop('field_number', $value);
+}
+
 =head2 accessors get_additional_info(), set_additional_info()
 
  Usage: For field trials, this stores brapi additional information
@@ -2589,7 +2637,7 @@ sub add_management_factor {
     });
 
     if ($mf_rs) {
-        my $management_regime = decode_json($mf_rs->value());
+        my $management_regime = decode_stored_json($mf_rs->value());
         push @{$management_regime}, $management_factor;
         $management_regime = encode_json($management_regime);
         $mf_rs->update({
@@ -2614,7 +2662,7 @@ sub get_management_regime {
     });
 
     if ($mf_rs) {
-        my $management_regime = decode_json($mf_rs->value());
+        my $management_regime = decode_stored_json($mf_rs->value());
         return $management_regime;
     } else {
         return "";
@@ -2632,7 +2680,7 @@ sub remove_management_factor {
     });
 
     if ($mf_rs) {
-        my $management_regime = decode_json($mf_rs->value());
+        my $management_regime = decode_stored_json($mf_rs->value());
         $management_regime = [grep {
             !($_->{type} eq $management_factor->{type} &&
             $_->{schedule} eq $management_factor->{schedule} && 
@@ -3102,12 +3150,14 @@ sub get_traits_assayed {
 
     my $traits_assayed_h = $dbh->prepare($q);
     my $component_h = $dbh->prepare($component_q);
+    # DBD::Pg returns SQL-generated JSON as characters, not UTF-8 octets.
+    my $component_json = JSON->new;
 
     $traits_assayed_h->execute($self->get_trial_id());
     while (my ($trait_name, $trait_id, $imaging_project_id, $imaging_project_name, $count) = $traits_assayed_h->fetchrow_array()) {
         $component_h->execute($contains_relationship_cvterm_id, $trait_id);
         my ($component_terms) = $component_h->fetchrow_array();
-        $component_terms = decode_json $component_terms;
+        $component_terms = $component_json->decode($component_terms);
         if ($contains_composable_cv_type) {
             my $has_composable_cv_type = 0;
             foreach (@$component_terms) {
@@ -5417,17 +5467,24 @@ sub get_plots {
 sub get_observation_units_direct {
     my $self = shift;
     my $stock_type = shift;
+    # Accept several types so callers can resolve all levels in one query.
+    my @stock_types = ref($stock_type) eq 'ARRAY' ? @$stock_type : ($stock_type);
+    return [] unless @stock_types;
     # my $nd_experiment_types = shift || ['field_layout','treatment_experiment','genotyping_layout'];
     my $schema = $self->bcs_schema;
     my @obs;
-    my $obs_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($schema, $stock_type, "stock_type")->cvterm_id();
+    my @obs_cvterm_ids = map {
+        SGN::Model::Cvterm->get_cvterm_row($schema, $_, "stock_type")->cvterm_id()
+    } @stock_types;
     # my @nd_experiment_type_ids;
     # foreach (@$nd_experiment_types) {
     #     push @nd_experiment_type_ids, SGN::Model::Cvterm->get_cvterm_row($schema, $_, "experiment_type")->cvterm_id();
     # }
-    my $q = "SELECT stock.uniquename, stock.stock_id FROM stock JOIN nd_experiment_stock USING(stock_id) JOIN nd_experiment_project USING(nd_experiment_id) WHERE project_id=? AND stock.type_id=? ORDER BY stock.uniquename ASC;";
+    my $type_placeholders = join(',', ('?') x @obs_cvterm_ids);
+    my $distinct = ref($stock_type) eq 'ARRAY' ? 'DISTINCT ' : '';
+    my $q = "SELECT ${distinct}stock.uniquename, stock.stock_id FROM stock JOIN nd_experiment_stock USING(stock_id) JOIN nd_experiment_project USING(nd_experiment_id) WHERE project_id=? AND stock.type_id IN ($type_placeholders) ORDER BY stock.uniquename ASC;";
     my $h = $schema->storage->dbh()->prepare($q);
-    $h->execute($self->get_trial_id(), $obs_cvterm_id);
+    $h->execute($self->get_trial_id(), @obs_cvterm_ids);
     while (my ($uniquename, $stock_id) = $h->fetchrow_array()) {
         push @obs, [$stock_id, $uniquename];
     }
@@ -5672,7 +5729,7 @@ sub get_treatments {
 
 =cut
 
-sub get_treatment_projects { #WARNING: THIS FUNCTION IS DEPRECATD AND SHOULD NOT BE USED
+sub get_treatment_projects { #WARNING: THIS FUNCTION IS DEPRECATED AND SHOULD NOT BE USED
     my $self = shift;
 
     my @plants;
@@ -5691,7 +5748,7 @@ sub get_treatment_projects { #WARNING: THIS FUNCTION IS DEPRECATD AND SHOULD NOT
 =head2 get_trial_contacts
 
  Usage:        my $contacts = $t->get_trial_contacts();
- Desc:         Returns an arrayref of hashrefs that contain all sp_person info fpr sp_person_ids saved as projectprops to this trial
+ Desc:         Returns an arrayref of hashrefs that contain all sp_person info for sp_person_ids saved as projectprops to this trial
  Ret:          an arrayref containing
                { sp_person_id => 1, salutation => 'Mr.', first_name => 'joe', last_name => 'doe', email => 'j@d.com' }
  Args:         none
@@ -6330,6 +6387,13 @@ sub update_metadata {
             if ($details->{harvest_date} eq 'remove') { $self->remove_harvest_date($self->get_harvest_date()); }
             else { $self->set_harvest_date($details->{harvest_date}); }
         }
+        if (exists $details->{second_harvest_date}) {
+            if (!defined $details->{second_harvest_date} || $details->{second_harvest_date} eq '' || $details->{second_harvest_date} eq 'remove') {
+                $self->remove_second_harvest_date();
+            }
+            else { $self->set_second_harvest_date($details->{second_harvest_date}); }
+        }
+        if (exists $details->{field_number}) { $self->set_field_number($details->{field_number}); }
         if ($details->{description}) { $self->set_description($details->{description}); }
         if ($details->{field_size}) { $self->set_field_size($details->{field_size}); }
         if ($details->{plot_width}) { $self->set_plot_width($details->{plot_width}); }
