@@ -32,6 +32,7 @@ my $schema = $f->bcs_schema;
 my $user;
 
 
+## no critic (Modules::RequireFilenameMatchesPackage)
 my $person =  bless {
     count => 0,
 }, do {
