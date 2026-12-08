@@ -141,7 +141,11 @@ sub create_names {
             }
         }
         if ($use_separator == 1) {
-            $new_name = join("_", @all_name_components).$incremented_number;
+            if ($serial_number_type eq 'breeding_program') {
+                $new_name = join("_", @all_name_components).$incremented_number;
+            } else {
+                $new_name = join("_", @all_name_components). "_". $incremented_number;
+            }
         } else {
             $new_name = join("", @all_name_components).$incremented_number;
         }
