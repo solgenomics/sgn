@@ -195,19 +195,34 @@ my $transformation_controls = $transformation_obj->get_transformation_controls()
 my $control_name = $transformation_controls->[0]->[1];
 is ($control_name, 'UG1TTC');
 
-#test adding transformants (accessions)
+#test adding transformants (accessions) for UG1TT1
 my $source_info_hash = {};
 $source_info_hash->{'breedingProgram'} = 'test';
 $source_info_hash->{'transformationProject'} = 'transformation_project_1';
 $source_info_hash->{'transformationID'} = 'UG1TT1';
 $source_info_hash->{'vectorConstruct'} = 'TT1';
-$source_info_hash->{'plantMaterial'} = 'UGd120001';
+$source_info_hash->{'plantMaterial'} = 'UG120001';
 my $source_info_string = encode_json $source_info_hash;
 
 $mech->post_ok('http://localhost:3010/ajax/transformation/add_transformants', [ 'program_name' => 'test', 'program_id' => $breeding_program_id, 'transformation_stock_id' => $transformation_stock_id, 'new_name_count' => 2, 'source_info' => $source_info_string, 'name_format' => 'bti_transformant_names']);
 
 $response = decode_json $mech->content;
 is($response->{'success'}, '1');
+
+#test adding transformants (accessions) for control UG1TTC
+my $control_source_info_hash = {};
+$control_source_info_hash->{'breedingProgram'} = 'test';
+$control_source_info_hash->{'transformationProject'} = 'transformation_project_1';
+$control_source_info_hash->{'transformationID'} = 'UG1TTC';
+$control_source_info_hash->{'vectorConstruct'} = 'TTC';
+$control_source_info_hash->{'plantMaterial'} = 'UG120001';
+my $control_source_info_string = encode_json $control_source_info_hash;
+
+$mech->post_ok('http://localhost:3010/ajax/transformation/add_transformants', [ 'program_name' => 'test', 'program_id' => $breeding_program_id, 'transformation_stock_id' => $control_transformation_stock_id, 'new_name_count' => 2, 'source_info' => $control_source_info_string, 'name_format' => 'bti_transformant_names']);
+
+$response = decode_json $mech->content;
+is($response->{'success'}, '1');
+
 
 #retrieving transformation info
 $mech->post_ok("http://localhost:3010/ajax/transformation/active_transformations_in_project/$project_id");
@@ -217,14 +232,30 @@ my $transformation = $response->{'data'};
 my $transformation_id_count = scalar(@$transformation);
 is($transformation_id_count, '2');
 
+#transformants of UG1TT1
 $mech->post_ok("http://localhost:3010/ajax/transformation/transformants/$transformation_stock_id");
 
 $response = decode_json $mech->content;
 my $transformants = $response->{'data'};
 my $transformant_count = scalar(@$transformants);
 is($transformant_count, '2');
-my $transformant = $transformants->[0];
-my $transformant_stock_id = $transformant->{transformant_id};
+my $transformant1 = $transformants->[0];
+my $transformant2 = $transformants->[1];
+my $transformant1_stock_id = $transformant1->{transformant_id};
+is($transformant1->{transformant_name}, 'UG1TT1_TT1_BTI_1');
+is($transformant2->{transformant_name}, 'UG1TT1_TT1_BTI_2');
+
+#transformants of UG1TTC
+$mech->post_ok("http://localhost:3010/ajax/transformation/transformants/$control_transformation_stock_id");
+
+$response = decode_json $mech->content;
+my $control_transformants = $response->{'data'};
+my $control_transformant_count = scalar(@$control_transformants);
+is($control_transformant_count, '2');
+my $control_transformant1 = $control_transformants->[0];
+my $control_transformant2 = $control_transformants->[1];
+is($control_transformant1->{transformant_name}, 'UG1TTC_TTC_BTI_1');
+is($control_transformant2->{transformant_name}, 'UG1TTC_TTC_BTI_2');
 
 #retrieving related accessions for vector page
 $mech->get_ok("http://localhost:3010/stock/$vector_stock_id/datatables/vector_related_accessions");
@@ -287,7 +318,7 @@ is($relative_expression_data_2->{'number_of_replicates'}, 2);
 is($relative_expression_data_2->{'stdevp'}, 0.000141);
 
 #obsolete a transformant
-$mech->get_ok('http://localhost:3010/stock/obsolete?stock_id='.$transformant_stock_id.'&is_obsolete=1'.'&obsolete_note="test"');
+$mech->get_ok('http://localhost:3010/stock/obsolete?stock_id='.$transformant1_stock_id.'&is_obsolete=1'.'&obsolete_note="test"');
 $response = decode_json $mech->content;
 is($response->{'success'}, '1');
 
@@ -465,6 +496,12 @@ my $transformation_obj_1 = CXGN::Transformation::Transformation->new({schema=>$s
 my $result_1 = $transformation_obj_1->transformants();
 foreach my $transformant_1 (@$result_1) {
     push @all_new_stocks, $transformant_1->[0];
+}
+
+my $transformation_obj_2 = CXGN::Transformation::Transformation->new({schema=>$schema, dbh=>$dbh, transformation_stock_id=>$control_transformation_stock_id});
+my $result_2 = $transformation_obj_2->transformants();
+foreach my $transformant_2 (@$result_2) {
+    push @all_new_stocks, $transformant_2->[0];
 }
 
 #print STDERR "ALL NEW STOCKS =".Dumper(\@all_new_stocks)."\n";
