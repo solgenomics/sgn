@@ -20,6 +20,14 @@ Where several trait ontologies share a db, it keeps only the one with the
 lowest cv_id as a trait ontology. It then makes the first trait ontology
 (lowest cv_id) the default trait ontology, by setting the value of its
 trait_ontology cvprop to 'default'.
+Finally, it splits the composable parts of the time ontology into cvs of their
+own: the subtrees under 'time of year', 'time of day', 'time in years',
+'generation' and 'Event relations' move to the new cvs time_of_year,
+time_of_day, time_in_years, generation and event_relations, which are assigned
+the new composable cvtypes toy_ontology, tod_ontology, tiy_ontology,
+gen_ontology and evt_ontology. Only terms in the time ontology are moved; where
+one of these root terms belongs to another ontology, that ontology's cv is given
+the cvtype instead.
 This subclass uses L<Moose>. The parent class uses L<MooseX::Runnable>
 
 =head1 AUTHOR
@@ -45,7 +53,7 @@ extends 'CXGN::Metadata::Dbpatch';
 
 
 has '+description' => ( default => <<'' );
-This patch adds the 'cv_property' cv with the 'cv_visible' and 'cv_editable' cvterms, keeps one trait ontology per db, and makes the first trait ontology the default
+This patch adds the 'cv_property' cv with the 'cv_visible' and 'cv_editable' cvterms, keeps one trait ontology per db, makes the first trait ontology the default, and splits the time ontology into the toy, tod, tiy, gen and evt composable cvs
 
 has '+prereq' => (
     default => sub {
@@ -198,6 +206,10 @@ AND NOT EXISTS (
       AND cp.value = 'default'
 )
 EOSQL
+
+        # Step 6: Split the time ontology's composable subtrees into cvs of their own.
+        print STDERR "SPLITTING THE TIME ONTOLOGY INTO COMPOSABLE CVS...\n";
+        _split_time_ontology($schema, $dbh, $visible_id, $editable_id);
     };
 
     try {
@@ -207,6 +219,144 @@ EOSQL
     };
 
     print "You're done!\n";
+}
+
+# The composable parts of the time ontology: each gets a composable cvtype and a cv of its own,
+# holding the subtree under the root term with this exact name. Moved in this order, so a term
+# under two of these roots goes with the first.
+my @TIME_SPLITS = (
+    { cvtype => 'toy_ontology', cv => 'time_of_year',    root => 'time of year' },
+    { cvtype => 'tod_ontology', cv => 'time_of_day',     root => 'time of day' },
+    { cvtype => 'tiy_ontology', cv => 'time_in_years',   root => 'time in years' },
+    { cvtype => 'gen_ontology', cv => 'generation',      root => 'generation' },
+    { cvtype => 'evt_ontology', cv => 'event_relations', root => 'Event relations' },
+);
+
+# For each entry of @TIME_SPLITS:
+#  - adds the cvtype to the composable_cvtypes cv.
+#  - if the root term is in the time ontology (the cv(s) with the time_ontology cvprop), creates
+#    the new cv and moves the root and every term below it into it. "Below" follows
+#    cvterm_relationship (subject is the child), only through terms in the root's own cv, so
+#    terms of other ontologies are never moved. The new cv gets the cv_visible and cv_editable
+#    cvprops of the time ontology, and cvtermpath rows between moved terms follow them.
+#  - if the root term is not in the time ontology but is in exactly one other cv, that cv is left
+#    as it is (its terms keep their cv) and is given the cvtype, unless it already has another
+#    composable cvtype.
+#  - otherwise (no root term, or no usable cv for it), creates the new cv empty and gives it the
+#    cvtype, so a curator can fill or reassign it.
+# Safe to run again: a root moved by an earlier run is found in its new cv, which is kept.
+sub _split_time_ontology {
+    my ($schema, $dbh, $visible_id, $editable_id) = @_;
+
+    my $composable_cv = $schema->resultset('Cv::Cv')->find_or_create({ name => 'composable_cvtypes' });
+
+    my $time_cv_ids = $dbh->selectcol_arrayref(<<'EOSQL');
+SELECT DISTINCT cp.cv_id
+FROM cvprop cp
+JOIN cvterm type ON type.cvterm_id = cp.type_id
+JOIN cv type_cv ON type_cv.cv_id = type.cv_id
+WHERE type_cv.name = 'composable_cvtypes' AND type.name = 'time_ontology'
+EOSQL
+    my %is_time_cv = map { $_ => 1 } @$time_cv_ids;
+    print STDERR "TIME ONTOLOGY CV(S): ".(@$time_cv_ids ? join(', ', @$time_cv_ids) : 'none')."\n";
+
+    foreach my $split (@TIME_SPLITS) {
+        my ($cvtype_name, $cv_name, $root_name) = @$split{qw(cvtype cv root)};
+
+        # Same db and accession pattern as the other composable cvtypes (db 'null', accession = name).
+        my $cvtype = $schema->resultset('Cv::Cvterm')->create_with({
+            name   => $cvtype_name,
+            cv     => $composable_cv,
+            db     => 'null',
+            dbxref => $cvtype_name,
+        });
+        my $cvtype_id = $cvtype->cvterm_id;
+
+        my $roots = $dbh->selectall_arrayref(
+            "SELECT cvterm_id, cv_id FROM cvterm WHERE name = ? AND is_obsolete = 0 AND is_relationshiptype = 0 ORDER BY cvterm_id",
+            { Slice => {} }, $root_name
+        );
+        my @time_roots  = grep {  $is_time_cv{ $_->{cv_id} } } @$roots;
+        my @other_roots = grep { !$is_time_cv{ $_->{cv_id} } } @$roots;
+        my %other_cv_ids = map { $_->{cv_id} => 1 } @other_roots;
+
+        my $target_cv_id;
+
+        if (@time_roots) {
+            my $root = $time_roots[0];
+            my $source_cv_id = $root->{cv_id};
+            my $cv = $schema->resultset('Cv::Cv')->find_or_create({ name => $cv_name });
+            $target_cv_id = $cv->cv_id;
+
+            my $subtree = $dbh->selectcol_arrayref(<<'EOSQL', undef, $root->{cvterm_id}, $source_cv_id);
+WITH RECURSIVE subtree(cvterm_id) AS (
+    SELECT ?::int
+  UNION
+    SELECT r.subject_id
+    FROM subtree
+    JOIN cvterm_relationship r ON r.object_id = subtree.cvterm_id
+    JOIN cvterm child ON child.cvterm_id = r.subject_id
+    WHERE child.cv_id = ?
+)
+SELECT cvterm_id FROM subtree
+EOSQL
+
+            my $ids = join(',', map { int } @$subtree);
+            my $moved = $dbh->do("UPDATE cvterm SET cv_id = ? WHERE cvterm_id IN ($ids)", undef, $target_cv_id);
+            my $paths = $dbh->do(
+                "UPDATE cvtermpath SET cv_id = ? WHERE cv_id = ? AND subject_id IN ($ids) AND object_id IN ($ids)",
+                undef, $target_cv_id, $source_cv_id
+            );
+            print STDERR "MOVED ".($moved + 0)." TERM(S) UNDER '$root_name' FROM CV $source_cv_id TO $cv_name ($target_cv_id), AND ".($paths + 0)." CVTERMPATH ROW(S).\n";
+
+            # The new cv is shown and edited like the time ontology it came from.
+            $dbh->do(<<'EOSQL', undef, $target_cv_id, $source_cv_id, $visible_id, $editable_id, $target_cv_id);
+INSERT INTO cvprop (cv_id, type_id, value, rank)
+SELECT ?, source.type_id, source.value, source.rank
+FROM cvprop source
+WHERE source.cv_id = ? AND source.type_id IN (?, ?)
+  AND NOT EXISTS (
+    SELECT 1 FROM cvprop existing
+    WHERE existing.cv_id = ? AND existing.type_id = source.type_id
+  )
+EOSQL
+        }
+        elsif (keys %other_cv_ids == 1) {
+            my ($other_cv_id) = keys %other_cv_ids;
+            my ($other_cvtype) = $dbh->selectrow_array(<<'EOSQL', undef, $other_cv_id, $cvtype_id);
+SELECT type.name
+FROM cvprop cp
+JOIN cvterm type ON type.cvterm_id = cp.type_id
+JOIN cv type_cv ON type_cv.cv_id = type.cv_id
+WHERE type_cv.name = 'composable_cvtypes' AND cp.cv_id = ? AND cp.type_id <> ?
+LIMIT 1
+EOSQL
+            if ($other_cvtype) {
+                print STDERR "'$root_name' IS IN CV $other_cv_id, WHICH IS ALREADY THE $other_cvtype; NOT USING IT FOR $cvtype_name.\n";
+            } else {
+                $target_cv_id = $other_cv_id;
+                print STDERR "'$root_name' IS NOT IN THE TIME ONTOLOGY; USING ITS CV $other_cv_id FOR $cvtype_name WITHOUT MOVING ANY TERMS.\n";
+            }
+        }
+        else {
+            print STDERR (@other_roots
+                ? "'$root_name' IS IN SEVERAL CVS OUTSIDE THE TIME ONTOLOGY; NOT USING ANY OF THEM FOR $cvtype_name.\n"
+                : "NO '$root_name' TERM FOUND.\n");
+        }
+
+        if (!defined $target_cv_id) {
+            $target_cv_id = $schema->resultset('Cv::Cv')->find_or_create({ name => $cv_name })->cv_id;
+            print STDERR "USING CV $cv_name ($target_cv_id) FOR $cvtype_name.\n";
+        }
+
+        # Only one cv per (non-trait) composable cvtype.
+        $dbh->do("DELETE FROM cvprop WHERE type_id = ? AND cv_id <> ?", undef, $cvtype_id, $target_cv_id);
+        $dbh->do(<<'EOSQL', undef, $target_cv_id, $cvtype_id, $target_cv_id, $cvtype_id);
+INSERT INTO cvprop (cv_id, type_id)
+SELECT ?, ?
+WHERE NOT EXISTS (SELECT 1 FROM cvprop WHERE cv_id = ? AND type_id = ?)
+EOSQL
+    }
 }
 
 

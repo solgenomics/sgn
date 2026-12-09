@@ -1837,8 +1837,7 @@ sub perform_drone_imagery_analytics {
             }
         close($Fp_cv5_2);
 
-        my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-        my $h_time = $schema->storage->dbh()->prepare($q_time);
+        my $time_onto = CXGN::Onto->new({ schema => $schema });
 
         $yhat_residual_tempfile = $tmp_stats_dir."/yhat_residual";
         open(my $fh_yhat_res, '<', $yhat_residual_tempfile) or die "Could not open file '$yhat_residual_tempfile' $!";
@@ -1945,16 +1944,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_blup = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
                 $rr_unique_traits{$time_term_string_blup}++;
 
@@ -2005,16 +1995,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_pe = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $trait_to_time_map{$time_term_string_pe} = $time_rescaled;
@@ -5526,8 +5507,7 @@ sub perform_drone_imagery_analytics {
             }
         close($Fp_cv5_2);
 
-        my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-        my $h_time = $schema->storage->dbh()->prepare($q_time);
+        my $time_onto = CXGN::Onto->new({ schema => $schema });
 
         $yhat_residual_tempfile = $tmp_stats_dir."/yhat_residual";
         open(my $fh_yhat_res, '<', $yhat_residual_tempfile) or die "Could not open file '$yhat_residual_tempfile' $!";
@@ -5631,16 +5611,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_blup = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_data_altered->{$accession_name}->{$time_term_string_blup} = [$value, $timestamp, $user_name, '', ''];
@@ -5687,16 +5658,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_pe = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_pe_data_altered->{$plot_name}->{$time_term_string_pe} = [$value, $timestamp, $user_name, '', ''];
@@ -8700,8 +8662,7 @@ sub perform_drone_imagery_analytics {
             }
         close($Fp_cv5_2);
 
-        my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-        my $h_time = $schema->storage->dbh()->prepare($q_time);
+        my $time_onto = CXGN::Onto->new({ schema => $schema });
 
         $yhat_residual_tempfile = $tmp_stats_dir."/yhat_residual";
         open(my $fh_yhat_res, '<', $yhat_residual_tempfile) or die "Could not open file '$yhat_residual_tempfile' $!";
@@ -8805,16 +8766,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_blup = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_data_altered_env->{$accession_name}->{$time_term_string_blup} = [$value, $timestamp, $user_name, '', ''];
@@ -8861,16 +8813,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_pe = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_pe_data_altered_env->{$plot_name}->{$time_term_string_pe} = [$value, $timestamp, $user_name, '', ''];
@@ -11863,8 +11806,7 @@ sub perform_drone_imagery_analytics {
             }
         close($Fp_cv5_2);
 
-        my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-        my $h_time = $schema->storage->dbh()->prepare($q_time);
+        my $time_onto = CXGN::Onto->new({ schema => $schema });
 
         $yhat_residual_tempfile = $tmp_stats_dir."/yhat_residual";
         open(my $fh_yhat_res, '<', $yhat_residual_tempfile) or die "Could not open file '$yhat_residual_tempfile' $!";
@@ -11968,16 +11910,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_blup = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_data_altered_env_2->{$accession_name}->{$time_term_string_blup} = [$value, $timestamp, $user_name, '', ''];
@@ -12024,16 +11957,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_pe = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_pe_data_altered_env_2->{$plot_name}->{$time_term_string_pe} = [$value, $timestamp, $user_name, '', ''];
@@ -15028,8 +14952,7 @@ sub perform_drone_imagery_analytics {
             }
         close($Fp_cv5_2);
 
-        my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-        my $h_time = $schema->storage->dbh()->prepare($q_time);
+        my $time_onto = CXGN::Onto->new({ schema => $schema });
 
         $yhat_residual_tempfile = $tmp_stats_dir."/yhat_residual";
         open(my $fh_yhat_res, '<', $yhat_residual_tempfile) or die "Could not open file '$yhat_residual_tempfile' $!";
@@ -15133,16 +15056,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_blup = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_data_altered_env_3->{$accession_name}->{$time_term_string_blup} = [$value, $timestamp, $user_name, '', ''];
@@ -15189,16 +15103,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_pe = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_pe_data_altered_env_3->{$plot_name}->{$time_term_string_pe} = [$value, $timestamp, $user_name, '', ''];
@@ -18190,8 +18095,7 @@ sub perform_drone_imagery_analytics {
             }
         close($Fp_cv5_2);
 
-        my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-        my $h_time = $schema->storage->dbh()->prepare($q_time);
+        my $time_onto = CXGN::Onto->new({ schema => $schema });
 
         $yhat_residual_tempfile = $tmp_stats_dir."/yhat_residual";
         open(my $fh_yhat_res, '<', $yhat_residual_tempfile) or die "Could not open file '$yhat_residual_tempfile' $!";
@@ -18295,16 +18199,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_blup = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_data_altered_env_4->{$accession_name}->{$time_term_string_blup} = [$value, $timestamp, $user_name, '', ''];
@@ -18351,16 +18246,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_pe = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_pe_data_altered_env_4->{$plot_name}->{$time_term_string_pe} = [$value, $timestamp, $user_name, '', ''];
@@ -21323,8 +21209,7 @@ sub perform_drone_imagery_analytics {
             }
         close($Fp_cv5_2);
 
-        my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-        my $h_time = $schema->storage->dbh()->prepare($q_time);
+        my $time_onto = CXGN::Onto->new({ schema => $schema });
 
         $yhat_residual_tempfile = $tmp_stats_dir."/yhat_residual";
         open(my $fh_yhat_res, '<', $yhat_residual_tempfile) or die "Could not open file '$yhat_residual_tempfile' $!";
@@ -21428,16 +21313,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_blup = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_data_altered_env_5->{$accession_name}->{$time_term_string_blup} = [$value, $timestamp, $user_name, '', ''];
@@ -21484,16 +21360,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_pe = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_pe_data_altered_env_5->{$plot_name}->{$time_term_string_pe} = [$value, $timestamp, $user_name, '', ''];
@@ -24509,8 +24376,7 @@ sub perform_drone_imagery_analytics {
             }
         close($Fp_cv5_2);
 
-        my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-        my $h_time = $schema->storage->dbh()->prepare($q_time);
+        my $time_onto = CXGN::Onto->new({ schema => $schema });
 
         $yhat_residual_tempfile = $tmp_stats_dir."/yhat_residual";
         open(my $fh_yhat_res, '<', $yhat_residual_tempfile) or die "Could not open file '$yhat_residual_tempfile' $!";
@@ -24614,16 +24480,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_blup = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_data_altered_env_6->{$accession_name}->{$time_term_string_blup} = [$value, $timestamp, $user_name, '', ''];
@@ -24670,16 +24527,7 @@ sub perform_drone_imagery_analytics {
                 elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                     $time_term_string = "day $time_rescaled"
                 }
-                $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                if (!$time_cvterm_id) {
-                    my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                       name => $time_term_string,
-                       cv => 'cxgn_time_ontology'
-                    });
-                    $time_cvterm_id = $new_time_term->cvterm_id();
-                }
+                my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                 my $time_term_string_pe = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
 
                 $result_blup_pe_data_altered_env_6->{$plot_name}->{$time_term_string_pe} = [$value, $timestamp, $user_name, '', ''];

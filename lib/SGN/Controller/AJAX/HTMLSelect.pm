@@ -1644,7 +1644,14 @@ sub get_trait_components_select : Path('/ajax/html/select/trait_components') Arg
   my $dbh = $c->dbc->dbh();
   my $sp_person_id = $c->user() ? $c->user->get_object()->get_sp_person_id() : undef;
   my $onto = CXGN::Onto->new( { schema => $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado', $sp_person_id) } );
-  my @components = $onto->get_terms($cv_id);
+  # the composer pages send their component's short name (e.g. 'trait'); trait and
+  # treatment components list variables when composable_variables is set, as the
+  # pages do for a component with only one cv
+  my $component = $c->req->param('component') || '';
+  my $cv_type = $component ? $onto->composable_cv_cvtype($component) : undef;
+  my $variables = $cv_type && ($cv_type eq 'trait_ontology' || $cv_type eq 'experiment_treatment_ontology')
+      && ($c->config->{composable_variables} // 0) == 1;
+  my @components = $variables ? $onto->get_variables($cv_id) : $onto->get_terms($cv_id);
   #print STDERR Dumper \@components;
   if ($default) { unshift @components, [ '', $default ]; }
 

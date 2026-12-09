@@ -52,52 +52,9 @@ sub compose_trait : Path('/tools/compose_trait') :Args(0) {
     my $onto = CXGN::Onto->new( { schema => $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado', $sp_person_id) } );
     my %html_hash;
     foreach my $name (@{ $onto->composable_cvs() }) {
-        # time components are picked from subtrees of the time ontology by the page itself
+        # the page fills the time panels itself, from the children of their root terms
         next if $onto->is_time_composable_cv($name);
-        my $cv_type = $onto->composable_cv_cvtype($name);
-        #print STDERR "cv_type = $cv_type\n";
-
-
-        my @root_nodes = $onto->get_root_nodes($cv_type);
-        #print STDERR Dumper \@root_nodes;
-        if (scalar @root_nodes > 1) {
-            #create simple selectbox of root_nodes
-            my $id = $name."_root_select";
-            my $name = $name."_root_select";
-            my $html = simple_selectbox_html(
-               name => $name,
-               id => $id,
-               choices => \@root_nodes,
-               class   => "form-control",
-               size => '10',
-               default => 'Pick an Ontology'
-            );
-            #put html in hash
-            $html_hash{$cv_type} = $html;
-        }
-        else {
-            my $cv_id = $root_nodes[0][0];
-            my @components;
-            if ($name eq 'trait' && $variable_conf == 1) {
-                @components = $onto->get_variables($cv_id);
-            } else {
-                @components = $onto->get_terms($cv_id);
-            }
-            my $id = $name."_select";
-            my $name = $name."_select";
-            my $default = 0;
-            if ($default) { unshift @components, [ '', $default ]; }
-
-            my $html = simple_selectbox_html(
-                name => $name,
-                multiple => 1,
-                id => $id,
-                choices => \@components,
-                size => '10'
-            );
-           #put html in hash
-           $html_hash{$cv_type} = $html;
-        }
+        $html_hash{ $onto->composable_cv_cvtype($name) } = _component_select_html($onto, $name, $variable_conf, 'trait');
     }
 
     $c->stash->{object_select} = $html_hash{'object_ontology'};
@@ -108,12 +65,10 @@ sub compose_trait : Path('/tools/compose_trait') :Args(0) {
     $c->stash->{meta_select} = $html_hash{'metadata_ontology'};
 
     $c->stash->{composable_cvs_allowed_combinations} = $c->config->{composable_cvs_allowed_combinations};
-    $c->stash->{composable_tod_root_cvterm} = $c->config->{composable_tod_root_cvterm};
-    $c->stash->{composable_toy_root_cvterm} = $c->config->{composable_toy_root_cvterm};
-    $c->stash->{composable_tiy_root_cvterm} = $c->config->{composable_tiy_root_cvterm};
-    $c->stash->{composable_gen_root_cvterm} = $c->config->{composable_gen_root_cvterm};
-    $c->stash->{composable_evt_root_cvterm} = $c->config->{composable_evt_root_cvterm};
-    $c->stash->{composable_meta_root_cvterm} = $c->config->{composable_meta_root_cvterm};
+    # root terms whose children make up the time and metadata panels ('name|DB:accession', or undef)
+    foreach my $name (qw(tod toy tiy gen evt meta)) {
+        $c->stash->{"composable_${name}_root_cvterm"} = $onto->composable_cv_root_cvterm($name);
+    }
     $c->stash->{user} = $c->user();
     $c->stash->{template} = '/ontology/compose_trait.mas';
 
@@ -133,52 +88,9 @@ sub compose_treatment : Path('/tools/compose_treatment') :Args(0) {
     my $onto = CXGN::Onto->new( { schema => $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado', $sp_person_id) } );
     my %html_hash;
     foreach my $name (@{ $onto->composable_cvs() }) {
-        # time components are picked from subtrees of the time ontology by the page itself
+        # the page fills the time panels itself, from the children of their root terms
         next if $onto->is_time_composable_cv($name);
-        my $cv_type = $onto->composable_cv_cvtype($name);
-        #print STDERR "cv_type = $cv_type\n";
-
-
-        my @root_nodes = $onto->get_root_nodes($cv_type);
-        #print STDERR Dumper \@root_nodes;
-        if (scalar @root_nodes > 1) {
-            #create simple selectbox of root_nodes
-            my $id = $name."_root_select";
-            my $name = $name."_root_select";
-            my $html = simple_selectbox_html(
-               name => $name,
-               id => $id,
-               choices => \@root_nodes,
-               class   => "form-control",
-               size => '10',
-               default => 'Pick an Ontology'
-            );
-            #put html in hash
-            $html_hash{$cv_type} = $html;
-        }
-        else {
-            my $cv_id = $root_nodes[0][0];
-            my @components;
-            if ($name eq 'experiment_treatment' && $variable_conf == 1) {
-                @components = $onto->get_variables($cv_id);
-            } else {
-                @components = $onto->get_terms($cv_id);
-            }
-            my $id = $name."_select";
-            my $name = $name."_select";
-            my $default = 0;
-            if ($default) { unshift @components, [ '', $default ]; }
-
-            my $html = simple_selectbox_html(
-                name => $name,
-                multiple => 1,
-                id => $id,
-                choices => \@components,
-                size => '10'
-            );
-           #put html in hash
-           $html_hash{$cv_type} = $html;
-        }
+        $html_hash{ $onto->composable_cv_cvtype($name) } = _component_select_html($onto, $name, $variable_conf, 'experiment_treatment');
     }
 
     $c->stash->{object_select} = $html_hash{'object_ontology'};
@@ -189,15 +101,50 @@ sub compose_treatment : Path('/tools/compose_treatment') :Args(0) {
     $c->stash->{meta_select} = $html_hash{'metadata_ontology'};
 
     $c->stash->{composable_cvs_allowed_combinations} = $c->config->{composable_cvs_allowed_combinations};
-    $c->stash->{composable_tod_root_cvterm} = $c->config->{composable_tod_root_cvterm};
-    $c->stash->{composable_toy_root_cvterm} = $c->config->{composable_toy_root_cvterm};
-    $c->stash->{composable_tiy_root_cvterm} = $c->config->{composable_tiy_root_cvterm};
-    $c->stash->{composable_gen_root_cvterm} = $c->config->{composable_gen_root_cvterm};
-    $c->stash->{composable_evt_root_cvterm} = $c->config->{composable_evt_root_cvterm};
-    $c->stash->{composable_meta_root_cvterm} = $c->config->{composable_meta_root_cvterm};
+    # root terms whose children make up the time and metadata panels ('name|DB:accession', or undef)
+    foreach my $name (qw(tod toy tiy gen evt meta)) {
+        $c->stash->{"composable_${name}_root_cvterm"} = $onto->composable_cv_root_cvterm($name);
+    }
     $c->stash->{user} = $c->user();
     $c->stash->{template} = '/ontology/compose_treatment.mas';
 
+}
+
+# The html for one component panel of the composer pages: a "Pick an Ontology"
+# box if more than one cv is assigned the component's cvtype (its change handler
+# then loads the terms through /ajax/html/select/trait_components), otherwise the
+# terms of the one cv. The $variable_name component lists its variables instead
+# when the composable_variables config is set. Returns undef if no cv is assigned.
+sub _component_select_html {
+    my ($onto, $name, $variable_conf, $variable_name) = @_;
+    my $cv_type = $onto->composable_cv_cvtype($name);
+
+    my @choices = $onto->get_ontology_choices($cv_type);
+    return undef if !@choices;
+
+    if (@choices > 1) {
+        return simple_selectbox_html(
+            name => $name."_root_select",
+            id => $name."_root_select",
+            choices => \@choices,
+            class   => "form-control",
+            size => '10',
+            default => 'Pick an Ontology'
+        );
+    }
+
+    my $cv_id = $choices[0][0];
+    my @components = ($name eq $variable_name && $variable_conf && $variable_conf == 1)
+        ? $onto->get_variables($cv_id)
+        : $onto->get_terms($cv_id);
+
+    return simple_selectbox_html(
+        name => $name."_select",
+        multiple => 1,
+        id => $name."_select",
+        choices => \@components,
+        size => '10'
+    );
 }
 
 1;

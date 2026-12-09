@@ -568,8 +568,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
                 return;
             }
 
-            my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-            my $h_time = $schema->storage->dbh()->prepare($q_time);
+            my $time_onto = CXGN::Onto->new({ schema => $schema });
 
             my %seen_plot_names;
             foreach my $obs_unit (@$data){
@@ -629,16 +628,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
                             $time_value = $related_time_terms_json->{gdd_average_temp} + 0;
 
                             my $gdd_term_string = "GDD $time_value";
-                            $h_time->execute($gdd_term_string, 'cxgn_time_ontology');
-                            my ($gdd_cvterm_id) = $h_time->fetchrow_array();
-
-                            if (!$gdd_cvterm_id) {
-                                my $new_gdd_term = $schema->resultset("Cv::Cvterm")->create_with({
-                                   name => $gdd_term_string,
-                                   cv => 'cxgn_time_ontology'
-                                });
-                                $gdd_cvterm_id = $new_gdd_term->cvterm_id();
-                            }
+                            my $gdd_cvterm_id = $time_onto->find_or_create_time_term($gdd_term_string);
                             $time_term_string = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $gdd_cvterm_id, 'extended');
                         }
                         my $trait_name = $_->{trait_name};
@@ -766,8 +756,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
                 return;
             }
 
-            my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-            my $h_time = $schema->storage->dbh()->prepare($q_time);
+            my $time_onto = CXGN::Onto->new({ schema => $schema });
 
             my %seen_plots;
             my %seen_plot_names;
@@ -820,16 +809,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
                             $time = $related_time_terms_json->{gdd_average_temp} + 0;
 
                             my $gdd_term_string = "GDD $time";
-                            $h_time->execute($gdd_term_string, 'cxgn_time_ontology');
-                            my ($gdd_cvterm_id) = $h_time->fetchrow_array();
-
-                            if (!$gdd_cvterm_id) {
-                                my $new_gdd_term = $schema->resultset("Cv::Cvterm")->create_with({
-                                   name => $gdd_term_string,
-                                   cv => 'cxgn_time_ontology'
-                                });
-                                $gdd_cvterm_id = $new_gdd_term->cvterm_id();
-                            }
+                            my $gdd_cvterm_id = $time_onto->find_or_create_time_term($gdd_term_string);
                             $time_term_string = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $gdd_cvterm_id, 'extended');
                         }
                         elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
@@ -1858,8 +1838,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
                     return;
                 }
 
-                my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-                my $h_time = $schema->storage->dbh()->prepare($q_time);
+                my $time_onto = CXGN::Onto->new({ schema => $schema });
 
                 my %seen_plot_names_htp_rel;
                 my %phenotype_data_htp_rel;
@@ -1884,15 +1863,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
 
                             my $time_gdd_value = $related_time_terms_json->{gdd_average_temp} + 0;
                             my $gdd_term_string = "GDD $time_gdd_value";
-                            $h_time->execute($gdd_term_string, 'cxgn_time_ontology');
-                            my ($gdd_cvterm_id) = $h_time->fetchrow_array();
-                            if (!$gdd_cvterm_id) {
-                                my $new_gdd_term = $schema->resultset("Cv::Cvterm")->create_with({
-                                   name => $gdd_term_string,
-                                   cv => 'cxgn_time_ontology'
-                                });
-                                $gdd_cvterm_id = $new_gdd_term->cvterm_id();
-                            }
+                            my $gdd_cvterm_id = $time_onto->find_or_create_time_term($gdd_term_string);
                             my $time_gdd_term_string = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $gdd_cvterm_id, 'extended');
 
                             $phenotype_data_htp_rel{$obs_unit->{observationunit_uniquename}}->{$_->{trait_name}} = $_->{value};
@@ -2549,8 +2520,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
             }
             print STDERR Dumper [$time_min, $time_max];
 
-            my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-            my $h_time = $schema->storage->dbh()->prepare($q_time);
+            my $time_onto = CXGN::Onto->new({ schema => $schema });
 
             my %rr_unique_traits;
 
@@ -2574,16 +2544,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
                     elsif ($statistics_select eq 'sommer_grm_temporal_random_regression_dap_genetic_blups') {
                         $time_term_string = "day $time_rescaled"
                     }
-                    $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                    my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                    if (!$time_cvterm_id) {
-                        my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                           name => $time_term_string,
-                           cv => 'cxgn_time_ontology'
-                        });
-                        $time_cvterm_id = $new_time_term->cvterm_id();
-                    }
+                    my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                     my $time_term_string_blup = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
                     $rr_unique_traits{$time_term_string_blup}++;
 
@@ -2612,16 +2573,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
                     elsif ($statistics_select eq 'sommer_grm_temporal_random_regression_dap_genetic_blups') {
                         $time_term_string = "day $time_rescaled"
                     }
-                    $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                    my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                    if (!$time_cvterm_id) {
-                        my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                           name => $time_term_string,
-                           cv => 'cxgn_time_ontology'
-                        });
-                        $time_cvterm_id = $new_time_term->cvterm_id();
-                    }
+                    my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                     my $time_term_string_pe = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
                     $rr_unique_traits{$time_term_string_pe}++;
 
@@ -2750,8 +2702,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
             }
             print STDERR Dumper [$time_min, $time_max];
 
-            my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-            my $h_time = $schema->storage->dbh()->prepare($q_time);
+            my $time_onto = CXGN::Onto->new({ schema => $schema });
 
             my %rr_unique_traits;
 
@@ -2775,16 +2726,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
                     elsif ($statistics_select eq 'sommer_grm_genetic_only_random_regression_dap_genetic_blups') {
                         $time_term_string = "day $time_rescaled"
                     }
-                    $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                    my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                    if (!$time_cvterm_id) {
-                        my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                           name => $time_term_string,
-                           cv => 'cxgn_time_ontology'
-                        });
-                        $time_cvterm_id = $new_time_term->cvterm_id();
-                    }
+                    my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                     my $time_term_string_blup = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
                     $rr_unique_traits{$time_term_string_blup}++;
 
@@ -3024,8 +2966,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
                 }
             close($fh_log);
 
-            my $q_time = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-            my $h_time = $schema->storage->dbh()->prepare($q_time);
+            my $time_onto = CXGN::Onto->new({ schema => $schema });
 
             my %rr_unique_traits;
             my %rr_residual_unique_traits;
@@ -3136,16 +3077,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
                     elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                         $time_term_string = "day $time_rescaled"
                     }
-                    $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                    my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                    if (!$time_cvterm_id) {
-                        my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                           name => $time_term_string,
-                           cv => 'cxgn_time_ontology'
-                        });
-                        $time_cvterm_id = $new_time_term->cvterm_id();
-                    }
+                    my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                     my $time_term_string_blup = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
                     $rr_unique_traits{$time_term_string_blup}++;
 
@@ -3184,16 +3116,7 @@ sub drone_imagery_calculate_statistics_POST : Args(0) {
                     elsif ($statistics_select eq 'blupf90_grm_random_regression_dap_blups' || $statistics_select eq 'airemlf90_grm_random_regression_dap_blups') {
                         $time_term_string = "day $time_rescaled"
                     }
-                    $h_time->execute($time_term_string, 'cxgn_time_ontology');
-                    my ($time_cvterm_id) = $h_time->fetchrow_array();
-
-                    if (!$time_cvterm_id) {
-                        my $new_time_term = $schema->resultset("Cv::Cvterm")->create_with({
-                           name => $time_term_string,
-                           cv => 'cxgn_time_ontology'
-                        });
-                        $time_cvterm_id = $new_time_term->cvterm_id();
-                    }
+                    my $time_cvterm_id = $time_onto->find_or_create_time_term($time_term_string);
                     my $time_term_string_pe = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $time_cvterm_id, 'extended');
                     $rr_unique_traits{$time_term_string_pe}++;
 
@@ -6738,30 +6661,11 @@ sub _perform_get_weeks_drone_run_after_planting {
     }
 
     my $week_term_string = "week $rounded_time_diff_weeks";
-    my $q = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-    my $h = $schema->storage->dbh()->prepare($q);
-    $h->execute($week_term_string, 'cxgn_time_ontology');
-    my ($week_cvterm_id) = $h->fetchrow_array();
-
-    if (!$week_cvterm_id) {
-        my $new_week_term = $schema->resultset("Cv::Cvterm")->create_with({
-           name => $week_term_string,
-           cv => 'cxgn_time_ontology'
-        });
-        $week_cvterm_id = $new_week_term->cvterm_id();
-    }
+    my $time_onto = CXGN::Onto->new({ schema => $schema });
+    my $week_cvterm_id = $time_onto->find_or_create_time_term($week_term_string);
 
     my $day_term_string = "day $time_diff_days";
-    $h->execute($day_term_string, 'cxgn_time_ontology');
-    my ($day_cvterm_id) = $h->fetchrow_array();
-
-    if (!$day_cvterm_id) {
-        my $new_day_term = $schema->resultset("Cv::Cvterm")->create_with({
-           name => $day_term_string,
-           cv => 'cxgn_time_ontology'
-        });
-        $day_cvterm_id = $new_day_term->cvterm_id();
-    }
+    my $day_cvterm_id = $time_onto->find_or_create_time_term($day_term_string);
 
     if (!$week_cvterm_id) {
         return { planting_date => $planting_date, planting_date_calendar => $planting_date_full_calendar_datetime, drone_run_date => $drone_date, drone_run_date_calendar => $drone_date_full_calendar_datetime, time_difference_weeks => $time_diff_weeks, time_difference_days => $time_diff_days, rounded_time_difference_weeks => $rounded_time_diff_weeks, error => 'The time ontology term was not found automatically! Maybe the field trial planting date or the drone run date are not correct in the database? This should not be possible, please contact us.'};
@@ -12939,30 +12843,11 @@ sub _perform_gdd_calculation_and_drone_run_time_saving {
     my $rounded_time_diff_weeks = round($time_diff_weeks);
 
     my $week_term_string = "week $rounded_time_diff_weeks";
-    my $q = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-    my $h = $schema->storage->dbh()->prepare($q);
-    $h->execute($week_term_string, 'cxgn_time_ontology');
-    my ($week_cvterm_id) = $h->fetchrow_array();
-
-    if (!$week_cvterm_id) {
-        my $new_week_term = $schema->resultset("Cv::Cvterm")->create_with({
-           name => $week_term_string,
-           cv => 'cxgn_time_ontology'
-        });
-        $week_cvterm_id = $new_week_term->cvterm_id();
-    }
+    my $time_onto = CXGN::Onto->new({ schema => $schema });
+    my $week_cvterm_id = $time_onto->find_or_create_time_term($week_term_string);
 
     my $day_term_string = "day $time_diff_days";
-    $h->execute($day_term_string, 'cxgn_time_ontology');
-    my ($day_cvterm_id) = $h->fetchrow_array();
-
-    if (!$day_cvterm_id) {
-        my $new_day_term = $schema->resultset("Cv::Cvterm")->create_with({
-           name => $day_term_string,
-           cv => 'cxgn_time_ontology'
-        });
-        $day_cvterm_id = $new_day_term->cvterm_id();
-    }
+    my $day_cvterm_id = $time_onto->find_or_create_time_term($day_term_string);
 
     my $week_term = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $week_cvterm_id, 'extended');
     my $day_term = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $day_cvterm_id, 'extended');
@@ -13035,30 +12920,11 @@ sub _perform_precipitation_sum_calculation_and_drone_run_time_saving {
     my $rounded_time_diff_weeks = round($time_diff_weeks);
 
     my $week_term_string = "week $rounded_time_diff_weeks";
-    my $q = "SELECT t.cvterm_id FROM cvterm as t JOIN cv ON(t.cv_id=cv.cv_id) WHERE t.name=? and cv.name=?;";
-    my $h = $schema->storage->dbh()->prepare($q);
-    $h->execute($week_term_string, 'cxgn_time_ontology');
-    my ($week_cvterm_id) = $h->fetchrow_array();
-
-    if (!$week_cvterm_id) {
-        my $new_week_term = $schema->resultset("Cv::Cvterm")->create_with({
-           name => $week_term_string,
-           cv => 'cxgn_time_ontology'
-        });
-        $week_cvterm_id = $new_week_term->cvterm_id();
-    }
+    my $time_onto = CXGN::Onto->new({ schema => $schema });
+    my $week_cvterm_id = $time_onto->find_or_create_time_term($week_term_string);
 
     my $day_term_string = "day $time_diff_days";
-    $h->execute($day_term_string, 'cxgn_time_ontology');
-    my ($day_cvterm_id) = $h->fetchrow_array();
-
-    if (!$day_cvterm_id) {
-        my $new_day_term = $schema->resultset("Cv::Cvterm")->create_with({
-           name => $day_term_string,
-           cv => 'cxgn_time_ontology'
-        });
-        $day_cvterm_id = $new_day_term->cvterm_id();
-    }
+    my $day_cvterm_id = $time_onto->find_or_create_time_term($day_term_string);
 
     my $week_term = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $week_cvterm_id, 'extended');
     my $day_term = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $day_cvterm_id, 'extended');

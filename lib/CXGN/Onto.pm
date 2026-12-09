@@ -18,9 +18,14 @@ has 'schema' => (
 
 =head2 get_terms
 
-parameters: namespace
+parameters: cv_id
 
-returns: terms in namespace
+returns: terms of the cv, as [cvterm_id, 'name|DB:accession'], sorted naturally
+by name. Terms with a non-numeric (or zero) accession are left out.
+
+In a cv with relationships between its terms, these are the terms that are the
+subject of a relationship (which leaves out the root). In a flat cv (see
+_cv_is_flat), every non-obsolete term that is not a relationship type.
 
 Side Effects: none
 
@@ -30,7 +35,14 @@ sub get_terms {
       my $self = shift;
       my $cv_id = shift;
 
-      my $query = "SELECT distinct(cvterm_id), dbxref.accession, (((cvterm.name::text || '|'::text) || db.name::text) || ':'::text) || dbxref.accession::text AS name
+      my $query = $self->_cv_is_flat($cv_id)
+          ? "SELECT cvterm_id, dbxref.accession, (((cvterm.name::text || '|'::text) || db.name::text) || ':'::text) || dbxref.accession::text AS name
+                  FROM cvterm
+                  JOIN dbxref USING(dbxref_id)
+                  JOIN db USING(db_id)
+                  WHERE cv_id = ? AND is_obsolete = ? AND is_relationshiptype = 0
+                  ORDER BY 3"
+          : "SELECT distinct(cvterm_id), dbxref.accession, (((cvterm.name::text || '|'::text) || db.name::text) || ':'::text) || dbxref.accession::text AS name
                   FROM cvterm
                   JOIN dbxref USING(dbxref_id)
                   JOIN db USING(db_id)
@@ -55,9 +67,11 @@ sub get_terms {
 
 =head2 get_variables
 
-parameters: namespace
+parameters: cv_id
 
-returns: terms with variable_od relationship in a namespace
+returns: terms of the cv with a VARIABLE_OF relationship, like get_terms. A
+flat cv (see _cv_is_flat) has no VARIABLE_OF relationships, so for one this
+returns get_terms instead.
 
 Side Effects: none
 
@@ -66,6 +80,8 @@ Side Effects: none
 sub get_variables {
       my $self = shift;
       my $cv_id = shift;
+
+      return $self->get_terms($cv_id) if $self->_cv_is_flat($cv_id);
 
       my $schema = $self->schema();
 
@@ -111,7 +127,13 @@ sub get_variables {
 
 parameters: CV type
 
-returns: Root nodes of CVs matching given CV type (as defined in CVProp). 
+returns: Root nodes of CVs matching given CV type (as defined in CVProp), as
+[cv_id, 'DB:accession name'].
+
+A root node is a term with no parent in its own cv (see _no_parent_in_cv_sql):
+relationships to terms of other cvs don't count, such as a composed term's
+'contains' link or the split time ontology terms' link to 'Time'. So in a flat
+cv every term is a root; use get_ontology_choices for one row per cv.
 
 Side Effects: none
 
@@ -127,8 +149,7 @@ sub get_root_nodes {
                     JOIN cvterm on(cvprop.cv_id = cvterm.cv_id)
                     JOIN dbxref USING(dbxref_id)
                     JOIN db USING(db_id)
-                    LEFT JOIN cvterm_relationship ON(cvterm.cvterm_id=cvterm_relationship.subject_id)
-                    WHERE cvterm_relationship.subject_id IS NULL AND cvterm.is_obsolete= 0 AND cvterm.is_relationshiptype = 0 AND db.name <> '' AND db.name <> 'null'";
+                    WHERE " . _no_parent_in_cv_sql('cvterm') . " AND cvterm.is_obsolete= 0 AND cvterm.is_relationshiptype = 0 AND db.name <> '' AND db.name <> 'null'";
 
       my $h = $self->schema->storage->dbh->prepare($query);
       $h->execute($cv_type);
@@ -139,6 +160,74 @@ sub get_root_nodes {
       }
 
       return @results;
+}
+
+=head2 get_ontology_choices
+
+parameters: composable_cvtype (e.g. 'trait_ontology')
+
+returns: one [cv_id, label] per cv assigned the cvtype, sorted by cv_id, for
+the composer pages' "Pick an Ontology" box. The label is the cv's root node
+label ('DB:accession name', see get_root_nodes) if it has exactly one root, or
+'DB: cv_name' if it has several (a flat cv) or none ('cv_name' if the cv has no
+terms, so no db).
+
+Dies if the composable_cvtype does not exist (see get_composable_cvs_of_type).
+
+Side Effects: none
+
+=cut
+
+sub get_ontology_choices {
+    my $self = shift;
+    my $cvtype = shift;
+
+    my $cvs = $self->get_composable_cvs_of_type($cvtype);
+
+    my %roots;
+    foreach my $root ($self->get_root_nodes($cvtype)) {
+        push @{ $roots{$root->[0]} }, $root->[1];
+    }
+
+    my @choices;
+    foreach my $cv_id (sort { $a <=> $b } keys %$cvs) {
+        my @cv_roots = @{ $roots{$cv_id} || [] };
+        my ($cv_name, $db_name) = @{ $cvs->{$cv_id} }{qw(cv_name db_name)};
+        my $label = @cv_roots == 1 ? $cv_roots[0]
+            : defined $db_name ? "$db_name: $cv_name"
+            : $cv_name;
+        push @choices, [ $cv_id, $label ];
+    }
+    return @choices;
+}
+
+# SQL condition: the term $alias (a cvterm row) has no parent in its own cv.
+# Relationships to terms of other cvs don't count.
+sub _no_parent_in_cv_sql {
+    my $alias = shift;
+    return "NOT EXISTS (
+                SELECT 1 FROM cvterm_relationship r
+                JOIN cvterm parent ON parent.cvterm_id = r.object_id
+                WHERE r.subject_id = $alias.cvterm_id AND parent.cv_id = $alias.cv_id
+              )";
+}
+
+# True if no relationship has both its subject and object in the cv.
+# Relationships to terms of other cvs (e.g. 'contains' links to composed terms) don't count.
+sub _cv_is_flat {
+    my $self = shift;
+    my $cv_id = shift;
+
+    my ($has_relationship) = $self->schema()->storage->dbh->selectrow_array(
+        "SELECT EXISTS (
+            SELECT 1 FROM cvterm_relationship r
+            JOIN cvterm subject ON subject.cvterm_id = r.subject_id
+            JOIN cvterm object ON object.cvterm_id = r.object_id
+            WHERE subject.cv_id = ? AND object.cv_id = subject.cv_id
+        )",
+        undef, $cv_id
+    );
+    return !$has_relationship;
 }
 
 =head2 get_cv_root_nodes
@@ -741,23 +830,33 @@ sub _check_protected_cvtype_change {
 
 # Component categories of composed terms, in the order their names appear in a composed term's
 # name (see SGN::Model::Cvterm::get_traits_from_component_categories), with the composable cvtype
-# each comes from. tod, toy, tiy, gen and evt are subtrees of the time ontology, picked by the
-# composable_*_root_cvterm config keys.
+# each comes from. tod, toy, tiy, gen and evt are the parts of the time ontology, each in a cv of
+# its own (split out by the OverhaulCvManagement dbpatch); the composer pages list the children of
+# their root terms (see composable_cv_root_cvterm).
 my @COMPOSABLE_CVS = (
     [ trait                => 'trait_ontology' ],
     [ object               => 'object_ontology' ],
     [ attribute            => 'attribute_ontology' ],
-    [ tod                  => 'time_ontology' ],
-    [ toy                  => 'time_ontology' ],
-    [ tiy                  => 'time_ontology' ],
-    [ gen                  => 'time_ontology' ],
-    [ evt                  => 'time_ontology' ],
+    [ tod                  => 'tod_ontology' ],
+    [ toy                  => 'toy_ontology' ],
+    [ tiy                  => 'tiy_ontology' ],
+    [ gen                  => 'gen_ontology' ],
+    [ evt                  => 'evt_ontology' ],
     [ unit                 => 'unit_ontology' ],
     [ method               => 'method_ontology' ],
     [ meta                 => 'metadata_ontology' ],
     [ experiment_treatment => 'experiment_treatment_ontology' ],
 );
 my %COMPOSABLE_CV_CVTYPE = map { $_->[0] => $_->[1] } @COMPOSABLE_CVS;
+my %TIME_COMPOSABLE_CVTYPE = map { $_ => 1 } qw(tod_ontology toy_ontology tiy_ontology gen_ontology evt_ontology);
+# The root terms of the time categories' cvs (see composable_cv_root_cvterm)
+my %COMPOSABLE_CV_ROOT_NAME = (
+    tod => 'time of day',
+    toy => 'time of year',
+    tiy => 'time in years',
+    gen => 'generation',
+    evt => 'Event relations',
+);
 
 =head2 composable_cvs
 
@@ -767,8 +866,7 @@ experiment_treatment), for every category whose composable cvtype (see
 composable_cv_cvtype) is assigned to at least one cv in the cvprop table.
 
 Replaces the deprecated composable_cvs config key. Curators control the list by
-assigning and unassigning composable cvtypes in the ontology manager; assigning
-time_ontology enables tod, toy, tiy, gen and evt together.
+assigning and unassigning composable cvtypes in the ontology manager.
 
 The list is always in the same order (the order above), which is the order the
 components appear in the names of composed terms.
@@ -793,7 +891,7 @@ sub composable_cvs {
 parameters: a component category short name, as returned by composable_cvs
 
 returns: the composable cvtype it comes from (e.g. 'meta' => 'metadata_ontology',
-'tod' => 'time_ontology'), or undef if the name is not a component category.
+'tod' => 'tod_ontology'), or undef if the name is not a component category.
 May be called as a class or an object method.
 
 =cut
@@ -808,9 +906,10 @@ sub composable_cv_cvtype {
 
 parameters: a component category short name, as returned by composable_cvs
 
-returns: true if the category is part of the time ontology (tod, toy, tiy, gen,
-evt). These are picked from subtrees of the time ontology rather than from a
-whole cv. May be called as a class or an object method.
+returns: true if the category is one of the parts of the time ontology (tod,
+toy, tiy, gen, evt). The composer pages list these from the children of the
+category's root term (see composable_cv_root_cvterm) rather than from the whole
+cv. May be called as a class or an object method.
 
 =cut
 
@@ -818,7 +917,155 @@ sub is_time_composable_cv {
     my $self = shift;
     my $name = shift;
     my $cvtype = $self->composable_cv_cvtype($name);
-    return (defined $cvtype && $cvtype eq 'time_ontology') ? 1 : 0;
+    return (defined $cvtype && $TIME_COMPOSABLE_CVTYPE{$cvtype}) ? 1 : 0;
+}
+
+=head2 composable_cv_root_cvterm
+
+parameters: a component category short name (tod, toy, tiy, gen, evt or meta)
+
+returns: the root term of the cv assigned the category's composable cvtype, as
+'name|DB:accession' (e.g. 'time of year|TIME:0000005'), the form the composer
+pages pass to /ajax/html/select/ontology_children. Returns undef if no cv is
+assigned the cvtype, or if no single root term can be picked.
+
+Replaces the composable_*_root_cvterm config keys. In the assigned cv, the root is:
+the term with the category's known root name, if the cv has one (tod 'time of
+day', toy 'time of year', tiy 'time in years', gen 'generation', evt 'Event
+relations'; meta has none). These are the terms the OverhaulCvManagement dbpatch
+split the time ontology on; matching the name also finds 'Event relations' where
+a site keeps it, not as a root, in an ontology of its own.
+Otherwise the cv's only root (a term with no parent in the same cv; parents in
+other cvs, like the split terms' link to 'Time', don't count); or, if it has
+several, the only one of them with children in the cv.
+
+=cut
+
+sub composable_cv_root_cvterm {
+    my $self = shift;
+    my $name = shift;
+    my $dbh = $self->schema()->storage->dbh;
+
+    my $cvtype = $self->composable_cv_cvtype($name);
+    return undef if !$cvtype;
+
+    my ($cv_id) = sort { $a <=> $b } keys %{ $self->get_composable_cvs_of_type($cvtype) };
+    return undef if !defined $cv_id;
+
+    my $root_id;
+    if (my $root_name = $COMPOSABLE_CV_ROOT_NAME{$name}) {
+        ($root_id) = $dbh->selectrow_array(
+            "SELECT cvterm_id FROM cvterm WHERE cv_id = ? AND name = ? AND is_obsolete = 0",
+            undef, $cv_id, $root_name
+        );
+    }
+
+    if (!$root_id) {
+        # terms with no parent in this cv, and whether they have children in it
+        my $roots = $dbh->selectall_arrayref(
+            "SELECT cvterm.cvterm_id,
+                EXISTS (
+                    SELECT 1 FROM cvterm_relationship r
+                    JOIN cvterm child ON child.cvterm_id = r.subject_id
+                    WHERE r.object_id = cvterm.cvterm_id AND child.cv_id = cvterm.cv_id
+                ) AS has_children
+            FROM cvterm
+            WHERE cvterm.cv_id = ? AND cvterm.is_obsolete = 0 AND cvterm.is_relationshiptype = 0
+              AND " . _no_parent_in_cv_sql('cvterm') . "
+            ORDER BY cvterm.cvterm_id",
+            undef, $cv_id
+        );
+        my @with_children = grep { $_->[1] } @$roots;
+        if (@$roots == 1) {
+            $root_id = $roots->[0][0];
+        } elsif (@with_children == 1) {
+            $root_id = $with_children[0][0];
+        }
+    }
+
+    return undef if !$root_id;
+    return SGN::Model::Cvterm::get_trait_from_cvterm_id($self->schema(), $root_id, 'extended');
+}
+
+# The composable cvtypes whose cvs hold time terms: the time ontology and the cvs split out of it.
+my @TIME_CVTYPES = qw(time_ontology toy_ontology tod_ontology tiy_ontology gen_ontology evt_ontology);
+
+=head2 find_or_create_time_term
+
+parameters: the name of a time term, e.g. 'day 30', 'week 4' or 'GDD 250'
+
+returns: the cvterm_id of the time term with that exact name, creating it if
+there is none.
+
+Looks for the term in every cv assigned one of the time cvtypes
+(time_ontology, toy_ontology, tod_ontology, tiy_ontology, gen_ontology,
+evt_ontology), preferring the cv the term belongs in (see below), then the
+lowest cvterm_id. Looking in all of them matters: before the time ontology was
+split, terms like 'day 30' were created in the time ontology without a parent,
+so the split left them there rather than moving them with the 'time of year'
+subtree.
+
+A new term goes in the cv it belongs in:
+'day N' and 'week N' terms go in the toy_ontology cv, as children (is_a) of its
+'time of year' term, like the day and week terms of the time ontology;
+anything else (e.g. 'GDD N') goes in the time_ontology cv, without a parent.
+
+Dies if the cvtype for the term's cv is not assigned to a cv (i.e. the time
+ontology has not been split by the OverhaulCvManagement dbpatch).
+
+=cut
+
+sub find_or_create_time_term {
+    my $self = shift;
+    my $name = shift;
+    my $schema = $self->schema();
+
+    die "A time term name is required.\n" if !defined $name || $name eq '';
+
+    my $is_time_of_year = $name =~ /^(day|week) /;
+    my $home_cvtype = $is_time_of_year ? 'toy_ontology' : 'time_ontology';
+    my ($home_cv_id) = sort { $a <=> $b } keys %{ $self->get_composable_cvs_of_type($home_cvtype) };
+    if (!defined $home_cv_id) {
+        die "No cv is assigned the $home_cvtype composable cvtype, so the time term '$name' can't be stored. Has the OverhaulCvManagement dbpatch been run?\n";
+    }
+
+    my $placeholders = join(',', ('?') x @TIME_CVTYPES);
+    my ($cvterm_id) = $schema->storage->dbh->selectrow_array(
+        "SELECT cvterm.cvterm_id
+        FROM cvterm
+        WHERE cvterm.name = ?
+          AND cvterm.cv_id IN (
+            SELECT cvprop.cv_id
+            FROM cvprop
+            JOIN cvterm type ON type.cvterm_id = cvprop.type_id
+            JOIN cv type_cv ON type_cv.cv_id = type.cv_id AND type_cv.name = 'composable_cvtypes'
+            WHERE type.name IN ($placeholders)
+          )
+        ORDER BY (cvterm.cv_id = ?) DESC, cvterm.cvterm_id
+        LIMIT 1",
+        undef, $name, @TIME_CVTYPES, $home_cv_id
+    );
+    return $cvterm_id if $cvterm_id;
+
+    my $home_cv = $schema->resultset('Cv::Cv')->find({ cv_id => $home_cv_id });
+    my $new_term = $schema->resultset('Cv::Cvterm')->create_with({
+        name => $name,
+        cv   => $home_cv,
+    });
+
+    if ($is_time_of_year) {
+        my $parent = $schema->resultset('Cv::Cvterm')->find({ name => 'time of year', cv_id => $home_cv_id, is_obsolete => 0 });
+        my $is_a = SGN::Model::Cvterm->get_cvterm_row($schema, 'is_a', 'relationship');
+        if ($parent && $is_a) {
+            $schema->resultset('Cv::CvtermRelationship')->find_or_create({
+                subject_id => $new_term->cvterm_id(),
+                object_id  => $parent->cvterm_id(),
+                type_id    => $is_a->cvterm_id(),
+            });
+        }
+    }
+
+    return $new_term->cvterm_id();
 }
 
 =head2 get_composable_cvs_of_type

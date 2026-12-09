@@ -31,23 +31,135 @@ is_deeply(@results, [
 # composable_cvs replaces the composable_cvs config key: the component categories
 # whose composable cvtype is assigned to a cv, in composed-name order
 my $composable_cvs = $onto->composable_cvs();
-is_deeply($composable_cvs, [qw(trait object attribute tod toy tiy gen evt unit method experiment_treatment)], 'composable_cvs lists the assigned component categories in order');
+is_deeply($composable_cvs, [qw(trait object attribute tod toy tiy gen evt unit experiment_treatment)], 'composable_cvs lists the assigned component categories in order');
 
 is(CXGN::Onto->composable_cv_cvtype('meta'), 'metadata_ontology', 'meta comes from the metadata ontology');
-is(CXGN::Onto->composable_cv_cvtype('tod'), 'time_ontology', 'tod comes from the time ontology');
+is(CXGN::Onto->composable_cv_cvtype('tod'), 'tod_ontology', 'tod comes from the time of day ontology');
 is(CXGN::Onto->composable_cv_cvtype('not_a_category'), undef, 'unknown category has no cvtype');
 ok(CXGN::Onto->is_time_composable_cv('evt'), 'evt is a time category');
 ok(!CXGN::Onto->is_time_composable_cv('method'), 'method is not a time category');
 
+# composable_cv_root_cvterm replaces the composable_*_root_cvterm config keys. The test
+# database has been through the OverhaulCvManagement dbpatch, which split the time ontology.
+is($onto->composable_cv_root_cvterm('tod'), 'time of day|TIME:0000001', 'tod root is time of day');
+is($onto->composable_cv_root_cvterm('toy'), 'time of year|TIME:0000005', 'toy root is time of year');
+is($onto->composable_cv_root_cvterm('tiy'), 'time in years|TIME:0005000', 'tiy root is time in years');
+is($onto->composable_cv_root_cvterm('gen'), 'generation|TIME:0000072', 'gen root is generation');
+is($onto->composable_cv_root_cvterm('evt'), undef, 'evt has no root: the fixture has no Event relations term');
+is($onto->composable_cv_root_cvterm('meta'), undef, 'meta has no root: no metadata ontology is assigned');
+is($onto->composable_cv_root_cvterm('trait_or_nonsense'), undef, 'unknown category has no root');
+
 {
-    my ($method_cv_id) = keys %{ $onto->get_composable_cvs_of_type('method_ontology') };
-    ok($method_cv_id, 'fixture has a method ontology');
+    # A time category is listed only when its own cvtype is assigned
+    my ($gen_cv_id) = keys %{ $onto->get_composable_cvs_of_type('gen_ontology') };
+    ok($gen_cv_id, 'fixture has a generation ontology');
 
-    $onto->unassign_composable_cvtype($method_cv_id);
-    is_deeply($onto->composable_cvs(), [ grep { $_ ne 'method' } @$composable_cvs ], 'unassigning method_ontology removes method from composable_cvs');
+    $onto->unassign_composable_cvtype($gen_cv_id);
+    is_deeply($onto->composable_cvs(), [ grep { $_ ne 'gen' } @$composable_cvs ], 'unassigning gen_ontology removes only gen from composable_cvs');
+    is($onto->composable_cv_root_cvterm('gen'), undef, 'and gen has no root');
 
-    $onto->assign_composable_cvtype($method_cv_id, 'method_ontology');
-    is_deeply($onto->composable_cvs(), $composable_cvs, 'reassigning method_ontology restores composable_cvs');
+    $onto->assign_composable_cvtype($gen_cv_id, 'gen_ontology');
+    is_deeply($onto->composable_cvs(), $composable_cvs, 'reassigning gen_ontology restores composable_cvs');
+    is($onto->composable_cv_root_cvterm('gen'), 'generation|TIME:0000072', 'and the gen root');
+}
+
+{
+    # Without its known root name in the cv, the root is the cv's only root term
+    my ($tod_cv_id) = keys %{ $onto->get_composable_cvs_of_type('tod_ontology') };
+    my $time_of_day = $schema->resultset('Cv::Cvterm')->find({ name => 'time of day', cv_id => $tod_cv_id });
+    $schema->txn_begin();
+    $time_of_day->update({ name => 'times of the day' });
+    is($onto->composable_cv_root_cvterm('tod'), 'times of the day|TIME:0000001', 'tod root found as the only root of its cv');
+    $schema->txn_rollback();
+}
+
+{
+    my ($attribute_cv_id) = keys %{ $onto->get_composable_cvs_of_type('attribute_ontology') };
+    ok($attribute_cv_id, 'fixture has an attribute ontology');
+
+    $onto->unassign_composable_cvtype($attribute_cv_id);
+    is_deeply($onto->composable_cvs(), [ grep { $_ ne 'attribute' } @$composable_cvs ], 'unassigning attribute_ontology removes attribute from composable_cvs');
+
+    $onto->assign_composable_cvtype($attribute_cv_id, 'attribute_ontology');
+    is_deeply($onto->composable_cvs(), $composable_cvs, 'reassigning attribute_ontology restores composable_cvs');
+}
+
+# Flat ontologies (no relationships between their terms, like a method ontology):
+# the composer pages offer one choice per cv, and list all of a flat cv's terms.
+# Done in a transaction that is rolled back.
+{
+    $schema->txn_begin();
+
+    my $flat_cv = $schema->resultset('Cv::Cv')->create({ name => 'flat_test_methods' });
+    my @flat_terms = map {
+        $schema->resultset('Cv::Cvterm')->create_with({ name => "flat method $_", cv => $flat_cv, db => 'FLATTEST', dbxref => "000000$_" })
+    } 1..3;
+    $onto->assign_composable_cvtype($flat_cv->cv_id, 'method_ontology');
+
+    is(scalar($onto->get_root_nodes('method_ontology')), 3, 'every term of a flat cv is a root node');
+    is_deeply([ $onto->get_ontology_choices('method_ontology') ], [ [ $flat_cv->cv_id, 'FLATTEST: flat_test_methods' ] ], 'a flat cv is one ontology choice, labelled by db and cv name');
+    is_deeply([ $onto->get_terms($flat_cv->cv_id) ], [ map { [ $_->cvterm_id, $_->name . '|FLATTEST:' . $_->dbxref->accession ] } @flat_terms ], 'get_terms lists every term of a flat cv');
+    is(scalar($onto->get_variables($flat_cv->cv_id)), 3, 'get_variables lists them too');
+
+    # composing with a term makes it the subject of a 'contains' link to a term of another cv
+    my $composed_cv = $schema->resultset('Cv::Cv')->find({ name => 'composed_trait' });
+    my $composed = $schema->resultset('Cv::Cvterm')->create_with({ name => 'flat composed test', cv => $composed_cv });
+    my $contains = SGN::Model::Cvterm->get_cvterm_row($schema, 'contains', 'relationship');
+    $schema->resultset('Cv::CvtermRelationship')->create({ subject_id => $flat_terms[0]->cvterm_id, object_id => $composed->cvterm_id, type_id => $contains->cvterm_id });
+    is(scalar($onto->get_root_nodes('method_ontology')), 3, 'a link to another cv does not stop a term being a root node');
+    is(scalar($onto->get_terms($flat_cv->cv_id)), 3, 'and the cv is still flat');
+
+    is_deeply([ $onto->get_ontology_choices('attribute_ontology') ], [ [ 59, 'CHEBI:00000 chebi_compounds' ] ], 'a cv with one root is labelled by its root, as before');
+
+    # a second trait ontology makes the trait component a choice between the two
+    my @trait_choices = $onto->get_ontology_choices('trait_ontology');
+    is(scalar(@trait_choices), 1, 'the fixture has one trait ontology');
+    $onto->assign_composable_cvtype($flat_cv->cv_id, 'trait_ontology');
+    is_deeply([ map { $_->[0] } $onto->get_ontology_choices('trait_ontology') ], [ sort { $a <=> $b } ($trait_choices[0][0], $flat_cv->cv_id) ], 'a second trait ontology is a second choice');
+
+    $schema->txn_rollback();
+}
+
+# find_or_create_time_term, after the time ontology is split by the OverhaulCvManagement
+# dbpatch. Done in a transaction that is rolled back, so the rest of the tests see the fixture.
+{
+    require 'db/00212/OverhaulCvManagement.pm';
+    my $dbh = $schema->storage->dbh;
+    my $term_id = sub { $schema->resultset('Cv::Cvterm')->find({ cvterm_id => shift }) };
+    my $time_cv = $schema->resultset('Cv::Cv')->find({ name => 'cxgn_time_ontology' });
+
+    $schema->txn_begin();
+
+    # A parentless day term in the time ontology, as DroneImagery made before the split
+    my $legacy_day = $schema->resultset('Cv::Cvterm')->create_with({ name => 'day 998', cv => $time_cv });
+
+    my $visible_id  = SGN::Model::Cvterm->get_cvterm_row($schema, 'cv_visible', 'cv_property')->cvterm_id;
+    my $editable_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'cv_editable', 'cv_property')->cvterm_id;
+    OverhaulCvManagement::_split_time_ontology($schema, $dbh, $visible_id, $editable_id);
+
+    my ($toy_cv_id) = keys %{ $onto->get_composable_cvs_of_type('toy_ontology') };
+    my $time_of_year = $schema->resultset('Cv::Cvterm')->find({ name => 'time of year', cv_id => $toy_cv_id });
+    ok($time_of_year, 'time of year moved to the toy cv');
+    my $is_a_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'is_a', 'relationship')->cvterm_id;
+
+    my $week_1 = $schema->resultset('Cv::Cvterm')->find({ name => 'week 1', cv_id => $toy_cv_id });
+    ok($week_1, 'week 1 moved to the toy cv');
+    is($onto->find_or_create_time_term('week 1'), $week_1->cvterm_id, 'finds the moved week term');
+
+    is($onto->find_or_create_time_term('day 998'), $legacy_day->cvterm_id, 'finds a parentless day term left in the time ontology');
+    is($term_id->($legacy_day->cvterm_id)->cv_id, $time_cv->cv_id, 'and leaves it where it is');
+
+    my $day_id = $onto->find_or_create_time_term('day 999');
+    my $day = $term_id->($day_id);
+    is($day->cv_id, $toy_cv_id, 'new day term goes in the toy cv');
+    ok($schema->resultset('Cv::CvtermRelationship')->find({ subject_id => $day_id, object_id => $time_of_year->cvterm_id, type_id => $is_a_id }), 'new day term is_a time of year');
+    is($onto->find_or_create_time_term('day 999'), $day_id, 'finding it again returns the same term');
+
+    my $gdd_id = $onto->find_or_create_time_term('GDD 123');
+    is($term_id->($gdd_id)->cv_id, $time_cv->cv_id, 'new GDD term goes in the time ontology');
+    is($schema->resultset('Cv::CvtermRelationship')->search({ subject_id => $gdd_id })->count, 0, 'new GDD term has no parent');
+
+    $schema->txn_rollback();
 }
 
 =for comment
