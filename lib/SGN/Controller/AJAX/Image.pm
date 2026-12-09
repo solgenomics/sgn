@@ -160,10 +160,104 @@ sub image_associated_objects_GET {
             type => $type,
             id => $id,
             name => $link,
+            object_name => $name,
             stock_type => $stock_type_name
         }
     }
     $c->stash->{rest} = \@results;
+}
+
+# POST endpoint /ajax/image/<image_id>/change_stock_association
+#
+# Params: old_stock_id   - the stock currently associated with the image
+#         new_stock_name - uniquename of the stock to associate instead
+#
+# Replaces the image-stock link in phenome.stock_image. 
+
+sub change_stock_association : Chained('basic_ajax_image') PathPart('change_stock_association') Args(0) ActionClass('REST') { }
+
+sub change_stock_association_POST {
+    my $self = shift;
+    my $c = shift;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error => 'You must be logged in to change image associations.' };
+        return;
+    }
+
+    my $image = $c->stash->{image};
+    my $image_id = $c->stash->{image_id};
+    if (!$image || !$image->get_image_id()) {
+        $c->stash->{rest} = { error => "Image $image_id does not exist." };
+        return;
+    }
+
+    my $user = $c->user()->get_object();
+    my $sp_person_id = $user->get_sp_person_id();
+    if (!($c->user()->check_roles('curator') || ($image->get_sp_person_id() && $image->get_sp_person_id() == $sp_person_id))) {
+        $c->stash->{rest} = { error => 'Only the image owner or a curator can change image associations.' };
+        return;
+    }
+
+    my $old_stock_id = $c->req->param('old_stock_id');
+    my $new_stock_name = $c->req->param('new_stock_name');
+    $new_stock_name =~ s/^\s+|\s+$//g if defined $new_stock_name;
+
+    if (!$old_stock_id || $old_stock_id !~ /^\d+$/) {
+        $c->stash->{rest} = { error => 'No valid current stock was provided.' };
+        return;
+    }
+    if (!$new_stock_name) {
+        $c->stash->{rest} = { error => 'Please provide the name of the new stock.' };
+        return;
+    }
+
+    my %current_stock_ids = map { $_->stock_id() => 1 } $image->get_stocks();
+    if (!$current_stock_ids{$old_stock_id}) {
+        $c->stash->{rest} = { error => "Stock $old_stock_id is not associated with this image." };
+        return;
+    }
+
+    my $schema = $c->dbic_schema('Bio::Chado::Schema', undef, $sp_person_id);
+    my $new_stock = $schema->resultset('Stock::Stock')->find({ uniquename => $new_stock_name, is_obsolete => 'f' });
+    if (!$new_stock) {
+        $c->stash->{rest} = { error => "The stock '$new_stock_name' does not exist in the database." };
+        return;
+    }
+    my $new_stock_id = $new_stock->stock_id();
+
+    if ($new_stock_id == $old_stock_id) {
+        $c->stash->{rest} = { error => 'The image is already associated with this stock.' };
+        return;
+    }
+    if ($current_stock_ids{$new_stock_id}) {
+        $c->stash->{rest} = { error => "The image is already associated with '$new_stock_name'." };
+        return;
+    }
+
+    my $dbh = $image->get_dbh();
+    my $username = $user->get_username();
+    eval {
+        $dbh->begin_work() if $dbh->{AutoCommit};
+        $image->remove_stock($old_stock_id);
+        $image->associate_stock($new_stock_id, $username);
+        $dbh->commit();
+    };
+    if ($@) {
+        my $err = $@;
+        eval { $dbh->rollback() };
+        $c->stash->{rest} = { error => "An error occurred changing the stock association: $err" };
+        return;
+    }
+
+    my @trials = map { { trial_id => $_->project_id(), trial_name => $_->name() } } $image->get_trials();
+
+    $c->stash->{rest} = {
+        success => 1,
+        new_stock_id => $new_stock_id,
+        new_stock_name => $new_stock->uniquename(),
+        trials => \@trials,
+    };
 }
 
 # GET endpoint /ajax/image/<image_id>/stock/<stock_id>/display_order

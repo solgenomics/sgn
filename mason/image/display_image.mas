@@ -69,6 +69,15 @@ if ($size eq "medium") { $active = 2;}
 if ($size eq "large") { $active = 3; }
 if ($size eq "original") { $active = 4; }
 
+# only the image owner or a curator may change the stock association
+my $can_edit_associations = 0;
+if ($c->user()) {
+    my $logged_in_person_id = $c->user()->get_object()->get_sp_person_id();
+    if ($c->user()->check_roles('curator') || ($image->get_sp_person_id() && $image->get_sp_person_id() == $logged_in_person_id)) {
+        $can_edit_associations = 1;
+    }
+}
+
 </%perl>
 
 
@@ -137,6 +146,9 @@ background: white;
     <th>Object Type</th>
     <th>Name</th>
     <th>Stock Type</th>
+%   if ($can_edit_associations) {
+    <th>Actions</th>
+%   }
     </tr>
   </thead>
   </table>
@@ -145,6 +157,33 @@ background: white;
 % #print $image->get_associated_object_links();
 
 </&>
+
+% if ($can_edit_associations) {
+<div class="modal fade" id="change_image_stock_dialog" tabindex="-1" role="dialog" aria-labelledby="change_image_stock_dialog_title">
+  <div class="modal-dialog" role="document">
+    <div class="modal-content">
+      <div class="modal-header">
+        <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+        <h4 class="modal-title" id="change_image_stock_dialog_title">Change Associated Stock</h4>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="change_image_stock_old_stock_id" value="" />
+        <p>Current stock: <b id="change_image_stock_old_stock_name"></b></p>
+        <div class="form-group">
+          <label for="change_image_stock_new_stock_name">New stock name</label>
+          <input type="text" class="form-control" id="change_image_stock_new_stock_name" placeholder="Start typing a stock name" />
+        </div>
+        <p class="help-block">The associated trial(s) are determined by the stock and will be updated automatically.</p>
+        <div id="change_image_stock_message"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-default" data-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-primary" id="change_image_stock_submit">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+% }
 
 <&| /page/info_section.mas, title=>"Display properties",  collapsible => 1, collapsed => 1 &>
   
@@ -179,17 +218,80 @@ background: white;
        }
     });
 
-    jQuery('#image_associated_objects').DataTable({
+    var can_edit_associations = <% $can_edit_associations ? 'true' : 'false' %>;
+
+    var associated_objects_columns = [
+      { data: 'type' },
+      { data: 'name' },
+      { data: 'stock_type', defaultContent: '' }
+    ];
+    if (can_edit_associations) {
+      associated_objects_columns.push({
+        data: null,
+        orderable: false,
+        defaultContent: '',
+        render: function(data, type, row) {
+          if (row.type !== 'stock') { return ''; }
+          var stock_name = row.object_name || '';
+          return '<button type="button" class="btn btn-default btn-xs change_image_stock_button" data-stock_id="' + row.id + '" data-stock_name="' + jQuery('<div>').text(stock_name).html() + '">Change</button>';
+        }
+      });
+    }
+
+    var associated_objects_table = jQuery('#image_associated_objects').DataTable({
       ajax: {
         url: '/ajax/image/<% $object_id %>/associated_objects',
         dataSrc: ''
       },
-      columns: [
-        { data: 'type' },
-        { data: 'name' },
-        { data: 'stock_type' }
-      ]
+      columns: associated_objects_columns
     });
+
+    if (can_edit_associations) {
+      jQuery('#change_image_stock_new_stock_name').autocomplete({
+        source: '/ajax/stock/stock_autocomplete',
+        appendTo: '#change_image_stock_dialog'
+      });
+
+      jQuery('#image_associated_objects').on('click', '.change_image_stock_button', function() {
+        jQuery('#change_image_stock_old_stock_id').val(jQuery(this).data('stock_id'));
+        jQuery('#change_image_stock_old_stock_name').text(jQuery(this).data('stock_name'));
+        jQuery('#change_image_stock_new_stock_name').val('');
+        jQuery('#change_image_stock_message').html('');
+        jQuery('#change_image_stock_dialog').modal('show');
+      });
+
+      jQuery('#change_image_stock_submit').click(function() {
+        var new_stock_name = jQuery.trim(jQuery('#change_image_stock_new_stock_name').val());
+        if (!new_stock_name) {
+          jQuery('#change_image_stock_message').html('<div class="alert alert-warning">Please enter a stock name.</div>');
+          return;
+        }
+        var submit_button = jQuery(this);
+        submit_button.prop('disabled', true);
+        jQuery.ajax({
+          url: '/ajax/image/<% $object_id %>/change_stock_association',
+          method: 'POST',
+          data: {
+            old_stock_id: jQuery('#change_image_stock_old_stock_id').val(),
+            new_stock_name: new_stock_name
+          },
+          success: function(r) {
+            submit_button.prop('disabled', false);
+            if (r.error) {
+              jQuery('#change_image_stock_message').html('<div class="alert alert-danger"></div>');
+              jQuery('#change_image_stock_message .alert').text(r.error);
+              return;
+            }
+            jQuery('#change_image_stock_dialog').modal('hide');
+            associated_objects_table.ajax.reload();
+          },
+          error: function(r, x, error) {
+            submit_button.prop('disabled', false);
+            jQuery('#change_image_stock_message').html('<div class="alert alert-danger">An error occurred changing the stock association. ' + r.status + ' ' + error + '</div>');
+          }
+        });
+      });
+    }
 
   });
 
