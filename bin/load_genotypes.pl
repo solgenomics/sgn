@@ -348,7 +348,7 @@ my $coderef = sub {
 
 try {
     $schema->txn_do($coderef);
-    if (!$opt_t) { print "Transaction succeeded! Commiting genotyping experiments! \n\n"; }
+    if (!$opt_t) { print "Transaction succeeded! Committing genotyping experiments! \n\n"; }
 } catch {
     # Transaction failed
     foreach my $value ( keys %seq ) {
@@ -356,7 +356,7 @@ try {
         if ($maxval) { $dbh->do("SELECT setval ('$value', $maxval, true)") ;  }
         else {  $dbh->do("SELECT setval ('$value', 1, false)");  }
     }
-    die "An error occurred! Rolling back  and reseting database sequences!" . $_ . "\n";
+    die "An error occurred! Rolling back  and resetting database sequences!" . $_ . "\n";
 };
 
 sub bychr { 

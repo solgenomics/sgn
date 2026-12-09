@@ -1193,7 +1193,7 @@ sub upload_drone_imagery_POST : Args(0) {
         }
 
         if ($current_odm_image_count < 25) {
-            $c->stash->{rest} = { error => "Upload more than $current_odm_image_count images! Atleast 25 are required for OpenDroneMap to stitch. Upload now and try again!", drone_run_project_id => $selected_drone_run_id, current_image_count => $current_odm_image_count };
+            $c->stash->{rest} = { error => "Upload more than $current_odm_image_count images! At least 25 are required for OpenDroneMap to stitch. Upload now and try again!", drone_run_project_id => $selected_drone_run_id, current_image_count => $current_odm_image_count };
             $c->detach();
         }
 

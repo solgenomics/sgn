@@ -246,7 +246,7 @@ my $coderef = sub {
 try {
     $schema->txn_do($coderef);
     if (!$opt_t) {
-	print "Transaction succeeded! Commiting user data! \n\n";
+	print "Transaction succeeded! Committing user data! \n\n";
     }
     else {
 	die "Not storing, rolling back\n";

@@ -251,7 +251,7 @@ solGS.sIndex = {
       var popName = "<strong>Population name:</strong> " + siPopName;
 
       var divId = siPopName.replace(/\s/g, "");
-      var relWtsId = trRelWts.replace(/[:\s+relative<>b/weigths]/gi, "");
+      var relWtsId = trRelWts.replace(/[:\s+relative<>b/weights]/gi, "");
       legend =
         `<div id="si_legend_${divId}_${relWtsId}">` +
         popName +

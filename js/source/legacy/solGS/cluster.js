@@ -1,5 +1,5 @@
 /**
- * K-means and hierarchical cluster analysis and vizualization
+ * K-means and hierarchical cluster analysis and visualization
  * Isaak Y Tecle <iyt2@cornell.edu>
  *
  */

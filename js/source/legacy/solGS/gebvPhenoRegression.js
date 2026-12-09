@@ -16,11 +16,11 @@ gebvPhenoRegPlotDivId: '#gebv_pheno_regression_plot',
 
 checkDataExists: function(args) {
 
-    var regArgs = JSON.stringify(args);
+    var regressionArgs = JSON.stringify(args);
     var checkData = jQuery.ajax({
         type: 'POST',
         dataType: 'json',
-        data: {'arguments': regArgs},
+        data: {'arguments': regressionArgs},
         url: '/solgs/check/regression/data/',
     });
 
@@ -31,12 +31,12 @@ checkDataExists: function(args) {
 
 getRegressionData: function(args) { 
        
-    var regArgs = JSON.stringify(args);
+    var regressionArgs = JSON.stringify(args);
 
    var regData =  jQuery.ajax({
         type: 'POST',
         dataType: 'json',
-        data: {'arguments': regArgs},
+        data: {'arguments': regressionArgs},
         url: '/solgs/get/regression/data/',
     });
 

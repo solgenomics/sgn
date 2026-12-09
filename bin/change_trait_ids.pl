@@ -94,7 +94,7 @@ if (!$opt_t) {
     # commit if this is not a test run
 
     $dbh->commit();
-    print "Id update succeeded! Commiting new ids! \n\n";
+    print "Id update succeeded! Committing new ids! \n\n";
 } else {
     # Rolling back because test run
 

@@ -93,7 +93,7 @@ sub parse {
 
         }
         ################################
-        #values are recorded only manualy and not from the barcode.
+        #values are recorded only manually and not from the barcode.
         ##################################
             #if ( defined($value) && ($value ne '') ) { #need to include 0
             #    print STDERR " **** parse ... parsing : $op_name \t $project_id \t $location_id \t $date .. stock_id = $stock_id accession = $cvterm_accession time = $time, value = $value \n\n";

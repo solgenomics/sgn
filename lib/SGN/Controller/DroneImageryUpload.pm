@@ -602,7 +602,7 @@ sub upload_drone_imagery : Path("/drone_imagery/upload_drone_imagery") :Args(0) 
 
         my $current_odm_image_count = $new_drone_run_band_stitching_odm_current_image_count+scalar(@$image_paths);
         if ($current_odm_image_count < 25) {
-            $c->stash->{message} = "Upload more than $current_odm_image_count images! Atleast 25 are required for OpenDroneMap to stitch.";
+            $c->stash->{message} = "Upload more than $current_odm_image_count images! At least 25 are required for OpenDroneMap to stitch.";
             $c->stash->{template} = 'generic_message.mas';
             return;
         }

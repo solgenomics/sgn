@@ -109,7 +109,7 @@ if (!$opt_t) {
     # commit if this is not a test run
 
     $dbh->commit();
-    print "Deletion succeeded! Commiting deletion of accessions! \n\n"; 
+    print "Deletion succeeded! Committing deletion of accessions! \n\n"; 
 } else { 
     # Rolling back because test run
 
