@@ -122,7 +122,7 @@ jQuery(document).ready(function () {
     });
 
     solGS.phenoHistogram.getTraitPhenoMeansData().fail(function(res) {
-        var msg = "<p>Error occured plotting histogram for this trait dataset.</p>";
+        var msg = "<p>Error occurred plotting histogram for this trait dataset.</p>";
         solGS.showMessage(histMsgId, msg);
     });
 
@@ -164,7 +164,7 @@ jQuery(document).ready(function () {
      });
 
      solGS.phenoHistogram.getTraitPhenoRawData().fail(function(res) {
-         var msg = "<p>Error occured plotting histogram for this trait dataset.</p>";
+         var msg = "<p>Error occurred plotting histogram for this trait dataset.</p>";
          solGS.showMessage(histMsgIdRaw, msg);
      });
 

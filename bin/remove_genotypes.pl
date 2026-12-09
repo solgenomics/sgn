@@ -102,7 +102,7 @@ try {
    # Rollback if transaction failed
 
 	$dbh->rollback();
-	die "An error occured! Transaction rolled back!" . $_ . "\n";
+	die "An error occurred! Transaction rolled back!" . $_ . "\n";
 };
     
 if (!$opt_t) { 

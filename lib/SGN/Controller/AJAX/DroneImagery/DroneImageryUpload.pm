@@ -209,7 +209,7 @@ sub upload_drone_imagery_POST : Args(0) {
         }
         my $drone_run_date_obj = Time::Piece->strptime($new_drone_run_date, "%Y/%m/%d %H:%M:%S");
         if (exists($seen_field_trial_drone_run_dates{$drone_run_date_obj->epoch})) {
-            $c->stash->{rest} = { error => "An imaging event has already occured on this field trial at the same date and time! Please give a unique date/time for each imaging event!" };
+            $c->stash->{rest} = { error => "An imaging event has already occurred on this field trial at the same date and time! Please give a unique date/time for each imaging event!" };
             $c->detach();
         }
 

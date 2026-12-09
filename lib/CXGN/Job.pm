@@ -488,7 +488,7 @@ sub submit {
         $status = 'submitted';
     } catch {
         $self->update_status('failed');
-        die "An error occured trying to submit a background job.\n$_\n";
+        die "An error occurred trying to submit a background job.\n$_\n";
     } ;
 
     $self->backend_id($backend_id);

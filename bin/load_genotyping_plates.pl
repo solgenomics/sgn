@@ -335,6 +335,6 @@ try {
     $schema->txn_do($coderef);
     if (!$test) { print "Transaction succeeded! Commiting project and its metadata \n\n"; }
 } catch {
-    die "An error occured! Rolling back  and reseting database sequences!" . $_ . "\n";
+    die "An error occurred! Rolling back  and reseting database sequences!" . $_ . "\n";
 };
 

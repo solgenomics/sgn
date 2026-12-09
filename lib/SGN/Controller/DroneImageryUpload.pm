@@ -187,7 +187,7 @@ sub upload_drone_imagery : Path("/drone_imagery/upload_drone_imagery") :Args(0) 
         }
         my $drone_run_date_obj = Time::Piece->strptime($new_drone_run_date, "%Y/%m/%d %H:%M:%S");
         if (exists($seen_field_trial_drone_run_dates{$drone_run_date_obj->epoch})) {
-            $c->stash->{rest} = { error => "An imaging event has already occured on this field trial at the same date and time! Please give a unique date/time for each imaging event!" };
+            $c->stash->{rest} = { error => "An imaging event has already occurred on this field trial at the same date and time! Please give a unique date/time for each imaging event!" };
             $c->detach();
         }
 
@@ -1126,7 +1126,7 @@ sub upload_drone_imagery_bulk : Path("/drone_imagery/upload_drone_imagery_bulk")
     #     my $field_trial_name = $v->{field_trial_name};
     #     my $field_trial_id = $v->{field_trial_id};
     #     if (exists($seen_field_trial_drone_run_dates{$time})) {
-    #         $c->stash->{message} = "An imaging event has already occured on this field trial ($field_trial_name) at the same date and time ($date)! Please give a unique date/time for each imaging event!";
+    #         $c->stash->{message} = "An imaging event has already occurred on this field trial ($field_trial_name) at the same date and time ($date)! Please give a unique date/time for each imaging event!";
     #         $c->stash->{template} = 'generic_message.mas';
     #         return;
     #     }
@@ -1745,7 +1745,7 @@ sub upload_drone_imagery_bulk_previous : Path("/drone_imagery/upload_drone_image
         my $imaging_event_date_time_object = Time::Piece->strptime($imaging_event_date, "%Y/%m/%d %H:%M:%S");
 
         if (exists($seen_field_trial_drone_run_dates{$imaging_event_date_time_object->epoch})) {
-            $c->stash->{message} = "An imaging event has already occured on this field trial at the same date and time ($imaging_event_date)! Please give a unique date/time for each imaging event!";
+            $c->stash->{message} = "An imaging event has already occurred on this field trial at the same date and time ($imaging_event_date)! Please give a unique date/time for each imaging event!";
             $c->stash->{template} = 'generic_message.mas';
             return;
         }

@@ -799,7 +799,7 @@ function updateFields(data_type, source_id, data_level){
         },
         success: function(response) {
             if (response.error) {
-                alert("An error occured while retrieving the design elements of this trial: " + JSON.stringify(response.error));
+                alert("An error occurred while retrieving the design elements of this trial: " + JSON.stringify(response.error));
                 getDataSourceSelect();
             } else {
                 add_fields = response.fields;

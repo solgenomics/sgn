@@ -545,7 +545,7 @@ input[type="text"] {
                         },
                         error: function(response) {
                             jQuery("#working_modal").modal("hide");
-                            alert('An error occured retrieving trait histogram data.');
+                            alert('An error occurred retrieving trait histogram data.');
                         }
                     });
                 } else {
@@ -626,7 +626,7 @@ input[type="text"] {
             },
             error: function(response) {
                 jQuery("#working_modal").modal("hide");
-                alert('An error occured retrieving trait histogram data.');
+                alert('An error occurred retrieving trait histogram data.');
             }
         });
     }

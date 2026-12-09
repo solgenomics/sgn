@@ -263,7 +263,7 @@ jQuery(document).ready(function () {
               solGS.combinedTrials.getCombinedPopsId(res.trials_ids);
             })
             .fail(function (res) {
-              alert("Error occured querying for trials ids");
+              alert("Error occurred querying for trials ids");
             });
         }
       } else {

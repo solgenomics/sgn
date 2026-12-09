@@ -242,7 +242,7 @@ try {
     
 } catch {
     # Transaction failed
-    die "An error occured! Rolling back!" . $_ . "\n";
+    die "An error occurred! Rolling back!" . $_ . "\n";
 };
 
 $dbh->disconnect();

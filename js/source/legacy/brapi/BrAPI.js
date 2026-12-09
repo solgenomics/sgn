@@ -7,7 +7,7 @@
 class NodeFrayError extends Error {
     constructor(message) {
         super(message);
-        console.log("***Error Occured During BrAPI.js Node Creation*** (Check provided user callback)");
+        console.log("***Error Occurred During BrAPI.js Node Creation*** (Check provided user callback)");
         console.log(message);
         this.name = "NodeFrayError";
     }

@@ -356,7 +356,7 @@ try {
         if ($maxval) { $dbh->do("SELECT setval ('$value', $maxval, true)") ;  }
         else {  $dbh->do("SELECT setval ('$value', 1, false)");  }
     }
-    die "An error occured! Rolling back  and reseting database sequences!" . $_ . "\n";
+    die "An error occurred! Rolling back  and reseting database sequences!" . $_ . "\n";
 };
 
 sub bychr { 

@@ -98,7 +98,7 @@ jQuery(document).ready(function ($) {
             success: function(response) {
                 jQuery('#working_modal').modal('hide');
                 if (response.error) {
-                    alert('An Error Occured: No grafts were saved! Try Fixing Your File For The Issues Identified In the Validation. '+response.error);
+                    alert('An Error Occurred: No grafts were saved! Try Fixing Your File For The Issues Identified In the Validation. '+response.error);
                 }
                 else {
 		    //alert("RESPONSE: "+JSON.stringify(response));

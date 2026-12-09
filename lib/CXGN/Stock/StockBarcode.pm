@@ -296,7 +296,7 @@ sub store {
         $error = "Store completed!";
     } catch {
         # Transaction failed
-        $error =  "An error occured! Cannot store data! <br />" . $_ . "\n";
+        $error =  "An error occurred! Cannot store data! <br />" . $_ . "\n";
     };
     $self->store_error($error);
     $self->store_message($message);

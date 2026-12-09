@@ -223,7 +223,7 @@ sub post_only {
 
 sub _invalid_params {
     $c->throw(
-        title    => "An Error has occured",
+        title    => "An Error has occurred",
         message  => "ID Type must be provided",
         notify   => 0,
         is_error => 0,
