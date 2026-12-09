@@ -81,8 +81,8 @@ print "<option value='".@$program[0]."'>".@$program[1]."</option>";
                                 </select>
                             </div>
                         </div>
-                        <div id="transformant_naming_rule" style="text-align:center; display:none; color:red">
-                            <p>Template must contain transformation ID<p>
+                        <div id="transformant_naming_rule" style="text-align:center; display:none; color:blue">
+                            <p>Note: Template must contain transformation ID<p>
                         </div>
                         <div class="form-group">
                             <label class="col-sm-4 control-label">How many attributes for basename: </label>
