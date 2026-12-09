@@ -136,7 +136,7 @@ jQuery(document).ready(function($) {
     jQuery('#add_new_propagation_group_id_link').click(function() {
 
         jQuery("#propagation_accession_name").autocomplete({
-            source: '/ajax/stock/only_accession_autocomplete',
+            source: '/ajax/stock/accession_autocomplete',
             appendTo : propagation_group_id_dialog
         });
 
@@ -173,7 +173,7 @@ jQuery(document).ready(function($) {
         });
 
         jQuery("#rootstock_accession_name").autocomplete({
-            source: '/ajax/stock/only_accession_autocomplete',
+            source: '/ajax/stock/accession_autocomplete',
             appendTo : propagation_group_id_dialog
         });
 
