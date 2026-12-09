@@ -66,9 +66,9 @@ my $update_handle = $dbh->prepare($update_query);
 try {
         # identify ids to be changed
 
-	open (FILE, "<", $opt_i) || die "Can't open infile $opt_i \n";
+	open (my $fh, "<", $opt_i) || die "Can't open infile $opt_i \n";
 
-	while (<FILE>) {
+	while (<$fh>) {
 	    my ($new_id, $old_id) = split('\t', $_);
       chomp $old_id;
       $new_id =~ s/.*://;
