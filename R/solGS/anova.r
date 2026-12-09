@@ -1,15 +1,14 @@
- #SNOPSIS
+#SNOPSIS
 
- #runs ANOVA.
- 
- #AUTHOR
- # Isaak Y Tecle (iyt2@cornell.edu)
+#runs ANOVA.
+
+#AUTHOR
+# Isaak Y Tecle (iyt2@cornell.edu)
 
 
 options(echo = FALSE)
 
 
-#library(dplyr)
 library(data.table)
 library(phenoAnalysis)
 library(methods)
@@ -21,7 +20,7 @@ outputFiles <- scan(grep("output_files", allArgs, value = TRUE),
                     what = "character")
 
 inputFiles  <- scan(grep("input_files", allArgs, value = TRUE),
-                   what = "character")
+                    what = "character")
 
 phenoDataFile <- grep("phenotype_data", inputFiles, value = TRUE)
 
