@@ -537,6 +537,102 @@ sub get_cv_root_nodes: Path('/ajax/onto/get_cv_root_nodes') Args(0) {
     $self->_stash_cv_roots($c, $cv_ids);
 }
 
+=head2 marker_metadata_trait_ontology_root
+
+Public Path: /ajax/onto/marker_metadata_trait_ontology_root
+
+The trait ontology term whose child variables can be used to annotate genetic
+marker data (see CXGN::Onto::marker_metadata_trait_ontology_root).
+
+GET: returns { root => 'name|DB:accession' }, or { root => undef } if no term
+is marked. Requires login.
+
+POST parameters: cvterm_id (of a term of a trait ontology)
+
+Makes the term the marker metadata trait ontology root (see
+CXGN::Onto::set_marker_metadata_trait_ontology_root). There is only ever one:
+the previous root loses the mark in the same transaction. Returns
+{ success => 1, root => 'name|DB:accession' }. Requires curator privileges.
+
+On failure, both return { error => $message }.
+
+=cut
+
+sub marker_metadata_trait_ontology_root : Path('/ajax/onto/marker_metadata_trait_ontology_root') : ActionClass('REST') { }
+
+sub marker_metadata_trait_ontology_root_GET {
+    my ($self, $c) = @_;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error => "You must be logged in to view the marker metadata trait ontology root." };
+        return;
+    }
+
+    my $onto = CXGN::Onto->new({ schema => $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado') });
+    $c->stash->{rest} = { root => $onto->marker_metadata_trait_ontology_root() };
+}
+
+sub marker_metadata_trait_ontology_root_POST {
+    my ($self, $c) = @_;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error => "You must be logged in to change the marker metadata trait ontology root." };
+        return;
+    }
+    if (!$c->user()->check_roles('curator')) {
+        $c->stash->{rest} = { error => "You must have curator privileges to change the marker metadata trait ontology root." };
+        return;
+    }
+
+    my $cvterm_id = $c->req->param('cvterm_id');
+    my $sp_person_id = $c->user()->get_object()->get_sp_person_id();
+    my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado', $sp_person_id);
+    my $onto = CXGN::Onto->new({ schema => $schema });
+
+    # Dies if the cvterm_id isn't a valid term of a trait ontology
+    eval { $onto->set_marker_metadata_trait_ontology_root($cvterm_id) };
+    if (my $error = $@) {
+        chomp $error;
+        print STDERR "Error setting the marker metadata trait ontology root to cvterm_id ".($cvterm_id // '').": $error\n";
+        $c->stash->{rest} = { error => $error };
+        return;
+    }
+
+    $c->stash->{rest} = { success => 1, root => $onto->marker_metadata_trait_ontology_root() };
+}
+
+=head2 trait_ontology_term_autocomplete
+
+Public Path: /ajax/onto/trait_ontology_term_autocomplete
+
+GET parameters: term (search text)
+
+Autocompletes the terms of trait ontologies that can be made the marker
+metadata trait ontology root (see CXGN::Onto::search_trait_ontology_terms),
+in jQuery UI autocomplete format: a list of
+{ label => 'name|DB:accession (cv name)', value => 'name|DB:accession', cvterm_id }.
+Requires login.
+
+=cut
+
+sub trait_ontology_term_autocomplete : Path('/ajax/onto/trait_ontology_term_autocomplete') : ActionClass('REST') { }
+
+sub trait_ontology_term_autocomplete_GET {
+    my ($self, $c) = @_;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error => "You must be logged in to search trait ontology terms." };
+        return;
+    }
+
+    my $onto = CXGN::Onto->new({ schema => $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado') });
+    my $terms = $onto->search_trait_ontology_terms($c->req->param('term'));
+    $c->stash->{rest} = [ map {
+        my $value = $_->{name} . '|' . $_->{accession};
+        +{ label => "$value ($_->{cv_name})", value => $value, cvterm_id => $_->{cvterm_id} }
+    } @$terms ];
+}
+
 # Parses the cv_ids request parameter (cv_ids separated by commas and/or whitespace).
 # Returns an arrayref (empty if the parameter is absent), or undef if any entry is not a number.
 sub _parse_cv_ids {

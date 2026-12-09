@@ -73,6 +73,22 @@
         display: inline-block;
         width: auto;
     }
+    /* Marker metadata root, under the Trait ontology type label */
+    .mo-marker-root-info {
+        margin-top: 6px;
+        font-weight: normal;
+        font-size: 90%;
+    }
+    .mo-marker-root-info .btn {
+        margin-top: 4px;
+    }
+    /* Keep the autocomplete menu above the marker metadata root dialog */
+    #manage_ontologies_marker_root_dialog .ui-autocomplete {
+        z-index: 1060;
+        max-height: 300px;
+        overflow-y: auto;
+        overflow-x: hidden;
+    }
 
     /* Resizable split layout for the Manage tab */
     .mo-split {
@@ -790,7 +806,7 @@ jQuery(function() {
                 closeAssignSelect(jQuery(this).closest('td'));
             });
         }
-        typesTableBody.find('button.mo-assign, button.mo-types-set-default').not('.mo-saving').not('.mo-protected').prop('disabled', typesLocked);
+        typesTableBody.find('button.mo-assign, button.mo-types-set-default, button.mo-marker-root').not('.mo-saving').not('.mo-protected').prop('disabled', typesLocked);
     }
 
     function setTypesLock(locked) {
@@ -807,7 +823,8 @@ jQuery(function() {
     }
 
     // Builds the overview table from get_properties' cvs. dbNamesFor is { cv_id: [db names] }.
-    function renderTypesTable(cvs, dbNamesFor) {
+    // markerRoot is the marker metadata trait ontology root ('name|DB:accession'), or null.
+    function renderTypesTable(cvs, dbNamesFor, markerRoot) {
         // Groups in order: every composable type, then types not in that list (e.g. obsolete
         // ones still assigned to a cv), then "None" (key '') for cvs without a type
         var groupOrder = composableCvtypes.slice();
@@ -837,6 +854,20 @@ jQuery(function() {
                 .text(type === '' ? 'None' : cvtypeLabel(type));
             if (type !== '' && composableCvtypes.indexOf(type) === -1) {
                 typeCell.attr('title', 'This type is no longer a valid composable cvtype.');
+            }
+            if (type === 'trait_ontology') {
+                typeCell.append(jQuery('<div class="mo-marker-root-info"></div>')
+                    .append(jQuery('<span></span>').text('Marker metadata root: '))
+                    .append(markerRoot
+                        ? jQuery('<span class="mo-marker-root-name"></span>').text(markerRoot)
+                        : jQuery('<span class="mo-marker-root-name text-muted"></span>').text('none'))
+                    .append(' ')
+                    .append(jQuery('<span class="glyphicon glyphicon-question-sign" style="color:blue"></span>')
+                        .attr('title', 'The trait ontology term whose child variables can be used to annotate genetic marker data. There is only one.'))
+                    .append('<br>')
+                    .append(jQuery('<button type="button" class="btn btn-default btn-xs mo-marker-root"></button>')
+                        .text('Change marker metadata root')
+                        .attr('data-current', markerRoot || '')));
             }
 
             if (!groupCvs.length) {
@@ -903,6 +934,7 @@ jQuery(function() {
         }
 
         var dbNamesFor = {}; // cv_id => [db names]
+        var markerRoot = null; // the marker metadata trait ontology root, 'name|DB:accession'
         var errors = [];
 
         function fail(what, err) {
@@ -923,6 +955,17 @@ jQuery(function() {
             fail('ontologies', err || status);
             return jQuery.Deferred().resolve();
         })];
+
+        requests.push(jQuery.ajax({
+            url: '/ajax/onto/marker_metadata_trait_ontology_root',
+            dataType: 'json'
+        }).then(function(response) {
+            if (response.error) { fail('the marker metadata root', response.error); return; }
+            markerRoot = response.root || null;
+        }, function(xhr, status, err) {
+            fail('the marker metadata root', err || status);
+            return jQuery.Deferred().resolve();
+        }));
 
         var typedDbNameFor = {}; // cv_id => the cv's main db, for cvs with a composable type
         jQuery.each(composableCvtypes, function(i, type) {
@@ -962,7 +1005,7 @@ jQuery(function() {
 
             var cvIds = Object.keys(dbNamesFor);
             if (!cvIds.length) {
-                renderTypesTable([], dbNamesFor);
+                renderTypesTable([], dbNamesFor, markerRoot);
                 typesMessage.hide();
                 typesPanel.show();
                 return;
@@ -983,7 +1026,7 @@ jQuery(function() {
                     // Show the panel first: bootstrap-toggle sizes itself from the rendered element
                     typesMessage.hide();
                     typesPanel.show();
-                    renderTypesTable(response.cvs, dbNamesFor);
+                    renderTypesTable(response.cvs, dbNamesFor, markerRoot);
                 },
                 error: function(xhr, status, err) {
                     if (requestId !== typesRequestCount) { return; }
@@ -1083,6 +1126,69 @@ jQuery(function() {
         select.val(select.attr('data-current'));
         closeAssignSelect(select.closest('td'));
     });
+
+    // ---- Marker metadata trait ontology root dialog ----
+    // Only a term picked from the autocomplete (a valid term of a trait ontology) can be saved:
+    // typing in the box forgets the picked term and disables Save until another is picked.
+    var markerRootDialog = jQuery('#manage_ontologies_marker_root_dialog');
+    var markerRootInput = jQuery('#manage_ontologies_marker_root_input');
+    var markerRootSave = jQuery('#manage_ontologies_marker_root_save');
+    var markerRootCvtermId = null;
+
+    function pickMarkerRoot(cvtermId) {
+        markerRootCvtermId = cvtermId;
+        markerRootSave.prop('disabled', !cvtermId);
+    }
+
+    markerRootInput.autocomplete({
+        source: '/ajax/onto/trait_ontology_term_autocomplete',
+        minLength: 2,
+        appendTo: '#manage_ontologies_marker_root_dialog',
+        select: function(event, ui) {
+            markerRootInput.val(ui.item.value);
+            pickMarkerRoot(ui.item.cvterm_id);
+            return false;
+        }
+    });
+    markerRootInput.on('input', function() { pickMarkerRoot(null); });
+
+    typesTableBody.on('click', 'button.mo-marker-root', function() {
+        var current = jQuery(this).attr('data-current');
+        jQuery('#manage_ontologies_marker_root_current').text(current || 'none').toggleClass('text-muted', !current);
+        markerRootInput.val('');
+        pickMarkerRoot(null);
+        markerRootDialog.modal('show');
+    });
+
+    markerRootDialog.on('shown.bs.modal', function() { markerRootInput.trigger('focus'); });
+    markerRootDialog.on('hide.bs.modal', function() { markerRootInput.autocomplete('close'); });
+
+    markerRootSave.on('click', function() {
+        if (!markerRootCvtermId) { return; }
+        markerRootSave.prop('disabled', true);
+        jQuery('#working_modal').modal('show');
+        jQuery.ajax({
+            url: '/ajax/onto/marker_metadata_trait_ontology_root',
+            type: 'POST',
+            data: { cvterm_id: markerRootCvtermId },
+            dataType: 'json',
+            success: function(response) {
+                jQuery('#working_modal').modal('hide');
+                if (response.error) {
+                    markerRootSave.prop('disabled', false);
+                    alert('Error setting the marker metadata root: ' + response.error);
+                    return;
+                }
+                markerRootDialog.modal('hide');
+                loadTypesOverview(false);
+            },
+            error: function(xhr, status, err) {
+                jQuery('#working_modal').modal('hide');
+                markerRootSave.prop('disabled', false);
+                alert('Error setting the marker metadata root: ' + (err || status));
+            }
+        });
+    });
 });
 </script>
 
@@ -1148,5 +1254,29 @@ jQuery(function() {
     </div>
     <div class="tab-pane fade" id="manage_ontologies_upload_download_tab">
         <p>Pane 3</p>
+    </div>
+</div>
+
+<div class="modal fade" id="manage_ontologies_marker_root_dialog" tabindex="-1" role="dialog" aria-labelledby="manage_ontologies_marker_root_title">
+    <div class="modal-dialog" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title" id="manage_ontologies_marker_root_title">Change Marker Metadata Root</h4>
+            </div>
+            <div class="modal-body">
+                <p>The marker metadata root is the trait ontology term whose child variables can be used to annotate genetic marker data. There is only one: choosing a new term replaces the current one.</p>
+                <p><b>Current root:</b> <span id="manage_ontologies_marker_root_current"></span></p>
+                <div class="form-group">
+                    <label for="manage_ontologies_marker_root_input">New root</label>
+                    <input type="text" class="form-control" id="manage_ontologies_marker_root_input" placeholder="Type a term name or DB:accession, then pick a term" autocomplete="off">
+                    <p class="help-block">Only terms of trait ontologies can be chosen.</p>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-default" data-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-primary" id="manage_ontologies_marker_root_save" disabled>Save</button>
+            </div>
+        </div>
     </div>
 </div>

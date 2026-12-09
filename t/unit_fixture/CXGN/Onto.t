@@ -49,6 +49,17 @@ is($onto->composable_cv_root_cvterm('evt'), undef, 'evt has no root: the fixture
 is($onto->composable_cv_root_cvterm('meta'), undef, 'meta has no root: no metadata ontology is assigned');
 is($onto->composable_cv_root_cvterm('trait_or_nonsense'), undef, 'unknown category has no root');
 
+# marker_metadata_trait_ontology_root replaces the config key of the same name. The
+# OverhaulCvManagement dbpatch marks the root of the default trait ontology.
+is($onto->marker_metadata_trait_ontology_root(), 'CGIAR cassava trait ontology|CO_334:0000000', 'marker metadata root is the default trait ontology root');
+{
+    my $type = $schema->resultset('Cv::Cvterm')->search({ 'me.name' => 'marker_metadata_trait_ontology_root', 'cv.name' => 'trait_property' }, { join => 'cv' })->single();
+    $schema->txn_begin();
+    $schema->resultset('Cv::Cvtermprop')->search({ type_id => $type->cvterm_id })->delete();
+    is($onto->marker_metadata_trait_ontology_root(), undef, 'no marker metadata root when no term is marked');
+    $schema->txn_rollback();
+}
+
 {
     # A time category is listed only when its own cvtype is assigned
     my ($gen_cv_id) = keys %{ $onto->get_composable_cvs_of_type('gen_ontology') };

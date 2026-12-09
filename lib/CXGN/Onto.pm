@@ -987,6 +987,152 @@ sub composable_cv_root_cvterm {
     return SGN::Model::Cvterm::get_trait_from_cvterm_id($self->schema(), $root_id, 'extended');
 }
 
+=head2 marker_metadata_trait_ontology_root
+
+parameters: none
+
+returns: the trait ontology term whose child variables can be used to annotate
+genetic marker data, as 'name|DB:accession' (e.g. 'CGIAR cassava trait
+ontology|CO_334:0000000'). Returns undef if no term is marked.
+
+Replaces the marker_metadata_trait_ontology_root config key. The term is marked
+with a cvtermprop whose type is the 'marker_metadata_trait_ontology_root' term of
+the trait_property cv; the OverhaulCvManagement dbpatch marks the root of the
+default trait ontology. Obsolete terms are skipped. If several terms are marked,
+the one with the lowest rank (then cvtermprop_id) is returned.
+
+=cut
+
+sub marker_metadata_trait_ontology_root {
+    my $self = shift;
+
+    my ($cvterm_id) = $self->schema()->storage->dbh->selectrow_array(<<'EOSQL');
+SELECT marked.cvterm_id
+FROM cvtermprop prop
+JOIN cvterm type ON type.cvterm_id = prop.type_id
+JOIN cv type_cv ON type_cv.cv_id = type.cv_id
+JOIN cvterm marked ON marked.cvterm_id = prop.cvterm_id
+WHERE type_cv.name = 'trait_property' AND type.name = 'marker_metadata_trait_ontology_root'
+  AND marked.is_obsolete = 0
+ORDER BY prop.rank, prop.cvtermprop_id
+LIMIT 1
+EOSQL
+
+    return undef if !$cvterm_id;
+    return SGN::Model::Cvterm::get_trait_from_cvterm_id($self->schema(), $cvterm_id, 'extended');
+}
+
+=head2 set_marker_metadata_trait_ontology_root
+
+parameters: cvterm_id of a term of a trait ontology
+
+Makes the term the marker metadata trait ontology root (see
+marker_metadata_trait_ontology_root). There is only ever one cvtermprop row of
+this type: the existing row is moved to the new term (any extra rows are
+deleted first), or a row is created if there is none. The cvtermprop table is
+locked for the transaction.
+
+The term must be a valid term of a trait ontology: not obsolete, not a
+relationship type, and in a cv assigned the trait_ontology cvtype (see
+trait_ontology_cv_ids). search_trait_ontology_terms offers only such terms.
+
+Returns 1. Dies if the cvterm_id is not valid, is not a valid term of a trait
+ontology, or if the marker_metadata_trait_ontology_root property term does not
+exist (it is created by the OverhaulCvManagement dbpatch).
+
+=cut
+
+sub set_marker_metadata_trait_ontology_root {
+    my $self = shift;
+    my $cvterm_id = shift;
+    my $schema = $self->schema();
+
+    if (!defined $cvterm_id || $cvterm_id !~ /^\d+$/) {
+        die "A valid cvterm_id is required.\n";
+    }
+
+    my $type = $schema->resultset('Cv::Cvterm')->search(
+        { 'me.name' => 'marker_metadata_trait_ontology_root', 'cv.name' => 'trait_property' },
+        { join => 'cv' }
+    )->single();
+    if (!$type) {
+        die "The marker_metadata_trait_ontology_root property does not exist. Run the OverhaulCvManagement dbpatch.\n";
+    }
+    my $type_id = $type->cvterm_id;
+
+    $schema->txn_do(sub {
+        my $dbh = $schema->storage->dbh;
+        $dbh->do('LOCK TABLE cvtermprop IN SHARE ROW EXCLUSIVE MODE');
+
+        my $term = $schema->resultset('Cv::Cvterm')->find({ cvterm_id => $cvterm_id });
+        my %is_trait_cv = map { $_ => 1 } @{ $self->trait_ontology_cv_ids() };
+        if (!$term || $term->is_obsolete || $term->is_relationshiptype || !$is_trait_cv{ $term->cv_id }) {
+            die "cvterm_id $cvterm_id is not a valid term of a trait ontology.\n";
+        }
+
+        my ($first, @extra) = $schema->resultset('Cv::Cvtermprop')->search(
+            { type_id => $type_id },
+            { order_by => [ 'rank', 'cvtermprop_id' ] }
+        )->all();
+
+        if ($first) {
+            # Delete the extra rows first, so the move can't clash with them on (cvterm_id, type_id, rank)
+            $_->delete() for @extra;
+            $first->update({ cvterm_id => $cvterm_id, value => '1', rank => 0 });
+        } else {
+            $schema->resultset('Cv::Cvtermprop')->create({ cvterm_id => $cvterm_id, type_id => $type_id, value => '1', rank => 0 });
+        }
+    });
+
+    return 1;
+}
+
+=head2 search_trait_ontology_terms
+
+parameters: search text, optional limit (default 30)
+
+returns: an arrayref of the terms that can be made the marker metadata trait
+ontology root (see set_marker_metadata_trait_ontology_root) whose name contains
+the text (case ignored), or whose 'DB:accession' starts with it, as
+{ cvterm_id, name, accession ('DB:accession'), cv_name }, sorted by name.
+Returns an empty list for empty text, or if there are no trait ontologies.
+
+=cut
+
+sub search_trait_ontology_terms {
+    my $self = shift;
+    my $text = shift;
+    my $limit = shift || 30;
+
+    $text = '' if !defined $text;
+    $text =~ s/^\s+|\s+$//g;
+    return [] if $text eq '';
+    $limit = 30 if $limit !~ /^\d+$/;
+
+    my $cv_ids = $self->trait_ontology_cv_ids();
+    return [] if !@$cv_ids;
+    my $placeholders = join(',', ('?') x @$cv_ids);
+
+    # Escape LIKE wildcards in the search text
+    (my $pattern = $text) =~ s/([\\%_])/\\$1/g;
+
+    my $terms = $self->schema()->storage->dbh->selectall_arrayref(
+        "SELECT cvterm.cvterm_id, cvterm.name, db.name || ':' || dbxref.accession AS accession, cv.name AS cv_name
+        FROM cvterm
+        JOIN cv USING(cv_id)
+        JOIN dbxref USING(dbxref_id)
+        JOIN db USING(db_id)
+        WHERE cvterm.cv_id IN ($placeholders)
+          AND cvterm.is_obsolete = 0 AND cvterm.is_relationshiptype = 0
+          AND (cvterm.name ILIKE ? OR db.name || ':' || dbxref.accession ILIKE ?)
+        ORDER BY cvterm.name, cvterm.cvterm_id
+        LIMIT ?",
+        { Slice => {} }, @$cv_ids, "%$pattern%", "$pattern%", $limit
+    );
+
+    return $terms;
+}
+
 # The composable cvtypes whose cvs hold time terms: the time ontology and the cvs split out of it.
 my @TIME_CVTYPES = qw(time_ontology toy_ontology tod_ontology tiy_ontology gen_ontology evt_ontology);
 

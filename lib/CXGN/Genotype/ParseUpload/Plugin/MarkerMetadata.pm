@@ -3,6 +3,7 @@ package CXGN::Genotype::ParseUpload::Plugin::MarkerMetadata;
 use Moose::Role;
 use CXGN::File::Parse;
 use CXGN::Onto;
+use SGN::Model::Cvterm;
 use Data::Dumper;
 
 has 'parsed_allele_data' => (is => 'rw', isa => 'HashRef');
@@ -180,21 +181,17 @@ sub _validate_with_plugin {
         push @error_messages, "The following alleles were included in your file more than once: " . join(', ', sort @duplicated_alleles);
     }
 
-    # Ensure that the marker trait ontology root is set in the config
-    if ( ! $self->{marker_metadata_trait_ontology_root} ) {
-        push @error_messages, "The marker metadata trait ontology is not set in the server config.";
+    # Ensure that a trait ontology term is marked as the marker metadata trait ontology root
+    my $marker_metadata_trait_ontology_root = $onto->marker_metadata_trait_ontology_root();
+    if ( ! $marker_metadata_trait_ontology_root ) {
+        push @error_messages, "No trait ontology term is marked as the marker metadata trait ontology root.";
     }
 
     # Check the trait categories against the ontology terms
     else {
 
         # Get cvterm of root term
-        my ($db_name, $accession) = split ":", $self->{marker_metadata_trait_ontology_root};
-        my $db = $schema->resultset('General::Db')->search({ name => $db_name })->first();
-        my $dbxref;
-        $dbxref = $db->find_related('dbxrefs', { accession => $accession }) if $db;
-        my $root_cvterm;
-        $root_cvterm = $dbxref->cvterm if $dbxref;
+        my $root_cvterm = SGN::Model::Cvterm->get_cvterm_row_from_trait_name($schema, $marker_metadata_trait_ontology_root);
         my $root_cvterm_id;
         $root_cvterm_id = $root_cvterm->cvterm_id if $root_cvterm;
 

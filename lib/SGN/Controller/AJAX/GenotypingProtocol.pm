@@ -339,7 +339,6 @@ sub genotyping_protocol_add_marker_metadata_POST : Args(1) {
         filename => $archived_filename_with_path,
         observation_unit_type_name => 'marker',
         nd_protocol_id => $protocol_id,
-        marker_metadata_trait_ontology_root => $c->config->{marker_metadata_trait_ontology_root}
     });
     $parser->load_plugin('MarkerMetadata');
     my $parsed_data = $parser->parse();

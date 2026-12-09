@@ -28,6 +28,10 @@ the new composable cvtypes toy_ontology, tod_ontology, tiy_ontology,
 gen_ontology and evt_ontology. Only terms in the time ontology are moved; where
 one of these root terms belongs to another ontology, that ontology's cv is given
 the cvtype instead.
+Last, it adds the 'marker_metadata_trait_ontology_root' cvterm to the
+trait_property cv. A cvtermprop of this type marks a trait ontology term whose
+child variables can annotate genetic marker data (replacing the config key of
+the same name). The root term of the default trait ontology is marked with it.
 This subclass uses L<Moose>. The parent class uses L<MooseX::Runnable>
 
 =head1 AUTHOR
@@ -53,7 +57,7 @@ extends 'CXGN::Metadata::Dbpatch';
 
 
 has '+description' => ( default => <<'' );
-This patch adds the 'cv_property' cv with the 'cv_visible' and 'cv_editable' cvterms, keeps one trait ontology per db, makes the first trait ontology the default, and splits the time ontology into the toy, tod, tiy, gen and evt composable cvs
+This patch adds the 'cv_property' cv with the 'cv_visible' and 'cv_editable' cvterms, keeps one trait ontology per db, makes the first trait ontology the default, and splits the time ontology into the toy, tod, tiy, gen and evt composable cvs, and adds the 'marker_metadata_trait_ontology_root' trait_property, marking the default trait ontology's root with it
 
 has '+prereq' => (
     default => sub {
@@ -210,6 +214,11 @@ EOSQL
         # Step 6: Split the time ontology's composable subtrees into cvs of their own.
         print STDERR "SPLITTING THE TIME ONTOLOGY INTO COMPOSABLE CVS...\n";
         _split_time_ontology($schema, $dbh, $visible_id, $editable_id);
+
+        # Step 7: Add the marker_metadata_trait_ontology_root trait_property and mark the root of
+        # the default trait ontology with it.
+        print STDERR "ADDING THE MARKER METADATA TRAIT ONTOLOGY ROOT PROPERTY...\n";
+        _mark_marker_metadata_root($schema, $dbh);
     };
 
     try {
@@ -357,6 +366,75 @@ SELECT ?, ?
 WHERE NOT EXISTS (SELECT 1 FROM cvprop WHERE cv_id = ? AND type_id = ?)
 EOSQL
     }
+}
+
+# Adds the 'marker_metadata_trait_ontology_root' cvterm to the trait_property cv. A cvtermprop of
+# this type on a trait ontology term marks it as a root whose child variables can annotate genetic
+# marker data (this replaces the marker_metadata_trait_ontology_root config key). Marks the root of
+# the default trait ontology, unless some term already has the property. The root is picked as in
+# CXGN::Onto::composable_cv_root_cvterm: the cv's only term with no parent in the cv or, if it has
+# several, the only one of them with children in the cv. If there is no default trait ontology or
+# no single root, nothing is marked.
+sub _mark_marker_metadata_root {
+    my ($schema, $dbh) = @_;
+
+    my $name = 'marker_metadata_trait_ontology_root';
+    my $type = $schema->resultset('Cv::Cvterm')->create_with({
+        name => $name,
+        cv   => 'trait_property',
+    });
+    # create_with() ignores 'definition', so set it explicitly
+    $type->update({ definition => 'Marks a trait ontology term whose child variables can be used to annotate genetic marker data.' });
+    my $type_id = $type->cvterm_id;
+
+    my ($already_marked) = $dbh->selectrow_array("SELECT count(*) FROM cvtermprop WHERE type_id = ?", undef, $type_id);
+    if ($already_marked) {
+        print STDERR "$already_marked TERM(S) ALREADY MARKED AS $name; NOT MARKING ANOTHER.\n";
+        return;
+    }
+
+    my ($default_cv_id) = $dbh->selectrow_array(<<'EOSQL');
+SELECT cp.cv_id
+FROM cvprop cp
+JOIN cvterm type ON type.cvterm_id = cp.type_id
+JOIN cv type_cv ON type_cv.cv_id = type.cv_id
+WHERE type_cv.name = 'composable_cvtypes' AND type.name = 'trait_ontology' AND cp.value = 'default'
+ORDER BY cp.cv_id
+LIMIT 1
+EOSQL
+    if (!defined $default_cv_id) {
+        print STDERR "NO DEFAULT TRAIT ONTOLOGY; NOT MARKING A $name.\n";
+        return;
+    }
+
+    # Terms with no parent in the cv, and whether they have children in it.
+    my $roots = $dbh->selectall_arrayref(<<'EOSQL', undef, $default_cv_id);
+SELECT cvterm.cvterm_id,
+    EXISTS (
+        SELECT 1 FROM cvterm_relationship r
+        JOIN cvterm child ON child.cvterm_id = r.subject_id
+        WHERE r.object_id = cvterm.cvterm_id AND child.cv_id = cvterm.cv_id
+    ) AS has_children
+FROM cvterm
+WHERE cvterm.cv_id = ? AND cvterm.is_obsolete = 0 AND cvterm.is_relationshiptype = 0
+  AND NOT EXISTS (
+    SELECT 1 FROM cvterm_relationship r
+    JOIN cvterm parent ON parent.cvterm_id = r.object_id
+    WHERE r.subject_id = cvterm.cvterm_id AND parent.cv_id = cvterm.cv_id
+  )
+ORDER BY cvterm.cvterm_id
+EOSQL
+    my @with_children = grep { $_->[1] } @$roots;
+    my $root_id = @$roots == 1        ? $roots->[0][0]
+                : @with_children == 1 ? $with_children[0][0]
+                :                       undef;
+    if (!defined $root_id) {
+        print STDERR "NO SINGLE ROOT TERM IN THE DEFAULT TRAIT ONTOLOGY (CV $default_cv_id); NOT MARKING A $name.\n";
+        return;
+    }
+
+    $dbh->do("INSERT INTO cvtermprop (cvterm_id, type_id, value, rank) VALUES (?, ?, '1', 0)", undef, $root_id, $type_id);
+    print STDERR "MARKED TERM $root_id, THE ROOT OF THE DEFAULT TRAIT ONTOLOGY (CV $default_cv_id), AS $name.\n";
 }
 
 
