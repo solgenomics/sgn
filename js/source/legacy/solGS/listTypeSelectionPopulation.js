@@ -389,7 +389,7 @@ jQuery(document).ready(function () {
                 }
               })
               .fail(function () {
-                alert("Error occured checking if the selection population has predicted output.");
+                alert("Error occurred checking if the selection population has predicted output.");
               });
           } else {
             //TO-DO
@@ -423,7 +423,7 @@ jQuery(document).ready(function () {
             }
           })
           .fail(function () {
-            alert("Error occured checking if the selection population has predicted output.");
+            alert("Error occurred checking if the selection population has predicted output.");
           });
         }
       }

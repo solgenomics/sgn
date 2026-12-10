@@ -16,11 +16,11 @@ gebvPhenoRegPlotDivId: '#gebv_pheno_regression_plot',
 
 checkDataExists: function(args) {
 
-    var regArgs = JSON.stringify(args);
+    var regressionArgs = JSON.stringify(args);
     var checkData = jQuery.ajax({
         type: 'POST',
         dataType: 'json',
-        data: {'arguments': regArgs},
+        data: {'arguments': regressionArgs},
         url: '/solgs/check/regression/data/',
     });
 
@@ -31,12 +31,12 @@ checkDataExists: function(args) {
 
 getRegressionData: function(args) { 
        
-    var regArgs = JSON.stringify(args);
+    var regressionArgs = JSON.stringify(args);
 
    var regData =  jQuery.ajax({
         type: 'POST',
         dataType: 'json',
-        data: {'arguments': regArgs},
+        data: {'arguments': regressionArgs},
         url: '/solgs/get/regression/data/',
     });
 
@@ -83,7 +83,7 @@ jQuery(document).ready( function() {
     }); 
 
     solGS.gebvPhenoRegression.getRegressionData(args).fail(function(res){ 
-        jQuery("#gebvs_pheno_regression_message").html('Error occured requesting for theGEBVs vs observed phenotypes regression data.');
+        jQuery("#gebvs_pheno_regression_message").html('Error occurred requesting for theGEBVs vs observed phenotypes regression data.');
     });
 
     jQuery("#gebv_pheno_regression_canvas").on('click' , 'a', function(e) {

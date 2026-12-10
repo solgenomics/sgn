@@ -47,7 +47,7 @@ function searchTraits (name) {
 	    },	    
 	    error: function () {
 		jQuery("#search_trait_message")
-	    	    .html('Error occured searching for trait ' + name)
+	    	    .html('Error occurred searching for trait ' + name)
 	    	    .show()
 		    .fadeOut(5000);
 		

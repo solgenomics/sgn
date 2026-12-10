@@ -79,7 +79,7 @@ solGS.submitJob = {
         }
       },
       error: function () {
-        alert("Error occured checking for cached output.");
+        alert("Error occurred checking for cached output.");
       },
     });
   },
@@ -411,7 +411,7 @@ solGS.submitJob = {
 
     checkName.fail(function (res) {
       var message =
-        "Error occured submitting the job. Please contact the developers." +
+        "Error occurred submitting the job. Please contact the developers." +
         "\n\nHint: " +
         response.result;
       solGS.alertMessage(message);
@@ -601,7 +601,7 @@ solGS.submitJob = {
         }
       },
       error: function () {
-        var message = "Error occured calling the function to save your analysis profile.";
+        var message = "Error occurred calling the function to save your analysis profile.";
         solGS.alertMessage(message);
       },
     });
@@ -618,7 +618,7 @@ solGS.submitJob = {
           solGS.submitJob.submissionFeedback(res.arguments);
         } else {
           var message =
-            "Error occured submitting the job. Please contact the developers." +
+            "Error occurred submitting the job. Please contact the developers." +
             "\n\nHint: " +
             res.result;
           solGS.alertMessage(message);
@@ -626,7 +626,7 @@ solGS.submitJob = {
       },
       error: function (response) {
         var message =
-          "Error occured submitting the job. Please contact the developers." +
+          "Error occurred submitting the job. Please contact the developers." +
           "\n\nHint: " +
           res.result;
         solGS.alertMessage(message);

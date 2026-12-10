@@ -234,7 +234,7 @@ my $coderef = sub {
 try {
     $schema->txn_do($coderef);
     if (!$opt_t) {
-	print "Transaction succeeded! Commiting user data! \n\n";
+	print "Transaction succeeded! Committing user data! \n\n";
     }
     else {
 	die "Not storing, rolling back\n";
@@ -242,7 +242,7 @@ try {
     
 } catch {
     # Transaction failed
-    die "An error occured! Rolling back!" . $_ . "\n";
+    die "An error occurred! Rolling back!" . $_ . "\n";
 };
 
 $dbh->disconnect();

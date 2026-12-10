@@ -47,7 +47,7 @@ sub search_table_csv_or_tsv {
         @data = $phenotypes_search->get_phenotype_matrix();
     }
     catch {
-        return CXGN::BrAPI::JSONResponse->return_error($status, 'An Error Occured During Phenotype Search CSV');
+        return CXGN::BrAPI::JSONResponse->return_error($status, 'An Error Occurred During Phenotype Search CSV');
     }
 
     my %result;

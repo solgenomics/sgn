@@ -7,7 +7,7 @@
 
 =cut
 
-package SGN::Controller::DroneImagery::DroneImageryUpload;
+package SGN::Controller::DroneImageryUpload;
 
 use Moose;
 use Data::Dumper;
@@ -187,7 +187,7 @@ sub upload_drone_imagery : Path("/drone_imagery/upload_drone_imagery") :Args(0) 
         }
         my $drone_run_date_obj = Time::Piece->strptime($new_drone_run_date, "%Y/%m/%d %H:%M:%S");
         if (exists($seen_field_trial_drone_run_dates{$drone_run_date_obj->epoch})) {
-            $c->stash->{rest} = { error => "An imaging event has already occured on this field trial at the same date and time! Please give a unique date/time for each imaging event!" };
+            $c->stash->{rest} = { error => "An imaging event has already occurred on this field trial at the same date and time! Please give a unique date/time for each imaging event!" };
             $c->detach();
         }
 
@@ -602,7 +602,7 @@ sub upload_drone_imagery : Path("/drone_imagery/upload_drone_imagery") :Args(0) 
 
         my $current_odm_image_count = $new_drone_run_band_stitching_odm_current_image_count+scalar(@$image_paths);
         if ($current_odm_image_count < 25) {
-            $c->stash->{message} = "Upload more than $current_odm_image_count images! Atleast 25 are required for OpenDroneMap to stitch.";
+            $c->stash->{message} = "Upload more than $current_odm_image_count images! At least 25 are required for OpenDroneMap to stitch.";
             $c->stash->{template} = 'generic_message.mas';
             return;
         }
@@ -1126,7 +1126,7 @@ sub upload_drone_imagery_bulk : Path("/drone_imagery/upload_drone_imagery_bulk")
     #     my $field_trial_name = $v->{field_trial_name};
     #     my $field_trial_id = $v->{field_trial_id};
     #     if (exists($seen_field_trial_drone_run_dates{$time})) {
-    #         $c->stash->{message} = "An imaging event has already occured on this field trial ($field_trial_name) at the same date and time ($date)! Please give a unique date/time for each imaging event!";
+    #         $c->stash->{message} = "An imaging event has already occurred on this field trial ($field_trial_name) at the same date and time ($date)! Please give a unique date/time for each imaging event!";
     #         $c->stash->{template} = 'generic_message.mas';
     #         return;
     #     }
@@ -1745,7 +1745,7 @@ sub upload_drone_imagery_bulk_previous : Path("/drone_imagery/upload_drone_image
         my $imaging_event_date_time_object = Time::Piece->strptime($imaging_event_date, "%Y/%m/%d %H:%M:%S");
 
         if (exists($seen_field_trial_drone_run_dates{$imaging_event_date_time_object->epoch})) {
-            $c->stash->{message} = "An imaging event has already occured on this field trial at the same date and time ($imaging_event_date)! Please give a unique date/time for each imaging event!";
+            $c->stash->{message} = "An imaging event has already occurred on this field trial at the same date and time ($imaging_event_date)! Please give a unique date/time for each imaging event!";
             $c->stash->{template} = 'generic_message.mas';
             return;
         }
@@ -2296,7 +2296,7 @@ sub _check_user_login {
         if (!$user_info[0]){
             $c->stash->{message} = 'You must be logged in to do this!';
             $c->stash->{template} = 'generic_message.mas';
-            return;
+            $c->detach();
         }
         $user_id = $user_info[0];
         $user_role = $user_info[1];
@@ -2306,7 +2306,7 @@ sub _check_user_login {
         if (!$c->user){
             $c->stash->{message} = 'You must be logged in to do this!';
             $c->stash->{template} = 'generic_message.mas';
-            return;
+            $c->detach();
         }
         $user_id = $c->user()->get_object()->get_sp_person_id();
         $user_name = $c->user()->get_object()->get_username();
