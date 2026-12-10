@@ -673,7 +673,7 @@ sub delete_parent_term_POST {
         # allow_trait_edits is a list of editable ontologies, or 1 for the first trait ontology
         my @editable = split(/,/, $c->config->{allow_trait_edits} // '');
         if (@editable == 1 && $editable[0] eq '1') {
-            my @root_nodes = CXGN::Onto->new({ schema => $schema })->get_root_nodes('trait_ontology');
+            my @root_nodes = CXGN::Onto->new({ schema => $schema })->get_root_nodes(['trait_ontology']);
             @editable = @root_nodes ? ($root_nodes[0]->[1] =~ s/:.*//r) : ();
         }
         if (!any { $_ eq $cvterm->db->name() } @editable) {
