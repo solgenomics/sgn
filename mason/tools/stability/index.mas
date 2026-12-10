@@ -94,11 +94,11 @@
   <h5> 1. Dataset must have at least trials and trait(s).</h5>
   <h5> 2. Trials must be placed in more than 1 location. </h5>
   <h5> 3. Accessions must be placed in all locations with replications. Check the trial design to make sure it has replications. </h5>
-  <h5> 4. The same trait must be available in all selected locations. Missing data is acceptable for some replications, however the model wont work if it is missing data in all replications. </h5>
+  <h5> 4. The same trait must be available in all selected locations. Missing data is acceptable for some replications, however the model won't work if it is missing data in all replications. </h5>
   <h5><b>Impuation:</b></h5>
   <h5> Imputation is based on genotypes average using the R package mice. The imputation accuracy is processed by subsetting the data and calculating the correlation between imputed and original data. </h5>
   <h5><b>Output:</b></h5>
-  <h5>The AMMI graphic shows stable varieties with horizintal lines. The slope is proportional to their stability index.</h5>
+  <h5>The AMMI graphic shows stable varieties with horizontal lines. The slope is proportional to their stability index.</h5>
   
   <center>
     <div id="stability_summary"></div>
@@ -158,17 +158,32 @@ jQuery(document).ready(function() {
     alert('You must be logged in to use Stability');
   }
   $('#pheno_select').attr("disabled",true).html('');
+  var preview_dataset_id = null;
+  var preview_request = 0;
   jQuery('#dataset_select').click(function() {
+    preview_dataset_id = null;
+    ++preview_request;
     $('#pheno_select').attr("disabled",true).html('');
     $('#pheno_summary_table').html('');
     $('#stability_output').empty();
   });
   jQuery('#selectDataset').click(function() {
-    var dataset_id = get_dataset_id();
+    prepare_preview(get_dataset_id(), '');
+  });
+  // The preview must use the same outlier setting as the analysis.
+  jQuery('#dataset_trait_outliers').change(function() {
+    if (preview_dataset_id) { prepare_preview(preview_dataset_id, $('#pheno_select').val()); }
+  });
+  function prepare_preview(dataset_id, trait) {
+    var request = ++preview_request;
+    preview_dataset_id = dataset_id;
+    $('#pheno_select').attr("disabled",true);
+    $('#pheno_summary_table').html('');
     $.ajax({
       url: '/ajax/stability/shared_phenotypes',
-      data: {'dataset_id': dataset_id},
+      data: {'dataset_id': dataset_id, 'dataset_trait_outliers': $('#dataset_trait_outliers').is(':checked') ? 1 : 0},
       success: function(response) {
+        if (request !== preview_request) { return; }
         if (response.error) {
           $('#dataset_select').val('ERROR');
         }
@@ -179,13 +194,16 @@ jQuery(document).ready(function() {
       }
       $('#pheno_select').attr("disabled",false).html(option_html);
         jQuery('#tempfile').html(response.tempfile);
+      var kept = $('#pheno_select option').filter(function() { return this.value === trait; });
+      if (trait && kept.length) { $('#pheno_select').val(trait).change(); }
     }
         },
         error: function(response) {
+          if (request !== preview_request) { return; }
           alert("An error occurred, please check the datase.");
       }
     });
-  });
+  }
 
 
 $(document).ready(function(){
