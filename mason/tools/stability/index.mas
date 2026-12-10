@@ -158,17 +158,32 @@ jQuery(document).ready(function() {
     alert('You must be logged in to use Stability');
   }
   $('#pheno_select').attr("disabled",true).html('');
+  var preview_dataset_id = null;
+  var preview_request = 0;
   jQuery('#dataset_select').click(function() {
+    preview_dataset_id = null;
+    ++preview_request;
     $('#pheno_select').attr("disabled",true).html('');
     $('#pheno_summary_table').html('');
     $('#stability_output').empty();
   });
   jQuery('#selectDataset').click(function() {
-    var dataset_id = get_dataset_id();
+    prepare_preview(get_dataset_id(), '');
+  });
+  // The preview must use the same outlier setting as the analysis.
+  jQuery('#dataset_trait_outliers').change(function() {
+    if (preview_dataset_id) { prepare_preview(preview_dataset_id, $('#pheno_select').val()); }
+  });
+  function prepare_preview(dataset_id, trait) {
+    var request = ++preview_request;
+    preview_dataset_id = dataset_id;
+    $('#pheno_select').attr("disabled",true);
+    $('#pheno_summary_table').html('');
     $.ajax({
       url: '/ajax/stability/shared_phenotypes',
-      data: {'dataset_id': dataset_id},
+      data: {'dataset_id': dataset_id, 'dataset_trait_outliers': $('#dataset_trait_outliers').is(':checked') ? 1 : 0},
       success: function(response) {
+        if (request !== preview_request) { return; }
         if (response.error) {
           $('#dataset_select').val('ERROR');
         }
@@ -179,13 +194,16 @@ jQuery(document).ready(function() {
       }
       $('#pheno_select').attr("disabled",false).html(option_html);
         jQuery('#tempfile').html(response.tempfile);
+      var kept = $('#pheno_select option').filter(function() { return this.value === trait; });
+      if (trait && kept.length) { $('#pheno_select').val(trait).change(); }
     }
         },
         error: function(response) {
+          if (request !== preview_request) { return; }
           alert("An error occurred, please check the datase.");
       }
     });
-  });
+  }
 
 
 $(document).ready(function(){
