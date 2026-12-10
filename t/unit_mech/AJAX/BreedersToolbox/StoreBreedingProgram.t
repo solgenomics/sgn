@@ -55,12 +55,18 @@ if ($existing) {
     is($schema->resultset('Project::Project')->find({ project_id => $existing->project_id() })->name(), $existing_name, 'a plain user cannot rename a program');
 }
 
-# a curator still can; the name carries an apostrophe and a closing script tag
+# only a curator can store a program; the name carries an apostrophe and a closing script tag
 my $tricky_name = q{O'Neil </script><b id="dbstats_probe">x</b>};
+my $johndoe = browser('johndoe');
+$johndoe->post("$server/breeders/program/store", { name => $tricky_name, desc => 'x' });
+$r = eval { decode_json($johndoe->content) } || {};
+ok($r->{error}, 'a submitter cannot store a program') or diag explain $r;
+ok(!program_id($tricky_name), 'nothing was stored for the submitter');
+
 my $janedoe = browser('janedoe');
 $janedoe->post("$server/breeders/program/store", { name => $tricky_name, desc => 'x' });
 $r = eval { decode_json($janedoe->content) } || {};
-ok(!$r->{error}, 'a curator stores a program') or diag explain $r;
+ok(!$r->{error}, 'a curator can store a program') or diag explain $r;
 my $tricky_id = program_id($tricky_name);
 ok($tricky_id, 'the program exists');
 
