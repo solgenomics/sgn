@@ -48,7 +48,7 @@ jQuery(document).ready(function(){
                 var attrs = row[fmt].name_attributes || [];
                 var use_separator = '';
                 use_separator = row[fmt].use_separator;
-                if (use_separator === '0') {
+                if ((use_separator === '0') && (row[fmt].name_type !== 'plot')) {
                     return attrs.map(function(a) { return typeof a === 'object' ? a.text : a; }).join("");
                 } else {
                     return attrs.map(function(a) { return typeof a === 'object' ? a.text : a; }).join('_');
