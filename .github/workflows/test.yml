@@ -3,6 +3,14 @@ on:
     paths-ignore:
       - 'docs/**'
       - '**.md'
+  # Also test master after every merge: a test that breaks there is then
+  # reported on master, not later through unrelated pull requests.
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
 
 env:
   # A folder can run in parts: each part runs the folder's test files whose
