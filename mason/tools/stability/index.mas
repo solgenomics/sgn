@@ -94,11 +94,11 @@
   <h5> 1. Dataset must have at least trials and trait(s).</h5>
   <h5> 2. Trials must be placed in more than 1 location. </h5>
   <h5> 3. Accessions must be placed in all locations with replications. Check the trial design to make sure it has replications. </h5>
-  <h5> 4. The same trait must be available in all selected locations. Missing data is acceptable for some replications, however the model wont work if it is missing data in all replications. </h5>
+  <h5> 4. The same trait must be available in all selected locations. Missing data is acceptable for some replications, however the model won't work if it is missing data in all replications. </h5>
   <h5><b>Impuation:</b></h5>
   <h5> Imputation is based on genotypes average using the R package mice. The imputation accuracy is processed by subsetting the data and calculating the correlation between imputed and original data. </h5>
   <h5><b>Output:</b></h5>
-  <h5>The AMMI graphic shows stable varieties with horizintal lines. The slope is proportional to their stability index.</h5>
+  <h5>The AMMI graphic shows stable varieties with horizontal lines. The slope is proportional to their stability index.</h5>
   
   <center>
     <div id="stability_summary"></div>
