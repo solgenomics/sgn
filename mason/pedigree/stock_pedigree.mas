@@ -108,7 +108,7 @@ $stock_id
     });
 
     jQuery("#stock_autocomplete").autocomplete({
-        source: '/ajax/stock/accession_autocomplete'
+        source: '/ajax/stock/accession_vector_construct_autocomplete'
     });
 
     jQuery('input:radio[name="parent_type"]').change(function(){
@@ -137,7 +137,7 @@ $stock_id
       jQuery.ajax({
         url: '/ajax/stock/add_stock_parent',
         dataType: "json",
-        type: 'GET',
+        type: 'POST',
         async: false,
         data: 'stock_id='+stock_id+'&parent_name='+parentName+'&parent_type='+parentType+'&cross_type='+cross_type,
         error: function(response) {
@@ -203,7 +203,7 @@ $stock_id
     </label>
     <select class="form-control" style="max-width:12em; display:inline-block;">
         <option selected disabled>Select Trait Type</option>
-        <option>Nominal/Catagorical</option>
+        <option>Nominal/Categorical</option>
         <option>Scale/Numeric</option>
     </select>
     <select class="form-control" style="max-width:10em; display:inline-block;">
@@ -215,11 +215,11 @@ $stock_id
 <script type="text/javascript">
         "use strict";
 
-        // This function initializes and draws a Pedigree Viewer for a specified stock ID. 
-        // The Pedigree Viewer is configured with a base URL, an authentication token (if login is required), 
-        // and a callback function to generate links for each node in the viewer.        
+        // This function initializes and draws a Pedigree Viewer for a specified stock ID.
+        // The Pedigree Viewer is configured with a base URL, an authentication token (if login is required),
+        // and a callback function to generate links for each node in the viewer.
         function drawPedigreeViewer() {
-        
+
             var STOCK_ID = "<% $stock_id %>";
             var base_url="/brapi/v2";
             var auth_token;
@@ -254,7 +254,7 @@ $stock_id
             drawPedigreeViewer();
             onSwitchElement.removeEventListener('click', onSwitchHandler);
         }
-                
+
 // ;
 // (function(){
 //     var STOCK_ID = "<% $stock_id %>";
