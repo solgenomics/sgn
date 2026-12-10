@@ -717,21 +717,22 @@ sub multi_pops_genotype_data {
 
 }
 
+
 sub combined_pops_catalogue_file {
-    my ( $self, $c ) = @_;
+    my ( $self, $c, $combo_pops_id ) = @_;
 
-    my $combo_pops_id = $c->stash->{combo_pops_id} || $c->stash->{training_pop_id};
-    my $cache_dir = $c->controller('solGS::Files')->solgs_cache_dir($c, $combo_pops_id);
-    
-    my $cache_data = {
-        key       => 'combined_pops_catalogue_file',
-        file      => 'combined_pops_catalogue_file',
-        stash_key => 'combined_pops_catalogue_file',
-        cache_dir => $cache_dir
-    };
+    if ( !$combo_pops_id ) {    
+        $combo_pops_id = $c->stash->{combo_pops_id} || $c->stash->{training_pop_id};
+    }
 
-    $c->controller('solGS::Files')->cache_file( $c, $cache_data );
+    my $cache_dir = $c->controller('solGS::Files')->solgs_cache_dir( $c, $combo_pops_id );
+    my $file = File::Spec->catfile( $cache_dir, 'combined_pops_catalogue_file' );
 
+    $file = "${file}.txt" if !-e $file && -e "${file}.txt";
+
+    $c->stash->{combined_pops_catalogue_file} = $file;
+
+    return $file;
 }
 
 sub catalogue_combined_pops {
@@ -750,18 +751,15 @@ sub catalogue_combined_pops {
     $entry = $combo_pops_id . "\t" . $entry;
     my @entry = ($entry);
 
-    $self->combined_pops_catalogue_file($c);
-    my $file = $c->stash->{combined_pops_catalogue_file};
+    my $file = $self->combined_pops_catalogue_file( $c, $combo_pops_id );
 
     if ( !-s $file ) {
         my $header = 'combo_pops_id' . "\t" . 'trials_ids' . "\n";
         write_file( $file, { binmode => ':utf8' }, ( $header, $entry ) );
     }
     else {
-        my @entries;
-        for my $line ( read_file($file, { binmode => ':utf8' }) ) {
-            push @entries, $line =~ s/\n// ? $line : undef;
-        }
+        # the last line has no newline
+        my @entries = map { s/\n$//r } read_file( $file, { binmode => ':utf8' } );
         my @intersect = intersect( @entry, @entries );
         unless (@intersect) {
             write_file(
@@ -779,8 +777,12 @@ sub get_combined_pops_list {
 
     $id = $c->stash->{combo_pops_id} if !$id;
 
-    $self->combined_pops_catalogue_file($c);
-    my $combo_pops_catalogue_file = $c->stash->{combined_pops_catalogue_file};
+    my $combo_pops_catalogue_file =
+      $self->combined_pops_catalogue_file( $c, $id );
+
+    if (!-s $combo_pops_catalogue_file) {
+        return [];
+    }
 
     my @combos =
       uniq( read_file( $combo_pops_catalogue_file, { binmode => ':utf8' } ) );
@@ -1227,7 +1229,7 @@ sub combined_pops_gs_input_files {
     my $input_file =
       $c->controller('solGS::Files')
       ->create_tempfile( $temp_dir,
-        "input_files_${trait_abbr}_${training_pop_id}" );
+        "input_files_${trait_abbr}-${training_pop_id}" );
     write_file( $input_file, { binmode => ':utf8' }, $input_files );
 
     $c->stash->{combined_pops_gs_input_files} = $input_file;
@@ -1447,13 +1449,13 @@ sub combine_trait_data_input {
     my $tempfile_input =
       $c->controller('solGS::Files')
       ->create_tempfile( $temp_dir,
-        "input_files_${trait_abbr}_${combo_pops_id}_combine" );
+        "input_files_${trait_abbr}-${combo_pops_id}-combine" );
     write_file( $tempfile_input, { binmode => ':utf8' }, $input_files );
 
     my $tempfile_output =
       $c->controller('solGS::Files')
       ->create_tempfile( $temp_dir,
-        "output_files_${trait_abbr}_${combo_pops_id}_combine" );
+        "output_files_${trait_abbr}-${combo_pops_id}-combine" );
     write_file( $tempfile_output, { binmode => ':utf8' }, $output_files );
 
     die "\nCan't call combine populations R script without a trait id."
@@ -1466,7 +1468,7 @@ sub combine_trait_data_input {
     $c->stash->{combine_input_files}  = $tempfile_input;
     $c->stash->{combine_output_files} = $tempfile_output;
     $c->stash->{combine_r_temp_file} =
-      "combine-pops-${combo_pops_id}_${trait_abbr}";
+      "combine-pops-${combo_pops_id}-${trait_abbr}";
 }
 
 sub r_combine_populations {

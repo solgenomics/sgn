@@ -144,6 +144,10 @@ sub observations_store {
         print STDERR "Error: $stored_observation_error\n";
         return CXGN::BrAPI::JSONResponse->return_error($status, $stored_observation_error);
     }
+
+    ### remove cached analyses result of the trials whose phenotype data changed
+    $c->controller('solGS::clearCache')->clear_trials_cache($c, $store_observations->affected_trial_ids) if $c;
+
     if ($stored_observation_success) {
         print STDERR "Success: $stored_observation_success\n";
         $result{observations} = $stored_observation_details;

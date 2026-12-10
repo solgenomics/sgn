@@ -313,7 +313,7 @@ sub analysis_report_file {
 
         if ($analysis_type =~ /selection_prediction/) 
         {     
-            $pop_id .= "_" . $c->stash->{selection_pop_id};
+            $pop_id .= "-" . $c->stash->{selection_pop_id};
         }
 
         $file_id  = "${pop_id}-${trait_abbr}-GP-${protocol_id}";
@@ -399,8 +399,8 @@ sub combined_gebvs_file {
     my $cache_dir = $self->solgs_cache_dir($c, $pop_id);
 
     my $cache_data = {
-        key       => 'selected_traits_gebv_' . $pop_id . '_' . $identifier,
-        file      => 'selected_traits_gebv_' . $pop_id . '_' . $identifier,
+        key       => 'selected_traits_gebv_' . $pop_id . '-' . $identifier,
+        file      => 'selected_traits_gebv_' . $pop_id . '-' . $identifier,
         stash_key => 'selected_traits_gebv_file',
         cache_dir => $cache_dir
     };
@@ -416,7 +416,7 @@ sub trait_phenotype_file {
     my $protocol_id = $c->stash->{genotyping_protocol_id};
 
     my $cache_dir = $self->solgs_cache_dir($c, $pop_id);
-    my $exp = "phenotype_data_${trait}_${pop_id}";
+    my $exp = "phenotype_data_${trait}-${pop_id}";
     my $file = $self->grep_file($cache_dir, $exp);
 
     $c->stash->{trait_phenotype_file} = $file;
@@ -480,8 +480,8 @@ sub population_metadata_file {
     $user_id = $person->get_username();
 
     my $cache_data = {
-        key => "metadata_${user_id}_${file_id}",
-        file => "metadata_${user_id}_${file_id}",
+        key => "metadata_${user_id}-${file_id}",
+        file => "metadata_${user_id}-${file_id}",
         stash_key => 'population_metadata_file',
 		cache_dir => $dir,
     };

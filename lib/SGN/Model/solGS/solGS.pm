@@ -2235,6 +2235,43 @@ sub get_dataset_genotype_data {
 
 }
 
+sub get_lists_with_trials {
+    my ( $self, $trial_ids ) = @_;
+
+    return [] if !@$trial_ids;
+
+    my $q = "SELECT list_item.list_id FROM sgn_people.list_item
+                        JOIN sgn_people.list ON list.list_id = list_item.list_id
+                        JOIN cvterm ON cvterm.cvterm_id = list.type_id
+                        JOIN project ON project.name = list_item.content
+                        WHERE cvterm.name = 'trials'
+                            AND project.project_id = ANY (?)
+                    UNION
+                    SELECT list_item.list_id FROM sgn_people.list_item
+                        JOIN sgn_people.list ON list.list_id = list_item.list_id
+                        JOIN cvterm ON cvterm.cvterm_id = list.type_id
+                        JOIN stock ON stock.uniquename = list_item.content
+                        JOIN nd_experiment_stock ON nd_experiment_stock.stock_id = stock.stock_id
+                        JOIN nd_experiment_project ON nd_experiment_project.nd_experiment_id = nd_experiment_stock.nd_experiment_id
+                        WHERE cvterm.name = 'plots'
+                            AND nd_experiment_project.project_id = ANY (?)
+                    ORDER BY list_id";
+
+    my $sth = $self->schema->storage->dbh->prepare($q);
+
+    $sth->execute( $trial_ids, $trial_ids );
+
+    my @lists_ids;
+
+    while ( my $list_id = $sth->fetchrow_array() ) {
+        push @lists_ids, $list_id;
+    }
+
+    return \@lists_ids;
+
+}
+
+
 __PACKAGE__->meta->make_immutable;
 
 #####

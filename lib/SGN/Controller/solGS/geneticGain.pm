@@ -108,7 +108,7 @@ sub genetic_gain_boxplot : Path('/solgs/genetic/gain/boxplot/') Args(0) {
         $c->stash->{rest}{Error}        = undef;
     }
     else {
-        $c->stash->{rest}{Error} = 'Error occured plotting the boxplot(s).';
+        $c->stash->{rest}{Error} = 'Error occurred plotting the boxplot(s).';
     }
 
 }
@@ -187,7 +187,7 @@ sub boxplot_id {
     }
 
     $c->stash->{boxplot_id} =
-      "${training_pop_id}_${selection_pop_id}_${trait_id}-${protocol_id}";
+      "${training_pop_id}-${selection_pop_id}-${trait_id}-GP-${protocol_id}";
 
 }
 

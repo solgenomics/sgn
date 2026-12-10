@@ -188,7 +188,7 @@ sub histogram_input_files {
 	);
 
     my $tmp_dir = $c->stash->{histogram_temp_dir};
-    my $name = "histogram_input_files_${pop_id}_${trait_id}";
+    my $name = "histogram_input_files_${pop_id}-${trait_id}";
     my $tempfile =  $c->controller('solGS::Files')->create_tempfile($tmp_dir, $name);
     write_file($tempfile, {binmode => ':utf8'}, $file_list);
 
@@ -216,7 +216,7 @@ sub histogram_output_files {
 	);
 
     my $tmp_dir = $c->stash->{histogram_temp_dir};
-    my $name = "histogram_output_files_${pop_id}_${trait_id}";
+    my $name = "histogram_output_files_${pop_id}-${trait_id}";
     my $tempfile =  $c->controller('solGS::Files')->create_tempfile($tmp_dir, $name);
     write_file($tempfile, {binmode => ':utf8'}, $file_list);
 

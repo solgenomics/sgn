@@ -577,7 +577,7 @@ sub input_files {
             $pheno_file, $formatted_phenotype_file, $geno_file, $traits_file,
             $model_info_file, $selection_population_file, );
 
-        my $name     = "input_files_${trait_abbr}_${training_pop_id}";
+        my $name     = "input_files_${trait_abbr}-${training_pop_id}";
         my $temp_dir = $c->controller('solGS::Files')->solgs_tempfiles_dir($c);
         my $tempfile =
           $c->controller('solGS::Files')->create_tempfile( $temp_dir, $name );
@@ -656,8 +656,8 @@ sub output_files {
         $c->stash->{genotype_filtering_log_file},
     );
 
-    my $name = "output_files_${trait_abbr}_${training_pop_id}";
-    $name .= "_${selection_pop_id}" if $selection_pop_id;
+    my $name = "output_files_${trait_abbr}-${training_pop_id}";
+    $name .= "-${selection_pop_id}" if $selection_pop_id;
     my $temp_dir = $c->controller('solGS::Files')->solgs_tempfiles_dir($c);
     my $tempfile =
       $c->controller('solGS::Files')->create_tempfile( $temp_dir, $name );
