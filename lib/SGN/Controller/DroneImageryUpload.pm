@@ -2296,7 +2296,7 @@ sub _check_user_login {
         if (!$user_info[0]){
             $c->stash->{message} = 'You must be logged in to do this!';
             $c->stash->{template} = 'generic_message.mas';
-            return;
+            $c->detach();
         }
         $user_id = $user_info[0];
         $user_role = $user_info[1];
@@ -2306,7 +2306,7 @@ sub _check_user_login {
         if (!$c->user){
             $c->stash->{message} = 'You must be logged in to do this!';
             $c->stash->{template} = 'generic_message.mas';
-            return;
+            $c->detach();
         }
         $user_id = $c->user()->get_object()->get_sp_person_id();
         $user_name = $c->user()->get_object()->get_username();
