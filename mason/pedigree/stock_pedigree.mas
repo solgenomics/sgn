@@ -141,11 +141,11 @@ use CXGN::Stock;
 <script type="text/javascript">
         "use strict";
 
-        // This function initializes and draws a Pedigree Viewer for a specified stock ID. 
-        // The Pedigree Viewer is configured with a base URL, an authentication token (if login is required), 
-        // and a callback function to generate links for each node in the viewer.        
+        // This function initializes and draws a Pedigree Viewer for a specified stock ID.
+        // The Pedigree Viewer is configured with a base URL, an authentication token (if login is required),
+        // and a callback function to generate links for each node in the viewer.
         function drawPedigreeViewer() {
-        
+
             var STOCK_ID = "<% $stock_id %>";
             var base_url="/brapi/v2";
             var auth_token;
@@ -180,7 +180,7 @@ use CXGN::Stock;
             drawPedigreeViewer();
             onSwitchElement.removeEventListener('click', onSwitchHandler);
         }
-                
+
 // ;
 // (function(){
 //     var STOCK_ID = "<% $stock_id %>";

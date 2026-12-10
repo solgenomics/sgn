@@ -70,7 +70,7 @@ sub add_stockprop_POST {
     my $response;
     my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
     if (!$c->user()) {
-	    $c->stash->{rest} = { error => "Log in required for adding stock properties." }; 
+	    $c->stash->{rest} = { error => "Log in required for adding stock properties." };
         return;
     }
 
@@ -969,7 +969,7 @@ sub stock_autocomplete_GET :Args(0) {
     $c->stash->{rest} = \@response_list;
 }
 
-=head2 accession_autocomplete
+=head2 accession_vector_construct_autocomplete
 
  Usage:
  Desc:
@@ -980,9 +980,9 @@ sub stock_autocomplete_GET :Args(0) {
 
 =cut
 
-sub accession_autocomplete : Local : ActionClass('REST') { }
+sub accession_vector_construct_autocomplete : Local : ActionClass('REST') { }
 
-sub accession_autocomplete_GET :Args(0) {
+sub accession_vector_construct_autocomplete_GET :Args(0) {
     my ($self, $c) = @_;
 
     my $term = $c->req->param('term');
@@ -1326,7 +1326,7 @@ sub cross_male_parent_autocomplete_GET : Args(0){
 }
 
 
-=head2 only_accession_autocomplete
+=head2 accession_autocomplete
 
  Usage:
  Desc:
@@ -1337,9 +1337,9 @@ sub cross_male_parent_autocomplete_GET : Args(0){
 
 =cut
 
-sub only_accession_autocomplete : Local : ActionClass('REST') { }
+sub accession_autocomplete : Local : ActionClass('REST') { }
 
-sub only_accession_autocomplete_GET :Args(0) {
+sub accession_autocomplete_GET :Args(0) {
     my ($self, $c) = @_;
 
     my $term = $c->req->param('term');

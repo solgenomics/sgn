@@ -98,6 +98,27 @@ like(save_pair($ancestor, { id => $population->stock_id }, {}, 'open'),
 is(save_pair($ancestor, { id => $cross->stock_id }, {}, 'open'),
     undef, 'a cross is eligible as an open-pollinated female parent');
 
+# A transformant stores the plant material as its female parent and the
+# vector construct as its male parent, with no cross type.
+my ($construct, $other_construct) = map { stock_row($_, 'vector_construct') } qw(construct other_construct);
+my $transformant_row = stock_row('transformant');
+$links->create({ object_id => $transformant_row->stock_id, subject_id => $female->stock_id, type_id => $female_type });
+$links->create({ object_id => $transformant_row->stock_id, subject_id => $construct->stock_id, type_id => $male_type });
+my $transformant = CXGN::Stock->new(schema => $schema, stock_id => $transformant_row->stock_id);
+ok(grep($_->stock_id == $other_construct->stock_id,
+        CXGN::Stock->parent_candidates($schema, 'male', 'paired_parents_fixture_other_construct', 1)->all),
+    'autocomplete offers a vector construct as the male parent');
+ok(!CXGN::Stock->parent_candidates($schema, 'female', 'paired_parents_fixture_other_construct', 1)->count,
+    'autocomplete offers no vector construct as the female parent');
+is(save_pair($transformant, { id => $female->stock_id }, { id => $other_construct->stock_id }, '',
+        { male => $construct->stock_id }),
+    undef, 'the vector construct of a transformant can be replaced');
+is($links->search({ object_id => $transformant_row->stock_id, type_id => $male_type })->single->subject_id,
+    $other_construct->stock_id, 'the new vector construct is the male parent');
+like(save_pair($transformant, { id => $construct->stock_id }, { id => $other_construct->stock_id }, '',
+        { female => $female->stock_id }),
+    qr/eligible female parent/, 'a vector construct is ineligible as a new female parent');
+
 my $legacy_child = stock_row('legacy_child');
 my $legacy = CXGN::Stock->new(schema => $schema, stock_id => $legacy_child->stock_id);
 $links->create({

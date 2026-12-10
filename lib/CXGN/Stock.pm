@@ -1694,14 +1694,17 @@ sub add_parent {
 
 =head2 parent_stock_types($role)
 
-Stock types accepted for a new link in the paired parents dialog.
+Stock types accepted for a new link in the paired parents dialog. A
+transformant stores its vector construct as the male parent
+(CXGN::Transformation::AddTransformant), so the male parent can also be a
+vector construct.
 
 =cut
 
 sub parent_stock_types {
     my ($class, $role) = @_;
     return qw(accession cross) if $role eq 'female';
-    return 'accession' if $role eq 'male';
+    return qw(accession vector_construct) if $role eq 'male';
     return;
 }
 
