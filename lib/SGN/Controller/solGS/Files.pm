@@ -20,7 +20,7 @@ BEGIN { extends 'Catalyst::Controller' }
 sub marker_effects_file {
     my ($self, $c) = @_;
 
-    my $pop_id = $c->stash->{pop_id} || $c->stash->{training_pop_id};
+    my $pop_id = $c->stash->{training_pop_id} || $c->stash->{pop_id};
     my $trait  = $c->stash->{trait_abbr};
 
     my $protocol_id = $c->stash->{genotyping_protocol_id};
