@@ -1313,8 +1313,6 @@ sub store_upload_existing_progenies : Path('/ajax/cross/store_upload_existing_pr
     my $overwrite_pedigrees = $c->req->param('overwrite_pedigrees') ne 'false' ? $c->req->param('overwrite_pedigrees') : 0;
     my $chado_schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
-    my $phenome_schema = $c->dbic_schema("CXGN::Phenome::Schema");
-    my $dbh = $c->dbc->dbh;
 
     my $archived_file = CXGN::File->new({
         file_id => $archived_file_id,
@@ -1323,53 +1321,47 @@ sub store_upload_existing_progenies : Path('/ajax/cross/store_upload_existing_pr
     });
     my $archived_filename_with_path = $archived_file->get_path();
 
-    my $upload_type = 'StoreExistingProgeniesExcel';
-    my @all_crosses;
-
-    my $parser = CXGN::Pedigree::ParseUpload->new(chado_schema => $chado_schema, filename => $archived_filename_with_path);
-    $parser->load_plugin($upload_type);
-    my $parsed_data = $parser->parse();
-    if ($parsed_data){
-        my %progeny_hash = %{$parsed_data};
-        @all_crosses = keys %progeny_hash;
-        foreach my $cross_name_key (keys %progeny_hash){
-            my $progenies_ref = $progeny_hash{$cross_name_key};
-            my @progenies = @{$progenies_ref};
+    my $error;
+    try {
+        my $parser = CXGN::Pedigree::ParseUpload->new(chado_schema => $chado_schema, filename => $archived_filename_with_path);
+        $parser->load_plugin('StoreExistingProgeniesExcel');
+        my $parsed_data = $parser->parse();
+        if (!$parsed_data) {
+            $error = "Could not read the progeny spreadsheet.";
+            return;
+        }
+        my @all_crosses = sort keys %{$parsed_data};
+        my $txn = $chado_schema->txn_scope_guard();
+        foreach my $cross_name (@all_crosses) {
             my $adding_progenies = CXGN::Pedigree::AddProgeniesExistingAccessions->new({
                 chado_schema => $chado_schema,
-                cross_name => $cross_name_key,
-                progeny_names => \@progenies,
+                cross_name => $cross_name,
+                progeny_names => $parsed_data->{$cross_name},
             });
+            my $result = $adding_progenies->add_progenies_existing_accessions($overwrite_pedigrees);
+            $error = $result->{error};
+            return if $error;
+        }
 
-            my $return = $adding_progenies->add_progenies_existing_accessions($overwrite_pedigrees);
-            my $error;
-            if (!$return){
-                $error = "The progenies were not stored";
-            }
-
-            if ($return->{error}){
-                $error = $return->{error};
-            }
-
-            if ($error){
-                $c->stash->{rest} = { error => $error };
+        # Use the Chado connection so the file links participate in this transaction.
+        my $dbh = $chado_schema->storage->dbh;
+        foreach my $cross_name (@all_crosses) {
+            my $cross = CXGN::Cross->new({schema => $chado_schema, cross_name => $cross_name});
+            my $experiment_id = $cross->get_nd_experiment_id_with_type_cross_experiment();
+            if (!defined $experiment_id) {
+                $error = "Cross $cross_name has no crossing experiment to log the upload.";
                 return;
             }
+            $dbh->do('INSERT INTO phenome.nd_experiment_md_files (nd_experiment_id, file_id) VALUES (?, ?)',
+                undef, $experiment_id, $archived_file_id);
         }
-    }
+        $txn->commit();
+    } catch {
+        print STDERR "$_\n";
+        $error ||= "The progenies were not stored.";
+    };
 
-    my $file_id = $archived_file_id;
-    foreach my $cross_name (@all_crosses) {
-        my $cross_experiment_type = CXGN::Cross->new({schema => $chado_schema, cross_name => $cross_name});
-        my $experiment_id = $cross_experiment_type->get_nd_experiment_id_with_type_cross_experiment();
-#        print STDERR "ND_EXPERIMENT_ID =".Dumper($experiment_id)."\n";
-        my $nd_experiment_file = $phenome_schema->resultset("NdExperimentMdFiles")->create({
-            nd_experiment_id => $experiment_id,
-            file_id => $file_id,
-        });
-    }
-
-    $c->stash->{rest} = { success => 1 };
+    $c->stash->{rest} = $error ? { error => $error } : { success => 1 };
 }
 
 sub upload_info : Path('/ajax/cross/upload_info') : ActionClass('REST'){ }
