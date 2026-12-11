@@ -69,7 +69,7 @@ sub patch {
     my $dbuser = $self->dbuser;
     my $dbpass = $self->dbpass;
 
-    print STDERR "\n Got DB with $dbuser and $dbpass.\n";
+    print STDERR "\n Connected to the database as $dbuser.\n";
         
     print STDERR "INSERTING CV TERMS...\n";
 
