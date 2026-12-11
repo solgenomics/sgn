@@ -1517,6 +1517,116 @@ sub add_stock_parent_POST :Args(0) {
 
 
 
+=head2 pedigree_parent_autocomplete
+
+Return selectable stock IDs and names for the paired parents dialog.
+
+=cut
+
+sub pedigree_parent_autocomplete : Local : ActionClass('REST') { }
+
+sub pedigree_parent_autocomplete_GET : Args(0) {
+    my ($self, $c) = @_;
+    my $role = $c->req->param('parent_type') // '';
+    my $term = $c->req->param('term') // '';
+    $c->stash->{rest} = [];
+    return unless length($term) && CXGN::Stock->parent_stock_types($role);
+
+    try {
+        my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
+        my @matches;
+        for my $stock (CXGN::Stock->parent_candidates($schema, $role, $term, 1)->all) {
+            my $name = $stock->uniquename;
+            my $label = join(', ', grep { defined($_) && length($_) }
+                ($stock->get_column('parent_stock_type'), $stock->get_column('parent_species'), 'ID '.$stock->stock_id));
+            push @matches, { id => $stock->stock_id, value => $name, label => "$name ($label)" };
+        }
+        $c->stash->{rest} = \@matches;
+    } catch {
+        print STDERR "Could not search for stock parents: $_";
+    };
+}
+
+=head2 edit_stock_parents
+
+Read the current roles and cross type for the paired parents dialog.
+
+=cut
+
+sub edit_stock_parents : Chained('/stock/get_stock') PathPart('edit_parents') Args(0) ActionClass('REST') { }
+
+sub edit_stock_parents_GET {
+    my ($self, $c) = @_;
+    my $row = $c->stash->{stock_row};
+    if (!$row) {
+        $c->stash->{rest} = { error => 'Accession was not found.' };
+        return;
+    }
+    my (%parents, %types);
+    try {
+        my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
+        my $stock = CXGN::Stock->new(schema => $schema, stock_id => $row->stock_id, is_saving => 1);
+        for my $link ($stock->paired_parent_links->all) {
+            my $role = $link->type->name eq 'female_parent' ? 'female' : 'male';
+            if ($parents{$role}) {
+                $c->stash->{rest} = { error => "More than one $role parent is saved. Review the pedigree first." };
+                return;
+            }
+            $parents{$role} = { id => $link->subject_id, name => $link->subject->uniquename };
+            $types{$role} = CXGN::Stock->normalize_parent_cross_type($link->value);
+        }
+        $c->stash->{rest} = { %parents, cross_type => $types{female} // $types{male} };
+    } catch {
+        print STDERR "Could not load stock parents: $_";
+        $c->stash->{rest} = { error => 'Could not load the saved parents.' };
+    };
+}
+
+=head2 add_stock_parents
+
+Save both parent roles from a POST by a signed-in curator or submitter.
+
+=cut
+
+sub add_stock_parents : Local : ActionClass('REST') { }
+
+sub add_stock_parents_GET : Args(0) {
+    my ($self, $c) = @_;
+    $c->stash->{rest} = { error => 'Use POST to save parents.' };
+}
+
+sub add_stock_parents_POST : Args(0) {
+    my ($self, $c) = @_;
+    if (!$c->user || !any { $_ eq 'curator' || $_ eq 'submitter' } ($c->user->roles)) {
+        $c->stash->{rest} = { error => 'Log in as a curator or submitter to save parents.' };
+        return;
+    }
+    my $stock_id = $c->req->param('stock_id') // '';
+    if ($stock_id !~ /\A[1-9][0-9]{0,9}\z/ || $stock_id > 2147483647) {
+        $c->stash->{rest} = { error => 'Select a valid accession.' };
+        return;
+    }
+    my (%parents, %expected);
+    for my $role (qw(female male)) {
+        $parents{$role} = {
+            id => scalar $c->req->param($role.'_parent_id'),
+            name => scalar $c->req->param($role.'_parent'),
+        };
+        if (($c->req->param('replace_existing') // '') eq '1') {
+            $expected{$role} = $c->req->param('expected_'.$role.'_parent_id');
+        }
+    }
+    try {
+        my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
+        my $stock = CXGN::Stock->new(schema => $schema, stock_id => $stock_id, is_saving => 1);
+        my $error = $stock->add_parents(\%parents, scalar $c->req->param('cross_type'), \%expected);
+        $c->stash->{rest} = $error ? { error => $error } : { success => 1 };
+    } catch {
+        print STDERR "Could not save parents for stock $stock_id: $_";
+        $c->stash->{rest} = { error => 'Could not save the parents.' };
+    };
+}
+
 sub generate_genotype_matrix : Path('/phenome/genotype/matrix/generate') :Args(1) {
     my $self = shift;
     my $c = shift;
