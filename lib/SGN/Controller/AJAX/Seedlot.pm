@@ -520,7 +520,7 @@ sub create_seedlot :Path('/ajax/breeders/seedlot-create/') :Args(0) {
         $sl->breeding_program_id($breeding_program_id);
 	    $sl->quality($seedlot_quality);
         my $return = $sl->store();
-        my $seedlot_id = $return->{seedlot_id};
+        $seedlot_id = $return->{seedlot_id};
 
         my $transaction = CXGN::Stock::Seedlot::Transaction->new(schema => $schema);
         $transaction->factor(1);
