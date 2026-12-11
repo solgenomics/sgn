@@ -84,6 +84,126 @@ function remove_parents(stock_id, parent_id) {
 
 }
 
+/** Load the paired parents dialog and save selected stock IDs. */
+function init_stock_parents_dialog() {
+    const $ = jQuery;
+    const form = $('#add_parent_dialog_form');
+    if (!form.length) { return; }
+
+    const stockId = form.data('stock-id');
+    const modal = $('#add_parent_dialog');
+    const fields = { female: $('#add_parent_female'), male: $('#add_parent_male') };
+    const crossType = $('#add_parent_cross_type');
+    const save = $('#add_parent_submit');
+    const error = $('#add_parent_error');
+    const replace = $('#replace_saved_parents');
+    const roles = Object.keys(fields);
+    let saved;
+    let selected = {};
+    let pending = false;
+
+    function updateReplacement() {
+        const changed = roles.filter(role => saved[role] && selected[role]
+            && String(saved[role].id) !== String(selected[role].id));
+        $('#replace_saved_parents_option').prop('hidden', !changed.length);
+        $('#replace_saved_parents_label').text('Replace ' + changed.map(role => role + ' parent ' + saved[role].name).join(' and '));
+        replace.prop('checked', false);
+    }
+
+    roles.forEach(role => {
+        fields[role].on('input', () => {
+            selected[role] = null;
+            if (saved) { updateReplacement(); }
+        }).autocomplete({
+            appendTo: modal,
+            source: (request, respond) => {
+                $.getJSON('/ajax/stock/pedigree_parent_autocomplete', { parent_type: role, term: request.term })
+                    .done(respond).fail(() => respond([]));
+            },
+            focus: () => false,
+            select: (event, ui) => {
+                selected[role] = ui.item;
+                fields[role].val(ui.item.value);
+                if (saved) { updateReplacement(); }
+                return false;
+            }
+        });
+    });
+
+    $('#add_parent_link').on('click', () => {
+        if (pending) { return; }
+        saved = null;
+        selected = {};
+        pending = true;
+        save.prop('disabled', true);
+        error.text('');
+        roles.forEach(role => fields[role].val('').prop('disabled', true));
+        crossType.find('.saved-cross-type').remove();
+        crossType.val('').prop('disabled', true);
+        $('#replace_saved_parents_option').prop('hidden', true);
+        modal.modal('show');
+        $.ajax({ url: '/stock/' + stockId + '/edit_parents', dataType: 'json', cache: false })
+            .done(response => {
+                if (!response || response.error || !Object.prototype.hasOwnProperty.call(response, 'cross_type')) {
+                    error.text(response && response.error || 'Could not load the saved parents.');
+                    return;
+                }
+                saved = response;
+                roles.forEach(role => {
+                    selected[role] = saved[role];
+                    fields[role].val(saved[role] ? saved[role].name : '').prop('disabled', false);
+                });
+                const type = saved.cross_type || (saved.female || saved.male ? '' : 'biparental');
+                crossType.val(type);
+                if (crossType.val() === null) {
+                    crossType.append($('<option>').addClass('saved-cross-type').val(type).text(type)).val(type);
+                }
+                crossType.prop('disabled', false);
+                updateReplacement();
+                save.prop('disabled', false);
+            })
+            .fail(() => error.text('Could not load the saved parents.'))
+            .always(() => { pending = false; });
+    });
+
+    form.on('submit', event => {
+        event.preventDefault();
+        if (!saved || pending) { return; }
+        error.text('');
+        if (!selected.female || (fields.male.val() && !selected.male)) {
+            error.text('Select the parents from the suggestions.');
+            return;
+        }
+        if (!$('#replace_saved_parents_option').prop('hidden') && !replace.prop('checked')) {
+            error.text('Confirm replacement of the saved parents.');
+            return;
+        }
+        const data = { stock_id: stockId, cross_type: crossType.val() };
+        roles.forEach(role => {
+            if (selected[role]) { data[role + '_parent_id'] = selected[role].id; }
+            if (replace.prop('checked') && saved[role]) {
+                data.replace_existing = 1;
+                data['expected_' + role + '_parent_id'] = saved[role].id;
+            }
+        });
+        pending = true;
+        save.prop('disabled', true);
+        $.ajax({ url: '/ajax/stock/add_stock_parents', type: 'POST', dataType: 'json', data: data })
+            .done(response => {
+                if (response && response.success === 1) {
+                    location.reload(); // Pedigree information appears in several sections.
+                    return;
+                }
+                error.text(response && response.error || 'Could not save the parents.');
+            })
+            .fail(() => error.text('Could not save the parents. Reopen the dialog before trying again.'))
+            .always(() => {
+                pending = false;
+                save.prop('disabled', false);
+            });
+    });
+}
+
 function obsoleteStock(stock_id, stock_name){
     showObsoleteDialog(stock_id, stock_name, true);
 }
@@ -106,6 +226,7 @@ function showObsoleteDialog(stock_id, stock_name, obsolete) {
 }
 
 jQuery(document).ready(function($) {
+    init_stock_parents_dialog();
 
     jQuery('#obsolete_stock_submit').click( function() {
         const obsolete = jQuery(this).data("obsolete") === 'true';
