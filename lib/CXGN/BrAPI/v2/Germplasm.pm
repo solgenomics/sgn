@@ -924,7 +924,7 @@ sub update {
 
     my $type_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'accession', 'stock_type')->cvterm_id();
 
-    #sub rutine to save data
+    #sub routine to save data
     my @added_stocks;
     my $coderef_bcs = sub {
         foreach my $params (@$data){
@@ -1062,7 +1062,9 @@ sub update {
     };
 
     if ($transaction_error){
-        return CXGN::BrAPI::JSONResponse->return_error($self->status, sprintf('There was an error storing germplasm %s', $transaction_error));
+        my $parent_error = ref($transaction_error) eq 'HASH' && $transaction_error->{parent_error};
+        print STDERR "$transaction_error\n" unless $parent_error;
+        return CXGN::BrAPI::JSONResponse->return_error($self->status, $parent_error || 'There was an error storing germplasm');
     }
 
     #update matviews
