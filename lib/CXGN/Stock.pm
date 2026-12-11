@@ -1736,13 +1736,15 @@ sub get_direct_parents {
 sub get_pedigree_string {
     my ($self, $level) = @_;
 
+    if ($level eq "Parents") {
+        my $parents = $self->get_parents();
+        return join '/', ($parents->{'mother'} || 'NA'), ($parents->{'father'} || 'NA');
+    }
+
     my $pedigree_hashref = $self->get_ancestor_hash();
 
     #print STDERR "Getting string of level $level from pedigree hashref ".Dumper($pedigree_hashref)."\n";
-    if ($level eq "Parents") {
-        return $self->_get_parent_string($pedigree_hashref);
-    }
-    elsif ($level eq "Grandparents") {
+    if ($level eq "Grandparents") {
         my $maternal_parent_string = $self->_get_parent_string($pedigree_hashref->{'female_parent'});
         my $paternal_parent_string = $self->_get_parent_string($pedigree_hashref->{'male_parent'});
         return "$maternal_parent_string//$paternal_parent_string";
@@ -1765,14 +1767,31 @@ sub _get_parent_string {
 }
 
 sub get_parents {
-    my $self =  shift;
-    my $pedigree_hashref = $self->get_ancestor_hash();
-    my %parents;
-    $parents{'mother'} = $pedigree_hashref->{'female_parent'}->{'name'};
-    $parents{'mother_id'} = $pedigree_hashref->{'female_parent'}->{'id'};
-    $parents{'father'} = $pedigree_hashref->{'male_parent'}->{'name'};
-    $parents{'father_id'} = $pedigree_hashref->{'male_parent'}->{'id'};
-    $parents{'cross_type'} = $pedigree_hashref->{'female_parent'}->{'cross_type'};
+    my $self = shift;
+    my $schema = $self->schema();
+    my $stock_id = $self->stock_id();
+    my %role_for = (female_parent => 'mother', scion_of => 'mother',
+                    male_parent => 'father', rootstock_of => 'father');
+    my %role_by_type;
+    for my $term (keys %role_for) {
+        my $type = SGN::Model::Cvterm->get_cvterm_row($schema, $term, 'stock_relationship');
+        $role_by_type{$type->cvterm_id()} = $role_for{$term};
+    }
+
+    my $relationships = $schema->resultset('Stock::StockRelationship')->search({
+        'me.object_id' => $stock_id,
+        'me.subject_id' => { '!=' => $stock_id },
+        'me.type_id' => { -in => [keys %role_by_type] },
+    }, { prefetch => 'subject', order_by => ['me.rank', 'me.stock_relationship_id'] });
+
+    my %parents = map { $_ => undef } qw(mother mother_id father father_id cross_type);
+    while (my $relationship = $relationships->next()) {
+        my $role = $role_by_type{$relationship->type_id()};
+        next if defined $parents{"${role}_id"};
+        $parents{"${role}_id"} = $relationship->subject_id();
+        $parents{$role} = $relationship->subject()->uniquename();
+        $parents{'cross_type'} = $relationship->value() if $role eq 'mother';
+    }
     return \%parents;
 }
 
