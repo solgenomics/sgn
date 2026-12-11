@@ -1661,9 +1661,6 @@ sub trial_change_plot_accessions_upload : Chained('trial') PathPart('change_plot
         $archived_filename_with_path = $archived_file->get_path();
     }
 
-    # also for a file the upload manager archived, which is kept with the trial once it has been applied
-    my $md5 = CXGN::UploadFile->get_md5($archived_filename_with_path);
-
     # The upload dialog first asks for the plan (preview), and only then for the change. A preview
     # changes nothing, so it is recorded as a validation job; the request that changes the trial is
     # the final upload.
@@ -1781,8 +1778,9 @@ sub trial_change_plot_accessions_upload : Chained('trial') PathPart('change_plot
         $upload_job->additional_args->{success_messages} = "Plot accession changes valid.";
         $upload_job->update_status("finished");
     } else {
-        # the file stays with the trial (Uploaded Additional Files), as a record of the correction
-        my $result = $c->stash->{trial}->add_additional_uploaded_file($c->user->get_object->get_sp_person_id(), $archived_filename_with_path, $md5->hexdigest());
+        # the file stays with the trial (Uploaded Additional Files), as a record of the correction;
+        # also a file the upload manager archived
+        my $result = $c->stash->{trial}->add_additional_uploaded_file($archived_file_id);
         print STDERR "Could not keep $archived_filename_with_path with trial $trial_id: $result->{error}\n" if $result->{error};
         my %summary = %{$c->stash->{rest}};
         delete $summary{success};
