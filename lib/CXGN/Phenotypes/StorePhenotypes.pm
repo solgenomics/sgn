@@ -407,7 +407,7 @@ sub create_hash_lookups {
            errors should be breaking, warnings not.
    Desc:   uses the data provided to the object, so the corresponding parameters have to be set.
            This includes the values_hash, metadata_hash, triat_list, and stock_list.
-           The function will check if all the provided identifiers are in teh database use list
+           The function will check if all the provided identifiers are in the database use list
            validators. Then each measurement is submitted to the check_measurement function, which
            checks additional properties (see description there).
 
@@ -918,16 +918,14 @@ sub store {
             my $location_id = $data{$plot_name}[1];
             my $project_id = $data{$plot_name}[2];
 
-            # create plot-wide nd_experiment entry
-
-            my $experiment = $schema->resultset('NaturalDiversity::NdExperiment')->create({
+            my $create_experiment = sub { $schema->resultset('NaturalDiversity::NdExperiment')->create({
                 nd_geolocation_id => $location_id,
                 type_id => $phenotyping_experiment_cvterm_id,
                 nd_experimentprops => [{type_id => $local_date_cvterm_id, value => $upload_date}, {type_id => $local_operator_cvterm_id, value => $operator}],
                 nd_experiment_projects => [{project_id => $project_id}],
                 nd_experiment_stocks => [{stock_id => $stock_id, type_id => $phenotyping_experiment_cvterm_id}]
-            });
-
+            }) };
+            my $experiment = $create_experiment->();
             $experiment_ids{$experiment->nd_experiment_id()}=1;
 
             # Check if there is a note for this plot, If so add it using dedicated function
@@ -1066,6 +1064,8 @@ sub store {
                         #
                         my $repeat_type = $self->check_trait_repeat_type()->{$trait_cvterm_id} || "single";
 
+                        die "Multiple image measurements for single-valued trait $trait_name on $plot_name"
+                            if $image_id && $repeat_type eq 'single' && @$measurements_array > 1;
                         $phenotype_object->trait_repeat_type($repeat_type);
                         $phenotype_object->overwrite($overwrite_values);
 
@@ -1135,6 +1135,20 @@ sub store {
 
                         my $result = $phenotype_object->store();
 
+                        if ($image_id && ($result->{new_count} || $result->{overwrite_count})) {
+                            # Image links are per experiment. Keep this measurement separate from its neighbors.
+                            my $new_id = $create_experiment->()->nd_experiment_id();
+                            my $links = $schema->resultset('NaturalDiversity::NdExperimentPhenotype')
+                                ->search({phenotype_id => $phenotype_object->phenotype_id()});
+                            my $previous_id = $links->single()->nd_experiment_id();
+                            die "Expected one experiment for the image measurement" unless $links->update({nd_experiment_id => $new_id}) == 1;
+                            $schema->storage->dbh()->do(
+                                'INSERT INTO phenome.nd_experiment_md_files (nd_experiment_id, file_id) SELECT ?, file_id FROM phenome.nd_experiment_md_files WHERE nd_experiment_id = ?',
+                                undef, $new_id, $previous_id);
+                            $nd_experiment_md_images{$new_id} = $image_id;
+                            $experiment_ids{$new_id} = 1;
+                        }
+
                         print STDERR "RESULT FROM STORE: ".Dumper($result)."\n";
 
                         if (exists($result->{skip_count}) && $result->{skip_count} > 0) { $skip_count++; }
@@ -1174,7 +1188,7 @@ sub store {
 
                         #     elsif ( $repeat_type eq "multiple" || $repeat_type eq "time_series") {
 
-                        #         print STDERR "TYPE IS MULTIPE OR TIME SERIES...\n";
+                        #         print STDERR "TYPE IS MULTIPLE OR TIME SERIES...\n";
                         #         # otherwise, we deal with a time series and we add a new value
                         #         # if there is no other exact same value with exactly the same timestamp
                         #         #
@@ -1199,7 +1213,7 @@ sub store {
                         #         elsif ($self->remove_values()) {
 
                         #             print STDERR "REMOVE VALUES IS SET...\n";
-                        #             # if observations are emtpy, with this option,
+                        #             # if observations are empty, with this option,
                         #             # remove the measurement from the database
                         #             #
                         #             $phenotype_object->phenotype_id($phenotype_id);
@@ -1286,6 +1300,7 @@ sub store {
                 $success_message .= " ".$_->[1];
             }
         }
+        $self->save_archived_images_metadata(\%nd_experiment_md_images) if keys %nd_experiment_md_images;
     };
 
     try {
@@ -1302,10 +1317,6 @@ sub store {
 
     if ($archived_file) {
         $self->save_archived_file_metadata($archived_file, $archived_file_type, \%experiment_ids);
-    }
-
-    if (scalar(keys %nd_experiment_md_images) > 0) {
-        $self->save_archived_images_metadata(\%nd_experiment_md_images);
     }
 
     return ($error_message, $success_message, \@stored_details);

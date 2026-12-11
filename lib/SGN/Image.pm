@@ -20,8 +20,8 @@ the conf parameter "image_dir" plus the directory name "image_files"
 for the production server and the directory "image_files_sandbox" for
 the test server. In those directories, it creates a subdirectory for
 each image, with the subdirectory name being the corresponding image
-id. In that directory are then several files, the originial image file
-with the orignial name, the converted image into jpg in the standard
+id. In that directory are then several files, the original image file
+with the original name, the converted image into jpg in the standard
 image sizes: large, medium, small and thumbnail with the names:
 large.jpg, medium.jpg, small.jpg and thumbnail.jpg . All other
 metadata about the image is stored in the database.
@@ -291,7 +291,7 @@ sub apache_upload_image {
     my $self   = shift;
     my $upload = shift;
     ###  deanx jan 03 2007
-# Adjust File name if using Windows IE - it sends whole paht; drive letter, path, and filename
+# Adjust File name if using Windows IE - it sends whole path; drive letter, path, and filename
     my $upload_filename;
     if ( $ENV{HTTP_USER_AGENT} =~ /msie/i ) {
         my ( $directory, $filename ) = $upload->filename =~ m/(.*\\)(.*)$/;
@@ -391,7 +391,7 @@ sub upload_phenotypes_associated_images_zipfile {
     }
     my $image_tag = CXGN::Tag->new($schema->storage->dbh, $image_tag_id);
 
-    my %observationunit_stock_id_image_id;
+    my %image_ids_by_name;
     foreach (@$file_members) {
         my $image = SGN::Image->new( $dbh, undef, $c );
         my $img_name = basename($_->fileName());
@@ -432,13 +432,13 @@ sub upload_phenotypes_associated_images_zipfile {
                 $image_id = $image->get_image_id();
                 my $added_image_tag_id = $image->add_tag($image_tag);
             }
-            $observationunit_stock_id_image_id{$stock_id} = $image_id;
+            $image_ids_by_name{$img_name} = $image_id;
         }
         else {
             print STDERR "$img_name Not Included in the uploaded phenotype spreadsheet, skipping..\n";
         }
     }
-    return {return => \%observationunit_stock_id_image_id};
+    return {return => \%image_ids_by_name};
 }
 
 sub upload_drone_imagery_zipfile {
@@ -884,7 +884,7 @@ sub associate_locus {
 =head2 get_loci
 
  Usage:   $self->get_loci
- Desc:    find the locus objects asociated with this image
+ Desc:    find the locus objects associated with this image
  Ret:     a list of locus objects
  Args:    none
  Side Effects: none
@@ -940,7 +940,7 @@ sub associate_organism {
 =head2 get_organisms
 
  Usage:   $self->get_organisms
- Desc:    find the organism objects asociated with this image
+ Desc:    find the organism objects associated with this image
  Ret:     a list of BCS Organism objects
  Args:    none
  Side Effects: none
@@ -1042,7 +1042,7 @@ sub associate_cvterm {
 =head2 get_cvterms
 
  Usage:   $self->get_cvterms
- Desc:    find the cvterm objects asociated with this image
+ Desc:    find the cvterm objects associated with this image
  Ret:     a list of BCS Cvterm objects
  Args:    none
  Side Effects: none

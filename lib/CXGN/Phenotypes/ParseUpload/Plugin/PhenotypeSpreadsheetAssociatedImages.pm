@@ -200,7 +200,7 @@ sub parse {
 
     my @fixed_columns = qw | observationunit_name observationvariable_name phenotype_value phenotype_timestamp image_name username|;
 
-    my %image_observation_unit_hash;
+    my (%image_observation_unit_hash, %seen);
     for my $row ( 1 .. $row_max ) {
         my $observationunit_name = $worksheet->get_cell($row,0)->value();
         my $observationvariable_name = $worksheet->get_cell($row,1)->value();
@@ -209,6 +209,13 @@ sub parse {
         my $image_name = $worksheet->get_cell($row,4)->value();
         my $username = $worksheet->get_cell($row,5) ? $worksheet->get_cell($row,5)->value() : '';
         $observationunits_seen{$observationunit_name} = 1;
+        # Compare timestamps without the time zone; StorePhenotypes strips it before storing.
+        (my $timestamp_key = $phenotype_timestamp) =~ s/[+-]\d{4}$//;
+        my $key = join "\0", $observationunit_name, $observationvariable_name, $timestamp_key;
+        return {error => "Duplicate observation on row $row"} if $seen{$key}++;
+        if (exists $image_observation_unit_hash{$image_name} && $image_observation_unit_hash{$image_name} ne $observationunit_name) {
+            return {error => "Image $image_name is assigned to multiple observation units"};
+        }
         $image_observation_unit_hash{$image_name} = $observationunit_name;
     }
 
@@ -237,7 +244,7 @@ sub parse {
         $parse_result{'error'} = $zipfile_return->{error};
         return \%parse_result;
     }
-    my $stock_id_image_id_lookup = $zipfile_return->{return};
+    my $image_ids = $zipfile_return->{return};
 
     for my $row ( 1 .. $row_max ) {
         my $observationunit_name = $worksheet->get_cell($row,0)->value();
@@ -247,9 +254,13 @@ sub parse {
         my $image_name = $worksheet->get_cell($row,4)->value();
         my $username = $worksheet->get_cell($row,5) ? $worksheet->get_cell($row,5)->value() : '';
         $observationvariables_seen{$observationvariable_name} = 1;
-        my $timestamp = $phenotype_timestamp;
-        if ( defined($phenotype_value) && defined($timestamp) ) {
-            $data{$observationunit_name}->{$observationvariable_name} = [$phenotype_value, $timestamp, $username, '', $stock_id_image_id_lookup->{$observationunit_lookup{$observationunit_name}->{stock_id}}];
+        my $measurement = [$phenotype_value, $phenotype_timestamp, $username, '', $image_ids->{$image_name}];
+        my $values = \$data{$observationunit_name}{$observationvariable_name};
+        if ($$values) {
+            $$values = [$$values] unless ref($$values->[0]) eq 'ARRAY';
+            push @{$$values}, $measurement;
+        } else {
+            $$values = $measurement;
         }
     }
 
