@@ -7,7 +7,7 @@
 function GraphicalFilter(brapi_node,trait_accessor,table_col_accessor,table_col_order,group_key_accessor){
   "use strict";
   
-  //statics
+  // Filter state and configuration
   var gfilter = {};
   var colors = ["#ffffff","#b3e2cd","#f1e2cc","#fff2ae","#f4cae4","#e6f5c9","#cbd5e8","#fdcdac"];
   var color = d3.scaleOrdinal()
@@ -203,7 +203,7 @@ function GraphicalFilter(brapi_node,trait_accessor,table_col_accessor,table_col_
   Filter.prototype.updateData = function(data){};
   
   /**  
-   * Filter.prototype.draw - redraws componants shared by both filter groups and range filters (all filter types).
+   * Filter.prototype.draw - redraws components shared by both filter groups and range filters (all filter types).
    *    
    * @param  {DOM node} node where to draw   
    */   
@@ -642,25 +642,42 @@ function GraphicalFilter(brapi_node,trait_accessor,table_col_accessor,table_col_
         .attr("x", 0);
 
     var inputs = d3.select(this.body)
-      .selectAll("input")
+      .selectAll("input.filter-range-form")
       .raise()
-      .data([[0,this.brushRange,"from..."],[1,this.brushRange,"...to"]]);
-    var rangeFormat = d3.format(".5s");
+      .data(["from...", "...to"]);
     inputs.enter()
       .append("input")
       .classed("form-control input-sm filter-range-form",true)
-      // .attr("type","number")
-      .attr("step","0.1")
-      .attr("placeholder",function(d){
-        return d[2];
-      })
-      .on("change",function(d){
-        d[1][d[0]] = this.value;
-        hist.brushed();
+      .attr("type", "number")
+      .attr("step", "any")
+      .attr("placeholder", function(placeholder){ return placeholder; })
+      .on("change", function(){
+        var fields = d3.select(hist.body).selectAll("input.filter-range-form").nodes();
+        fields.forEach(function(field){ field.setCustomValidity(""); });
+        if (fields.some(function(field){ return field.validity.badInput; })) return;
+
+        var lower = fields[0].valueAsNumber;
+        var upper = fields[1].valueAsNumber;
+        if (fields.every(function(field){ return field.value === ""; })) {
+          hist.brushRange = [null, null];
+          // D3 v4 cannot transition an existing selection to null.
+          hist.brush.move(d3.select(hist.svg).select(".brush").interrupt(), null);
+        } else {
+          if (!Number.isFinite(lower) || !Number.isFinite(upper)) return;
+          if (lower > upper) {
+            this.setCustomValidity("The upper bound must be greater than or equal to the lower bound.");
+            this.reportValidity();
+            return;
+          }
+          hist.brushRange = [lower, upper];
+        }
+        clearTimeout(hist.brush_timeout);
+        gfilter.redraw();
       })
     .merge(inputs)
-      .each(function(d){
-        this.value = d[1][d[0]]==null?null:rangeFormat(d[1][d[0]]);
+      .each(function(_, index){
+        this.setCustomValidity("");
+        this.value = hist.brushRange[index] == null ? "" : hist.brushRange[index];
       });
     var status = d3.select(this.body)
       .selectAll(".filter-status").raise().data([0]);
@@ -725,8 +742,8 @@ function GraphicalFilter(brapi_node,trait_accessor,table_col_accessor,table_col_
   FilterRange.prototype.getBrushCallback = function(){
     var hist = this;
     return function(d,i){
-      if (d3.event.sourceEvent){
-        if (d3.event.type!="change" && !d3.event.selection){
+      if (d3.event.sourceEvent && d3.event.sourceEvent.type !== "change"){
+        if (!d3.event.selection){
           clearTimeout(hist.brush_timeout);
           hist.brushRange = [null,null];
           gfilter.redraw();
@@ -739,7 +756,7 @@ function GraphicalFilter(brapi_node,trait_accessor,table_col_accessor,table_col_
               .map(function(d){return d-hist.margin.left;})
               .map(hist.x.invert);
             }
-            //if there arent enough items in the selection (2) expand the selection to include the nearest ones.
+            // If fewer than two items match, expand the selection to include the nearest ones.
             if (hist.getFilter()&&hist.data.filter(hist.getFilter()).length<2){
               console.log("adjusted");
               var values = hist.data.map(hist.valueAccessor);
