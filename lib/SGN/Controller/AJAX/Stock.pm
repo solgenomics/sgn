@@ -952,14 +952,20 @@ sub stock_autocomplete_GET :Args(0) {
     $term =~ s/\s+/ /g;
 
     my $stock_type_where = '';
+    my @bind = ('%'.$term.'%');
     if ($stock_type_id){
-        $stock_type_where = " AND type_id = $stock_type_id ";
+        if ($stock_type_id !~ /^\d+$/) {
+            $c->stash->{rest} = { error => 'stock_type_id must be a number.' };
+            $c->detach();
+        }
+        $stock_type_where = " AND type_id = ? ";
+        push @bind, $stock_type_id;
     }
 
     my @response_list;
     my $q = "select distinct(uniquename) from stock where uniquename ilike ? $stock_type_where ORDER BY stock.uniquename LIMIT 100";
     my $sth = $c->dbc->dbh->prepare($q);
-    $sth->execute('%'.$term.'%');
+    $sth->execute(@bind);
     while (my ($stock_name) = $sth->fetchrow_array) {
 	push @response_list, $stock_name;
     }
