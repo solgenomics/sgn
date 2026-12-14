@@ -185,6 +185,9 @@ sub upload_phenotype_store_POST : Args(1) {
         push @$success_status, $stored_phenotype_success;
     }
 
+    ### remove cached analyses result of the trials whose phenotype data changed
+    $c->controller('solGS::clearCache')->clear_trials_cache($c, $store_phenotypes->affected_trial_ids);
+
     if ($validate_type eq 'field book' && $image_zip) {
         my $image = SGN::Image->new( $c->dbc->dbh, undef, $c );
         my $image_error = $image->upload_fieldbook_zipfile($image_zip, $user_id);
@@ -510,6 +513,9 @@ sub update_plot_phenotype_POST : Args(0) {
       $c->detach;
   }
 
+  ### remove cached analyses result of the trials whose phenotype data changed
+  $c->controller('solGS::clearCache')->clear_trials_cache($c, $store_phenotypes->affected_trial_ids);
+
   $c->stash->{rest} = {success => 1};
 }
 
@@ -630,6 +636,7 @@ sub update_single_observation :Path('/ajax/phenotype/edit/') Args(1) {
         $pheno_uniquename =~ s/operator: [\w]*,/operator: $username,/;
     }
 
+    my $store_error;
     try {
         $phenotype->value($new_value);
         if ($new_timestamp) {
@@ -641,9 +648,23 @@ sub update_single_observation :Path('/ajax/phenotype/edit/') Args(1) {
         $phenotype->uniquename($pheno_uniquename);
         $phenotype->store();
     } catch {
-        $c->stash->{rest} = {error => "An error occurred trying to store phenotype: $_"};
-        return;
+        $store_error = $_;
     };
+
+    if ($store_error) {
+        $c->stash->{rest} = {error => "An error occurred trying to store phenotype: $store_error"};
+        return;
+    }
+
+    ### remove cached analyses result of the trial this observation belongs to
+    my $observation_trial_ids = $c->dbic_schema("Bio::Chado::Schema")->storage->dbh()->selectcol_arrayref(
+        "SELECT DISTINCT nd_experiment_project.project_id
+           FROM nd_experiment_phenotype
+           JOIN nd_experiment_project USING (nd_experiment_id)
+          WHERE nd_experiment_phenotype.phenotype_id = ?",
+        undef, $observationID
+    );
+    $c->controller('solGS::clearCache')->clear_trials_cache($c, $observation_trial_ids);
 
     $c->stash->{rest} = {success => 1};
     return;

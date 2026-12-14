@@ -26,12 +26,12 @@ use SGN::Controller::solGS::clearCache;
 # trait/acronym generation, cache accessors, and ANOVA data action remain real.
 # No R model, HTTP server, cluster job, or production cache is used.
 my $f = SGN::Test::Fixture->new;
-END { $f->clean_up_db if $f; }
+END { if ($f) { $f->clean_up_db; undef $f; } }
 my $schema = $f->bcs_schema;
 
 my $user;
 
-
+## no critic (Modules::RequireFilenameMatchesPackage)
 my $person =  bless {
     count => 0,
 }, do {
@@ -138,7 +138,10 @@ my %controller_lookup = map { lc($_) => $controllers{$_} } keys %controllers;
 my $context = Test::MockObject->new;
 
 $context->{stash} = {trial_id => $trial_id, training_pop_id => $trial_id,
-    solgs_dir => "$directory/solgs/trials", anova_dir => "$directory/anova/trials",
+    # clearing the cache scans the dirs of all analysis types for dependent populations
+    (map { ("${_}_dir" => "$directory/$_/trials") } @SGN::Controller::solGS::clearCache::ANALYSIS_TYPES),
+    solgs_lists_dir => "$directory/solgs/tempfiles/lists",
+    solgs_datasets_dir => "$directory/solgs/tempfiles/datasets",
 		     analysis_metadata_dir => "$directory/metadata", data_set_type => 'single_population'};
 
 $context->mock(stash => sub { $context->{stash} });

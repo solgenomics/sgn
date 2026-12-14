@@ -32,9 +32,12 @@ my $interp = HTML::Mason::Interp->new(
     data_dir => $data_dir, autohandler_name => '', preamble => 'use utf8;',
 );
 
-# Execute the existing click handler, using IDs extracted from rendered HTML.
-# The jQuery stand-in models event registration and records the AJAX request;
-# it does not model styling, a browser DOM, or a successful server response.
+# The ANOVA page no longer renders the Clear cache button; cached ANOVA data is
+# cleared when the trial's phenotype data changes. clearCache.js is still
+# loaded by the analysis tools pages, so its click handler is executed with
+# the button id it handles. The jQuery stand-in models event registration and
+# records the AJAX request; it does not model styling, a browser DOM, or a
+# successful server response.
 my $node = `which node 2>/dev/null`;
 chomp $node;
 my ($js_handle, $harness) = tempfile(SUFFIX => '.js', UNLINK => 1);
@@ -58,11 +61,9 @@ for my $case (
         };
         ok($rendered, 'the actual Mason component renders') or diag $@;
         my $tree = HTML::TreeBuilder->new_from_content($output);
-        my $clear = $tree->look_down(id => 'clear_cache_anova');
-        ok($clear, 'Clear cache is present before an ANOVA result exists');
-        ok($clear && ($clear->attr('class') || '') =~ /(?:^|\s)hidden(?:\s|$)/,
-            'Clear cache is initially hidden until an ANOVA result exists');
-        ok($clear && !defined($clear->attr('disabled')), 'Clear cache is enabled');
+        ok(!$tree->look_down(id => 'clear_cache_anova'), 'the Clear cache button is not rendered');
+        ok(!$tree->look_down(id => qr/^clear_cache_/), 'no clear cache button is rendered');
+        unlike($output, qr/Clear cache/, 'the Clear cache label is not rendered');
         ok($tree->look_down(id => 'run_anova'), 'Run ANOVA remains present');
         my $trial = $tree->look_down(id => 'trial_id');
         is($trial ? $trial->attr('type') : undef, 'hidden', 'the action identifier remains a hidden input');
@@ -75,12 +76,12 @@ for my $case (
                 '#analysis_type' => 'anova', '#data_structure' => 'trial',
                 '#trial_id' => $rendered_id || '', '#dataset_id' => '',
             });
-            open(my $result, '-|', $node, $harness, $script, $inputs,
-                $clear ? $clear->attr('id') : '') or die "Cannot start node: $!";
+            open(my $result, '-|', $node, $harness, $script, $inputs, 'clear_cache_anova')
+                or die "Cannot start node: $!";
             my $json = do { local $/; <$result> };
             my $finished = close($result);
             my $request = eval { decode_json($json) };
-            ok($finished && $request, 'the real clearCache.js click handler executes') or diag($json || $@);
+            ok($finished && $request, 'the clearCache.js click handler executes') or diag($json || $@);
             $request ||= {};
             is($request->{url}, '/solgs/cache/clear', 'the click uses the existing clear endpoint');
             is($request->{type}, 'POST', 'the click sends POST');

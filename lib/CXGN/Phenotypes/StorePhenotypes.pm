@@ -304,6 +304,16 @@ has 'image_plot_full_names' => (
     default => sub { {} },
     );
 
+# Trial (project) ids whose phenotype data was actually changed (new, overwritten
+# or removed values) by the last successful call to store(). Callers use this to
+# invalidate data cached for those trials, e.g. the analysis tools' caches.
+has 'affected_trial_ids' => (
+    isa => 'ArrayRef',
+    is => 'ro',
+    writer => '_set_affected_trial_ids',
+    default => sub { [] },
+);
+
 
 #build is used for creating hash lookups in this case
 sub create_hash_lookups {
@@ -407,7 +417,7 @@ sub create_hash_lookups {
            errors should be breaking, warnings not.
    Desc:   uses the data provided to the object, so the corresponding parameters have to be set.
            This includes the values_hash, metadata_hash, triat_list, and stock_list.
-           The function will check if all the provided identifiers are in teh database use list
+           The function will check if all the provided identifiers are in the database use list
            validators. Then each measurement is submitted to the check_measurement function, which
            checks additional properties (see description there).
 
@@ -869,6 +879,9 @@ sub store {
     my $operator = $self->metadata_hash->{'operator'};
     my $upload_date = $self->metadata_hash->{'date'};
     my $success_message;
+    my %affected_trial_ids;
+
+    $self->_set_affected_trial_ids([]);
 
     my $phenotyping_experiment_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'phenotyping_experiment', 'experiment_type')->cvterm_id();
     my $local_date_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'date', 'local')->cvterm_id();
@@ -942,6 +955,7 @@ sub store {
             if (defined $nirs_hashref) {
                 $self->store_high_dimensional_data($nirs_hashref, $experiment->nd_experiment_id(), 'nirs_spectra');
                 $new_count++;
+                $affected_trial_ids{$project_id} = 1 if $project_id;
             }
 
             # Check if there is transcriptomics data for this plot
@@ -949,6 +963,7 @@ sub store {
             if (defined $transcriptomics_hashref) {
                 $self->store_high_dimensional_data($transcriptomics_hashref, $experiment->nd_experiment_id(), 'transcriptomics');
                 $new_count++;
+                $affected_trial_ids{$project_id} = 1 if $project_id;
             }
 
             # Check if there is metabolomics data for this plot
@@ -956,6 +971,7 @@ sub store {
             if (defined $metabolomics_hashref) {
                 $self->store_high_dimensional_data($metabolomics_hashref, $experiment->nd_experiment_id(), 'metabolomics');
                 $new_count++;
+                $affected_trial_ids{$project_id} = 1 if $project_id;
             }
 
             # foreach my $trait_name (@trait_list) {
@@ -1142,6 +1158,11 @@ sub store {
                         if (exists($result->{remove_count}) && $result->{remove_count} > 0) { $remove_count++; }
                         if (exists($result->{new_count})   && $result->{new_count}   > 0) { $new_count++; }
                         if (exists($result->{overwrite_count}) && $result->{overwrite_count} > 0) { $overwrite_count++; }
+
+                        # overwrite_count is an arrayref of the overwritten values, the others are counts
+                        if ($project_id && grep { $result->{$_} } qw(new_count overwrite_count remove_count)) {
+                            $affected_trial_ids{$project_id} = 1;
+                        }
                         # }                else {
                         #         # we don't have an existing measurement in the database, so just add it
                         #         # and keep track of it
@@ -1174,7 +1195,7 @@ sub store {
 
                         #     elsif ( $repeat_type eq "multiple" || $repeat_type eq "time_series") {
 
-                        #         print STDERR "TYPE IS MULTIPE OR TIME SERIES...\n";
+                        #         print STDERR "TYPE IS MULTIPLE OR TIME SERIES...\n";
                         #         # otherwise, we deal with a time series and we add a new value
                         #         # if there is no other exact same value with exactly the same timestamp
                         #         #
@@ -1199,7 +1220,7 @@ sub store {
                         #         elsif ($self->remove_values()) {
 
                         #             print STDERR "REMOVE VALUES IS SET...\n";
-                        #             # if observations are emtpy, with this option,
+                        #             # if observations are empty, with this option,
                         #             # remove the measurement from the database
                         #             #
                         #             $phenotype_object->phenotype_id($phenotype_id);
@@ -1299,6 +1320,8 @@ sub store {
         # print STDERR "Transaction error storing phenotypes: $transaction_error\n";
         return ($error_message, $success_message);
     }
+
+    $self->_set_affected_trial_ids([ sort { $a <=> $b } keys %affected_trial_ids ]);
 
     if ($archived_file) {
         $self->save_archived_file_metadata($archived_file, $archived_file_type, \%experiment_ids);

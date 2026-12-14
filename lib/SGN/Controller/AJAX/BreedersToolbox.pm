@@ -316,6 +316,15 @@ sub delete_uploaded_phenotype_files : Path('/ajax/breeders/phenotyping/delete/')
         $count++;
     }
 
+    # look up the trials before deleting, the nd_experiment links are gone afterwards
+    my $affected_trial_ids = [];
+    if ( $count > 0 ) {
+        $affected_trial_ids = $dbh->selectcol_arrayref(
+            "SELECT DISTINCT project_id FROM nd_experiment_project WHERE nd_experiment_id = ANY (?)",
+            undef, $phenotype_ids_and_nd_experiment_ids_to_delete{nd_experiment_ids}
+        );
+    }
+
     if ( $count > 0 ) {
         my $dir = $c->tempfiles_subdir('/delete_nd_experiment_ids');
         my $temp_file_nd_experiment_id = $c->config->{basepath}."/".$c->tempfile( TEMPLATE => 'delete_nd_experiment_ids/fileXXXX');
@@ -328,6 +337,9 @@ sub delete_uploaded_phenotype_files : Path('/ajax/breeders/phenotyping/delete/')
     my $h4 = $dbh->prepare("UPDATE metadata.md_metadata SET obsolete = 1 where metadata_id IN (SELECT metadata_id from metadata.md_files where file_id=?);");
     $h4->execute($file_id);
     print STDERR "Phenotype file successfully made obsolete (AKA deleted).\n";
+
+    ### remove cached analyses result of the trials whose phenotype data was deleted
+    $c->controller('solGS::clearCache')->clear_trials_cache($c, $affected_trial_ids);
 
     my $async_refresh = CXGN::Tools::Run->new();
     $async_refresh->run_async("perl " . $c->config->{basepath} . "/bin/refresh_matviews.pl -H " . $c->config->{dbhost} . " -D " . $c->config->{dbname} . " -U " . $c->config->{dbuser} . " -P " . $c->config->{dbpass} . " -m fullview -c");

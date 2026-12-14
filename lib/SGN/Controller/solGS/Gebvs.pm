@@ -204,7 +204,7 @@ sub get_gebv_files_of_traits {
     }
 
     my $pred_file_suffix;
-    $pred_file_suffix =   '_' . $selection_pop_id if $selection_pop_id;
+    $pred_file_suffix =   '-' . $selection_pop_id if $selection_pop_id;
     my $name = "gebv_files_of_traits_${training_pop_id}${pred_file_suffix}";
     my $temp_dir = $c->controller('solGS::Files')->solgs_tempfiles_dir($c);
     my $file = $c->controller('solGS::Files')->create_tempfile($temp_dir, $name);

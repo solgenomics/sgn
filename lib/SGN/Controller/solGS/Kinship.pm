@@ -426,8 +426,8 @@ sub kinship_file_id {
     my $trait_abbr = $c->stash->{trait_abbr};
 
     my $file_id =  $trait_abbr ? 
-        "${pop_id}_${trait_abbr}_GP_${protocol_id}" : 
-        "${pop_id}_GP_${protocol_id}";
+        "${pop_id}-${trait_abbr}-GP-${protocol_id}" : 
+        "${pop_id}-GP-${protocol_id}";
 
     return $file_id;
 }
