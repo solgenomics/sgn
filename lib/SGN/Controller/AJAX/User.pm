@@ -697,9 +697,8 @@ sub quick_create_user :Path('/ajax/user/quick_create_account') Args(0) {
     my $logged_in_user_type=$logged_in_user->get_user_type();
 
     my ($username, $password, $confirm_password, $email_address, $new_user_type, $first_name, $last_name) =
-	map { print STDERR $_." ".$c->req->param($_)."\n"; $c->req->param($_) } qw | username password confirm_password confirm_email user_type first_name last_name |;
+	map { $c->req->param($_) } qw | username password confirm_password confirm_email user_type first_name last_name |;
 
-    print STDERR "$username, $password, $confirm_password, $email_address, $new_user_type, $first_name, $last_name\n";
 
     my $new_user_login=CXGN::People::Login->new($c->dbc->dbh);
 
