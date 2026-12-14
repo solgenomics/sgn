@@ -43,6 +43,7 @@ use CXGN::Pedigree::AddFamilyAndMembers;
 use CXGN::Pedigree::AddPopulations;
 use CXGN::Pedigree::AddCrossTransaction;
 use CXGN::Pedigree::ParseUpload;
+use CXGN::Phenome::Schema;
 use CXGN::Trial::Folder;
 use CXGN::Trial::TrialLayout;
 use CXGN::Stock::StockLookup;
@@ -340,6 +341,14 @@ sub add_cross_POST :Args(0) {
         return;
     } else {
         $user_id = $c->user()->get_object()->get_sp_person_id();
+    }
+
+    # A blank count or literal zero means no progeny requested.
+    my $progeny_number = $c->req->param('progeny_number');
+    my $maximum_progeny_number = 999; # higher numbers break cross name convention
+    if ($progeny_number && ($progeny_number !~ /\A[0-9]+\z/ || $progeny_number < 1 || $progeny_number > $maximum_progeny_number)) {
+        $c->stash->{rest} = {error => "progeny number exceeds the maximum of $maximum_progeny_number or is invalid."};
+        return;
     }
 
     if ($cross_type eq "polycross") {
@@ -814,10 +823,10 @@ sub add_individual_cross {
 
     my $owner_name = $c->user()->get_object()->get_username();
     my $user_id = $c->user()->get_object()->get_sp_person_id();
-    my @progeny_names;
-    my $progeny_increment = 1;
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
-    my $phenome_schema = $c->dbic_schema("CXGN::Phenome::Schema");
+    # Stock ownership must use the same transaction as the Chado writes.
+    # The connection is shared with later requests, so its search path is only changed inside the transaction.
+    my $phenome_schema = CXGN::Phenome::Schema->connect(sub { $chado_schema->storage->dbh });
     my $dbh = $c->dbc->dbh;
     my $prefix = $c->req->param('prefix');
     my $suffix = $c->req->param('suffix');
@@ -845,15 +854,6 @@ sub add_individual_cross {
             $male_plot = $male_plot_plant_rs->name();
         } elsif ($male_type == $plant_cvterm_id) {
             $male_plant = $male_plot_plant_rs->name();
-        }
-    }
-
-    #check that progeny number is an integer less than maximum allowed
-    my $maximum_progeny_number = 999; #higher numbers break cross name convention
-    if ($progeny_number) {
-        if ((! $progeny_number =~ m/^\d+$/) or ($progeny_number > $maximum_progeny_number) or ($progeny_number < 1)) {
-            $c->stash->{rest} = {error =>  "progeny number exceeds the maximum of $maximum_progeny_number or is invalid." };
-            return 0;
         }
     }
 
@@ -928,7 +928,14 @@ sub add_individual_cross {
     $cross_to_add->set_name($cross_name);
     $cross_to_add->set_cross_combination($cross_combination);
 
-    eval {
+    my $error = 'The cross could not be created.';
+    my $store_cross = sub {
+        # Other code may have left the shared connection without the phenome schema.
+        # SET LOCAL ends with the transaction.
+        my $shared_dbh = $chado_schema->storage->dbh;
+        my ($search_path) = $shared_dbh->selectrow_array('SHOW search_path');
+        $shared_dbh->do("SET LOCAL search_path TO $search_path, phenome") if $search_path !~ /\bphenome\b/;
+
         #create array of pedigree objects to add, in this case just one pedigree
         my @array_of_pedigree_objects = ($cross_to_add);
         my $cross_add = CXGN::Pedigree::AddCrosses
@@ -942,18 +949,14 @@ sub add_individual_cross {
         });
 
         #add the crosses
-        $cross_add->add_crosses();
-    };
+        die "$error\n" unless $cross_add->add_crosses();
 
-    if ($@) {
-        $c->stash->{rest} = { error => "Error creating the cross: $@" };
-        return 0;
-    }
-
-    eval {
         #create progeny if specified
         if ($progeny_number) {
+            $error = 'The cross could not be saved with its progeny.';
             #create array of progeny names to add for this cross
+            my @progeny_names;
+            my $progeny_increment = 1;
             while ($progeny_increment < $progeny_number + 1) {
                 $progeny_increment = sprintf "%03d", $progeny_increment;
                 my $stock_name = $cross_name.$prefix.$progeny_increment.$suffix;
@@ -971,12 +974,19 @@ sub add_individual_cross {
                 progeny_names => \@progeny_names,
                 owner_name => $owner_name,
             });
-            $progeny_add->add_progeny();
+            die "$error\n" unless $progeny_add->add_progeny();
         }
+        return 1;
     };
 
-    if ($@) {
-        $c->stash->{rest} = { error => "An error occurred: $@"};
+    my $stored = try {
+        $chado_schema->txn_do($store_cross);
+    } catch {
+        print STDERR "Error saving cross $cross_name: $_";
+        return 0;
+    };
+    if (!$stored) {
+        $c->stash->{rest} = {error => $error};
         return 0;
     }
     return 1;
@@ -1179,7 +1189,7 @@ sub upload_progenies_POST : Args(0) {
     foreach my $cross_name (@all_crosses) {
         my $cross_experiment_type = CXGN::Cross->new({schema => $chado_schema, cross_name => $cross_name});
         my $experiment_id = $cross_experiment_type->get_nd_experiment_id_with_type_cross_experiment();
-#        print STDERR "ND_EXPERIMENT_ID =".Dumper($experiment_id)."\n";
+#        print STDERR "nd_experiment_id =".Dumper($experiment_id)."\n";
         my $nd_experiment_file = $phenome_schema->resultset("NdExperimentMdFiles")->create({
             nd_experiment_id => $experiment_id,
             file_id => $archived_file_id,
@@ -1362,7 +1372,7 @@ sub store_upload_existing_progenies : Path('/ajax/cross/store_upload_existing_pr
     foreach my $cross_name (@all_crosses) {
         my $cross_experiment_type = CXGN::Cross->new({schema => $chado_schema, cross_name => $cross_name});
         my $experiment_id = $cross_experiment_type->get_nd_experiment_id_with_type_cross_experiment();
-#        print STDERR "ND_EXPERIMENT_ID =".Dumper($experiment_id)."\n";
+#        print STDERR "nd_experiment_id =".Dumper($experiment_id)."\n";
         my $nd_experiment_file = $phenome_schema->resultset("NdExperimentMdFiles")->create({
             nd_experiment_id => $experiment_id,
             file_id => $file_id,
@@ -1528,7 +1538,7 @@ sub upload_info_POST : Args(0) {
     foreach my $cross_name (@all_crosses) {
         my $cross_experiment_type = CXGN::Cross->new({schema => $chado_schema, cross_name => $cross_name});
         my $experiment_id = $cross_experiment_type->get_nd_experiment_id_with_type_cross_experiment();
-#        print STDERR "ND_EXPERIMENT_ID =".Dumper($experiment_id)."\n";
+#        print STDERR "nd_experiment_id =".Dumper($experiment_id)."\n";
         my $nd_experiment_file = $phenome_schema->resultset("NdExperimentMdFiles")->create({
             nd_experiment_id => $experiment_id,
             file_id => $archived_file_id,
@@ -1693,7 +1703,7 @@ sub upload_family_names_POST : Args(0) {
     foreach my $cross_name (@all_crosses) {
         my $cross_experiment_type = CXGN::Cross->new({schema => $chado_schema, cross_name => $cross_name});
         my $experiment_id = $cross_experiment_type->get_nd_experiment_id_with_type_cross_experiment();
-#        print STDERR "ND_EXPERIMENT_ID =".Dumper($experiment_id)."\n";
+#        print STDERR "nd_experiment_id =".Dumper($experiment_id)."\n";
         my $nd_experiment_file = $phenome_schema->resultset("NdExperimentMdFiles")->create({
             nd_experiment_id => $experiment_id,
             file_id => $archived_file_id,

@@ -1410,19 +1410,23 @@ sub parents_GET : Path('/ajax/stock/parents') Args(0) {
     $parent_types{$female_parent_type_id} = "female";
     $parent_types{$male_parent_type_id} = "male";
 
-    my $parent_rs = $schema->resultset("Stock::StockRelationship")->search( { 'me.type_id' => { -in => [ $female_parent_type_id, $male_parent_type_id] }, object_id => $stock_id })->search_related("subject");
+    my $parent_rs = $schema->resultset("Stock::StockRelationship")->search( { 'me.type_id' => { -in => [ $female_parent_type_id, $male_parent_type_id] }, object_id => $stock_id }, { prefetch => 'subject' });
 
     my @parents;
-    while (my $p = $parent_rs->next()) {
+    my @relationships;
+    while (my $relationship = $parent_rs->next()) {
+	my $p = $relationship->subject;
 	push @parents, [
 	    $p->get_column("stock_id"),
 	    $p->get_column("uniquename"),
 	];
+	push @relationships, { parent_id => $p->stock_id, parent_name => $p->uniquename, parent_type => $parent_types{$relationship->type_id} };
 
     }
     $c->stash->{rest} = {
 	stock_id => $stock_id,
 	parents => \@parents,
+	relationships => \@relationships,
     };
 }
 
@@ -1451,13 +1455,28 @@ sub remove_parent_GET : Path('/ajax/stock/parent/remove') Args(0) {
 	return;
     }
 
-    my $q = $c->dbic_schema("Bio::Chado::Schema")->resultset("Stock::StockRelationship")->find( { object_id => $stock_id, subject_id=> $parent_id });
+    my $schema = $c->dbic_schema("Bio::Chado::Schema");
+    my $parent_type = $c->req->param('parent_type');
+    if (defined($parent_type) && $parent_type ne 'female' && $parent_type ne 'male') {
+	$c->stash->{rest} = { error => 'Parent type must be female or male.' };
+	return;
+    }
+    my @roles = defined($parent_type) ? ($parent_type) : qw(female male);
+    my @type_ids = map { SGN::Model::Cvterm->get_cvterm_row($schema, $_.'_parent', 'stock_relationship')->cvterm_id } @roles;
+    my @relationships = $schema->resultset('Stock::StockRelationship')->search({
+	object_id => $stock_id, subject_id => $parent_id, type_id => { -in => \@type_ids },
+    })->all;
+    if (@relationships != 1) {
+	$c->stash->{rest} = { error => @relationships ? 'This parent has more than one role. Select a role to remove.' : 'The parent relationship was not found.' };
+	return;
+    }
 
     eval {
-	$q->delete();
+	$relationships[0]->delete();
     };
     if ($@) {
-	$c->stash->{rest} = { error => $@ };
+	print STDERR $@;
+	$c->stash->{rest} = { error => 'An error occurred while removing the parent.' };
 	return;
     }
 
