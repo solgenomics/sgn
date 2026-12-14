@@ -455,7 +455,7 @@ sub store {
       $schema->txn_do($coderef);
     } catch {
       # Transaction failed
-      $error =  "An error occured! Cannot store data! <br />" . $_ . "\n";
+      $error =  "An error occurred! Cannot store data! <br />" . $_ . "\n";
     };
 
     if ($error) {
