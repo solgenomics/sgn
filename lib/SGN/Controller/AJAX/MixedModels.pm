@@ -167,6 +167,16 @@ sub run: Path('/ajax/mixedmodels/run') Args(0) {
     my $params = $c->req()->params();
 
     my $tempfile = $params->{tempfile};
+
+    # The name comes back from the page: take only a phenotype file that
+    # prepare() made, because the name goes into file paths and a command line.
+    if (!defined $tempfile || ref($tempfile)
+	|| $tempfile !~ m{\A/?(?:[A-Za-z0-9_-]+/)*mixedmodels/mm_[A-Za-z0-9_]+_phenotype\.txt\z}
+	|| ! -f $c->config->{basepath}."/".$tempfile) {
+	$c->stash->{rest} = { error => "The phenotype file of this analysis was not found. Choose the dataset again." };
+	return;
+    }
+
     my $dependent_variables = $params->{'dependent_variables[]'};
     if (!ref($dependent_variables)) {
 	$dependent_variables = [ $dependent_variables ];
