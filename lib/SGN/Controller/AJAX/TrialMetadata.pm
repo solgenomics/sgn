@@ -18,6 +18,7 @@ use CXGN::Phenotypes::PhenotypeMatrix;
 use CXGN::Cross;
 use CXGN::Phenotypes::TrialPhenotype;
 use CXGN::Login;
+use CXGN::People::Person;
 use CXGN::UploadFile;
 use CXGN::Stock::Seedlot;
 use CXGN::Stock::Seedlot::Transaction;
@@ -45,6 +46,8 @@ use CXGN::BreedersToolbox::Projects;
 use Sort::Key::Natural qw(natkeysort);
 use CXGN::Trial::ParseUpload;
 use CXGN::Job;
+use CXGN::Tools::ShellQuote qw(shell_quote);
+use CXGN::File;
 use CXGN::List::Transform;
 
 
@@ -937,9 +940,10 @@ sub trial_used_seedlots_upload : Chained('trial') PathPart('upload_used_seedlots
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
     });
-    my $archived_filename_with_path = $uploader->archive();
+    my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
     my $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -1006,1221 +1010,370 @@ sub trial_used_seedlots_upload : Chained('trial') PathPart('upload_used_seedlots
     $c->stash->{rest} = { success => 1 };
 }
 
-sub trial_upload_plants : Chained('trial') PathPart('upload_plants') Args(0) {
+=head2 _upload_trial_stock_entries($c, $args)
+
+Archives an uploaded plant or subplot spreadsheet and hands it to the background script that stores
+its entries. Shared by all of the plant and subplot upload endpoints, which differ only in the form
+field they read, the plugin the script parses the file with, and whether the new entries hang off
+plots or subplots.
+
+$args describes the upload:
+
+ entity            "plants" or "subplots", used in the job name and in messages
+ script            the background script that stores this kind of file
+ file_type         the upload type, recorded on the job and passed to the script
+ upload_field      the name of the file field in the posted form
+ subdirectory      the archive subdirectory the file is stored in
+ archive_file_type the file type recorded against the archived file
+ number_param      the name of the form field holding the number of entries per parent
+
+=cut
+
+sub _upload_trial_stock_entries {
     my $self = shift;
     my $c = shift;
+    my $args = shift;
+
+    my $entity = $args->{entity};
+
     my $user_id;
     my $user_name;
     my $user_role;
+    my $user_first_name;
+    my $user_last_name;
     my $session_id = $c->req->param("sgn_session_id");
 
     if ($session_id){
         my $dbh = $c->dbc->dbh;
         my @user_info = CXGN::Login->new($dbh)->query_from_cookie($session_id);
         if (!$user_info[0]){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this plants info!'};
+            $c->stash->{rest} = {error=>"You must be logged in to upload $entity!"};
             $c->detach();
         }
         $user_id = $user_info[0];
         $user_role = $user_info[1];
         my $p = CXGN::People::Person->new($dbh, $user_id);
         $user_name = $p->get_username;
+        $user_first_name = $p->get_first_name();
+        $user_last_name = $p->get_last_name();
     } else{
         if (!$c->user){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this plants info!'};
+            $c->stash->{rest} = {error=>"You must be logged in to upload $entity!"};
             $c->detach();
         }
         $user_id = $c->user()->get_object()->get_sp_person_id();
         $user_name = $c->user()->get_object()->get_username();
+        $user_first_name = $c->user()->get_object()->get_first_name();
+        $user_last_name = $c->user()->get_object()->get_last_name();
         $user_role = $c->user->get_object->get_user_type();
     }
 
-    my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $user_id);
-    my $upload = $c->req->upload('trial_upload_plants_file');
-    my $inherits_plot_treatments = 1; #$c->req->param('upload_plants_per_plot_inherit_treatments');
-    my $plants_per_plot = $c->req->param('upload_plants_per_plot_number');
+    # Adding entries changes the trial, so only curators and submitters in one of the breeding
+    # programs that own it may start the job. This is checked before anything is archived.
+    if (my $permission_error = $self->_trial_stock_upload_denied($c, $user_id)) {
+        $c->stash->{rest} = { error => $permission_error, error_string => $permission_error };
+        $c->detach();
+    }
 
-    my $subdirectory = "trial_plants_upload";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
+    my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $user_id);
+    my $upload = $c->req->upload($args->{upload_field});
+    my $archived_file_id = $c->req->param('archived_file_id') || undef;
+    my $number_per_parent = $c->req->param($args->{number_param});
+
+    # A file archived beforehand (by the upload factory) must belong to the user, unless they are a
+    # curator.
+    if ($archived_file_id) {
+        my $is_curator = grep { $_ eq 'curator' } CXGN::People::Person->new($c->dbc->dbh, $user_id)->get_roles();
+        my $denied = CXGN::File->get_inaccessible_file_ids($c->dbic_schema("CXGN::Metadata::Schema"), $user_id, [ $archived_file_id ], $is_curator);
+        if (@$denied) {
+            my $message = "You do not have access to the selected file.";
+            $c->stash->{rest} = { error => $message, error_string => $message };
+            $c->detach();
+        }
+    }
+
+    # The upload factory archives the file before calling here and follows the job itself, so it
+    # gets an answer as soon as the job has been submitted. The trial detail page dialogs post the
+    # file directly and report the outcome to the user when the dialog closes, so those wait for
+    # the job to finish before they are answered.
+    my $from_upload_factory = $archived_file_id ? 1 : 0;
+
     my $time = DateTime->now();
     my $timestamp = $time->ymd()."_".$time->hms();
+    my $archived_filename_with_path;
+    my $trial_id = $c->stash->{trial_id};
+    my $trial_name = $c->stash->{trial}->get_name();
 
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
-    });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        $c->detach();
-    }
-    unlink $upload_tempfile;
-    my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path);
-    $parser->load_plugin('TrialPlantsXLS');
-    my $parsed_data = $parser->parse();
-    #print STDERR Dumper $parsed_data;
+    if (!$archived_file_id) {
+        my $upload_original_name = $upload->filename();
+        my $upload_tempfile = $upload->tempname;
 
-    if (!$parsed_data) {
-        my $return_error = '';
-        my $parse_errors;
-        if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error_string => "Could not get parsing errors"};
+        ## Store uploaded temporary file in archive
+        my $uploader = CXGN::UploadFile->new({
+            tempfile => $upload_tempfile,
+            subdirectory => $args->{subdirectory},
+            archive_path => $c->config->{archive_path},
+            archive_filename => $upload_original_name,
+            timestamp => $timestamp,
+            user_id => $user_id,
+            user_role => $user_role,
+            file_type => $args->{archive_file_type},
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
+        });
+        ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
+        my $md5 = $uploader->get_md5($archived_filename_with_path);
+        if (!$archived_filename_with_path) {
+            $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
             $c->detach();
-        } else {
-            $parse_errors = $parser->get_parse_errors();
-            #print STDERR Dumper $parse_errors;
-
-            foreach my $error_string (@{$parse_errors->{'error_messages'}}){
-                $return_error .= $error_string."<br>";
-            }
         }
-        $c->stash->{rest} = {error_string => $return_error, missing_plots => $parse_errors->{'missing_plots'}};
-        $c->detach();
+        unlink $upload_tempfile;
+    } else {
+        my $archived_file = CXGN::File->new({
+            file_id => $archived_file_id,
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema"),
+            archive_path => $c->config->{archive_path}
+        });
+        $archived_filename_with_path = $archived_file->get_path();
     }
 
-    my %plot_plant_hash;
-    my $parsed_entries = $parsed_data->{data};
-    foreach (@$parsed_entries){
-        $plot_plant_hash{$_->{plot_stock_id}}->{plot_name} = $_->{plot_name};
-        if ($_->{row_num} && $_->{col_num}) {
-            push @{$plot_plant_hash{$_->{plot_stock_id}}->{plant_coords}}, $_->{row_num}.",".$_->{col_num};
-        }
-        push @{$plot_plant_hash{$_->{plot_stock_id}}->{plant_names}}, $_->{plant_name};
-    }
+    my $dbhost = $c->config->{dbhost};
+    my $dbname = $c->config->{dbname};
+    my $dbuser = $c->config->{dbuser};
+    my $dbpass = $c->config->{dbpass};
+    my $basepath = $c->config->{basepath};
+    my $archive_path = $c->config->{archive_path};
+    my $tempfiles_subdir = $c->config->{tempfiles_subdir};
 
-    my $t = CXGN::Trial->new({
-        bcs_schema => $c->dbic_schema("Bio::Chado::Schema", undef, $user_id),
-        phenome_schema => $c->dbic_schema("CXGN::Phenome::Schema", undef, $user_id),
-        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema", undef, $user_id),
-        trial_id => $c->stash->{trial_id}
+    # __SP_JOB_ID__ is filled in by CXGN::Job when the job is submitted, so that the script can
+    # report its messages back to this job. The command runs in a shell, so every value is quoted.
+    my $cmd = join(" ",
+        "perl", shell_quote("__BASEPATH__/bin/".$args->{script}),
+        "-H", shell_quote("__DBHOST__"),
+        "-D", shell_quote("__DBNAME__"),
+        "-U", shell_quote("__DBUSER__"),
+        "-P", shell_quote("__DBPASS__"),
+        "-w", shell_quote("__BASEPATH__"),
+        "-ap", shell_quote("__ARCHIVE_PATH__"),
+        "-tf", shell_quote($tempfiles_subdir),
+        "-i", shell_quote($archived_file_id),
+        "-un", shell_quote($user_name),
+        "-t", shell_quote($args->{file_type}),
+        "-tr", shell_quote($trial_id),
+        "-n", shell_quote($number_per_parent),
+        "-j", "__SP_JOB_ID__"
+    );
+
+    my $upload_job = CXGN::Job->new({
+        schema => $schema,
+        people_schema => $c->dbic_schema("CXGN::People::Schema"),
+        sp_person_id => $user_id,
+        dbhost => $dbhost,
+        dbname => $dbname,
+        dbuser => $dbuser,
+        dbpass => $dbpass,
+        basepath => $basepath,
+        cmd => $cmd,
+        cmd_placeholders => { ARCHIVE_PATH => $archive_path },
+        name => basename($archived_filename_with_path)." $trial_name $entity upload",
+        job_type => 'upload',
+        results_page => "/breeders/trial/$trial_id",
+        submit_page => ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => {
+            final_upload => 1,
+            file_type => $args->{file_type},
+            user_name => "$user_first_name $user_last_name",
+            trial_id => $trial_id,
+            file_id => $archived_file_id
+        }
     });
 
-    my $temp_basedir = $c->config->{tempfiles_subdir};
-    my $site_basedir = $c->config->{basepath};
-    if (! -d "$site_basedir/$temp_basedir/delete_nd_experiment_ids/"){
-        mkdir("$site_basedir/$temp_basedir/delete_nd_experiment_ids/");
-    }
-    my (undef, $tempfile) = tempfile("$site_basedir/$temp_basedir/delete_nd_experiment_ids/fileXXXX");
-
-    my $phenotype_store_config = {
-        basepath => "$site_basedir/$temp_basedir",
-        dbhost => $c->config->{dbhost},
-        dbuser => $c->config->{dbuser},
-        dbname => $c->config->{dbname},
-        dbpass => $c->config->{dbpass},
-        temp_file_nd_experiment_id => $tempfile,
-        user_id => $user_id,
-        metadata_hash => {
-            archived_file => 'none',
-            archived_file_type => 'new stock treatment auto inheritance',
-            operator => $user_name,
-            date => $timestamp
-        }
+    my $submit_error;
+    try {
+        $upload_job->submit();
+    } catch {
+        $submit_error = $_;
     };
-
-    my $additional_plants = $t->has_plant_entries();
-
-    if ($t->save_plant_entries(\%plot_plant_hash, $plants_per_plot, $inherits_plot_treatments, $user_id, $phenotype_store_config, $additional_plants)) {
-        $c->stash->{rest} = { success => 1 };
-    } else {
-        $c->stash->{rest} = { error => 1 };
+    if ($submit_error) {
+        # The upload factory reports errors from "error" and the trial detail page dialogs report
+        # them from "error_string"
+        my $message = "Could not submit the $entity upload: $submit_error";
+        $c->stash->{rest} = { error => $message, error_string => $message };
+        return;
     }
 
-    my $layout = $c->stash->{trial_layout};
-    $layout->generate_and_cache_layout();
+    if ($from_upload_factory) {
+        $c->stash->{rest} = { success => 1, job_id => $upload_job->sp_job_id() };
+        return;
+    }
 
-#    my $dbh = $c->dbc->dbh();
-#    my $bs = CXGN::BreederSearch->new( { dbh=>$dbh, dbname=>$c->config->{dbname}, } );
-#    my $refresh = $bs->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'stockprop', 'concurrent', $c->config->{basepath});
+    # Shorter than CXGN::Job::wait()'s default, because a server worker is held for as long as
+    # this waits, and there are only so many of them.
+    my $wait_error;
+    try {
+        $upload_job->wait(300);
+    } catch {
+        $wait_error = $_;
+    };
+    if ($wait_error) {
+        my $wait_message = "The $entity upload did not finish: $wait_error";
+        $c->stash->{rest} = { error => $wait_message, error_string => $wait_message };
+        return;
+    }
+
+    # The script reports its results by writing them to the job, so they have to be read back from
+    # the database rather than from the object that submitted it.
+    my $finished_job = CXGN::Job->new({
+        sp_job_id => $upload_job->sp_job_id(),
+        schema => $schema,
+        people_schema => $c->dbic_schema("CXGN::People::Schema")
+    });
+    # What the job recorded is sent back to the user, so server-only data is taken out of it first.
+    my $job_args = CXGN::Job->scrub_client_data($finished_job->additional_args() || {}, CXGN::Job->client_secrets($c->config));
+
+    if ($finished_job->status() eq "finished") {
+        $c->stash->{rest} = { success => 1 };
+    } elsif ($job_args->{error_messages}) {
+        $c->stash->{rest} = { error_string => $job_args->{error_messages} };
+    } else {
+        # The job left the queue without recording an outcome, which happens if the script died
+        # before it could report anything.
+        $c->stash->{rest} = { error_string => "The $entity upload did not report a result. Check the status of upload job ".$upload_job->sp_job_id()."." };
+    }
+}
+
+sub trial_upload_plants : Chained('trial') PathPart('upload_plants') Args(0) {
+    my $self = shift;
+    my $c = shift;
+
+    $self->_upload_trial_stock_entries($c, {
+        entity => 'plants',
+        script => 'store_plants.pl',
+        file_type => 'plants_by_name',
+        upload_field => 'trial_upload_plants_file',
+        subdirectory => 'trial_plants_upload',
+        archive_file_type => 'plants',
+        number_param => 'upload_plants_per_plot_number'
+    });
 }
 
 sub trial_upload_plants_subplot : Chained('trial') PathPart('upload_plants_subplot') Args(0) {
     my $self = shift;
     my $c = shift;
-    my $user_id;
-    my $user_name;
-    my $user_role;
-    my $session_id = $c->req->param("sgn_session_id");
 
-    if ($session_id){
-        my $dbh = $c->dbc->dbh;
-        my @user_info = CXGN::Login->new($dbh)->query_from_cookie($session_id);
-        if (!$user_info[0]){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this plants info!'};
-            $c->detach();
-        }
-        $user_id = $user_info[0];
-        $user_role = $user_info[1];
-        my $p = CXGN::People::Person->new($dbh, $user_id);
-        $user_name = $p->get_username;
-    } else{
-        if (!$c->user){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this plants info!'};
-            $c->detach();
-        }
-        $user_id = $c->user()->get_object()->get_sp_person_id();
-        $user_name = $c->user()->get_object()->get_username();
-        $user_role = $c->user->get_object->get_user_type();
-    }
-
-    my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $user_id);
-    my $upload = $c->req->upload('trial_upload_plants_subplot_file');
-    my $inherits_plot_treatments = 1; #$c->req->param('upload_plants_per_subplot_inherit_treatments');
-    my $plants_per_subplot = $c->req->param('upload_plants_per_subplot_number');
-
-    my $subdirectory = "trial_plants_upload";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
-    my $time = DateTime->now();
-    my $timestamp = $time->ymd()."_".$time->hms();
-
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
+    $self->_upload_trial_stock_entries($c, {
+        entity => 'plants',
+        script => 'store_plants.pl',
+        file_type => 'subplot_plants_by_name',
+        upload_field => 'trial_upload_plants_subplot_file',
+        subdirectory => 'trial_plants_upload',
+        archive_file_type => 'subplot_plants_by_name',
+        number_param => 'upload_plants_per_subplot_number'
     });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        $c->detach();
-    }
-    unlink $upload_tempfile;
-    my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path);
-    $parser->load_plugin('TrialPlantsSubplotXLS');
-    my $parsed_data = $parser->parse();
-    #print STDERR Dumper $parsed_data;
-
-    if (!$parsed_data) {
-        my $return_error = '';
-        my $parse_errors;
-        if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error_string => "Could not get parsing errors"};
-            $c->detach();
-        } else {
-            $parse_errors = $parser->get_parse_errors();
-            #print STDERR Dumper $parse_errors;
-
-            foreach my $error_string (@{$parse_errors->{'error_messages'}}){
-                $return_error .= $error_string."<br>";
-            }
-        }
-        $c->stash->{rest} = {error_string => $return_error, missing_subplots => $parse_errors->{'missing_subplots'}};
-        $c->detach();
-    }
-
-    my %subplot_plant_hash;
-    my $parsed_entries = $parsed_data->{data};
-    foreach (@$parsed_entries){
-        $subplot_plant_hash{$_->{subplot_stock_id}}->{subplot_name} = $_->{subplot_name};
-        if ($_->{row_num} && $_->{col_num}) {
-            push @{$subplot_plant_hash{$_->{subplot_stock_id}}->{plant_coords}}, $_->{row_num}.",".$_->{col_num};
-        }
-        push @{$subplot_plant_hash{$_->{subplot_stock_id}}->{plant_names}}, $_->{plant_name};
-    }
-    my $t = CXGN::Trial->new({
-        bcs_schema => $c->dbic_schema("Bio::Chado::Schema", undef, $user_id),
-        phenome_schema => $c->dbic_schema("CXGN::Phenome::Schema", undef, $user_id),
-        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema", undef, $user_id),
-        trial_id => $c->stash->{trial_id}
-    });
-
-    my $temp_basedir = $c->config->{tempfiles_subdir};
-    my $site_basedir = $c->config->{basepath};
-    if (! -d "$site_basedir/$temp_basedir/delete_nd_experiment_ids/"){
-        mkdir("$site_basedir/$temp_basedir/delete_nd_experiment_ids/");
-    }
-    my (undef, $tempfile) = tempfile("$site_basedir/$temp_basedir/delete_nd_experiment_ids/fileXXXX");
-
-    my $phenotype_store_config = {
-        basepath => "$site_basedir/$temp_basedir",
-        dbhost => $c->config->{dbhost},
-        dbuser => $c->config->{dbuser},
-        dbname => $c->config->{dbname},
-        dbpass => $c->config->{dbpass},
-        temp_file_nd_experiment_id => $tempfile,
-        user_id => $user_id,
-        metadata_hash => {
-            archived_file => 'none',
-            archived_file_type => 'new stock treatment auto inheritance',
-            operator => $user_name,
-            date => $timestamp
-        }
-    };
-
-    my $additional_plants = $t->has_plant_entries();
-
-    if ($t->save_plant_subplot_entries(\%subplot_plant_hash, $plants_per_subplot, $inherits_plot_treatments, $user_id, $user_name, $phenotype_store_config, $additional_plants)) {
-        $c->stash->{rest} = { success => 1 };
-    } else {
-        $c->stash->{rest} = { error => "An error occurred uploading plants to subplots." };
-    }
-
-    my $layout = $c->stash->{trial_layout};
-    $layout->generate_and_cache_layout();
-
-#    my $dbh = $c->dbc->dbh();
-#    my $bs = CXGN::BreederSearch->new( { dbh=>$dbh, dbname=>$c->config->{dbname}, } );
-#    my $refresh = $bs->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'stockprop', 'concurrent', $c->config->{basepath});
 }
 
 sub trial_upload_subplots : Chained('trial') PathPart('upload_subplots') Args(0) {
     my $self = shift;
     my $c = shift;
-    my $user_id;
-    my $user_name;
-    my $user_role;
-    my $session_id = $c->req->param("sgn_session_id");
 
-    if ($session_id){
-        my $dbh = $c->dbc->dbh;
-        my @user_info = CXGN::Login->new($dbh)->query_from_cookie($session_id);
-        if (!$user_info[0]){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this subplots info!'};
-            $c->detach();
-        }
-        $user_id = $user_info[0];
-        $user_role = $user_info[1];
-        my $p = CXGN::People::Person->new($dbh, $user_id);
-        $user_name = $p->get_username;
-    } else{
-        if (!$c->user){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this subplots info!'};
-            $c->detach();
-        }
-        $user_id = $c->user()->get_object()->get_sp_person_id();
-        $user_name = $c->user()->get_object()->get_username();
-        $user_role = $c->user->get_object->get_user_type();
-    }
-
-    my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $user_id);
-    my $upload = $c->req->upload('trial_upload_subplots_file');
-    my $inherits_plot_treatments = 1; #$c->req->param('upload_subplots_per_plot_inherit_treatments');
-    my $subplots_per_plot = $c->req->param('upload_subplots_per_plot_number');
-
-    my $subdirectory = "trial_subplots_upload";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
-    my $time = DateTime->now();
-    my $timestamp = $time->ymd()."_".$time->hms();
-
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
+    $self->_upload_trial_stock_entries($c, {
+        entity => 'subplots',
+        script => 'store_subplots.pl',
+        file_type => 'subplots_by_name',
+        upload_field => 'trial_upload_subplots_file',
+        subdirectory => 'trial_subplots_upload',
+        archive_file_type => 'subplots_by_name',
+        number_param => 'upload_subplots_per_plot_number'
     });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        $c->detach();
-    }
-    unlink $upload_tempfile;
-    my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path);
-    $parser->load_plugin('TrialSubplotsXLS');
-    my $parsed_data = $parser->parse();
-    #print STDERR Dumper $parsed_data;
-
-    if (!$parsed_data) {
-        my $return_error = '';
-        my $parse_errors;
-        if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error_string => "Could not get parsing errors"};
-            $c->detach();
-        } else {
-            $parse_errors = $parser->get_parse_errors();
-            #print STDERR Dumper $parse_errors;
-
-            foreach my $error_string (@{$parse_errors->{'error_messages'}}){
-                $return_error .= $error_string."<br>";
-            }
-        }
-        $c->stash->{rest} = {error_string => $return_error, missing_plots => $parse_errors->{'missing_plots'}};
-        $c->detach();
-    }
-
-    my %plot_subplot_hash;
-    my $parsed_entries = $parsed_data->{data};
-    foreach (@$parsed_entries){
-        $plot_subplot_hash{$_->{plot_stock_id}}->{plot_name} = $_->{plot_name};
-        push @{$plot_subplot_hash{$_->{plot_stock_id}}->{subplot_names}}, $_->{subplot_name};
-    }
-
-    my $temp_basedir = $c->config->{tempfiles_subdir};
-    my $site_basedir = $c->config->{basepath};
-    if (! -d "$site_basedir/$temp_basedir/delete_nd_experiment_ids/"){
-        mkdir("$site_basedir/$temp_basedir/delete_nd_experiment_ids/");
-    }
-    my (undef, $tempfile) = tempfile("$site_basedir/$temp_basedir/delete_nd_experiment_ids/fileXXXX");
-
-    my $phenotype_store_config = {
-        basepath => "$site_basedir/$temp_basedir",
-        dbhost => $c->config->{dbhost},
-        dbuser => $c->config->{dbuser},
-        dbname => $c->config->{dbname},
-        dbpass => $c->config->{dbpass},
-        temp_file_nd_experiment_id => $tempfile,
-        user_id => $user_id,
-        metadata_hash => {
-            archived_file => 'none',
-            archived_file_type => 'new stock treatment auto inheritance',
-            operator => $user_name,
-            date => $timestamp
-        }
-    };
-
-    my $t = CXGN::Trial->new({
-        bcs_schema => $c->dbic_schema("Bio::Chado::Schema", undef, $user_id),
-        phenome_schema => $c->dbic_schema("CXGN::Phenome::Schema", undef, $user_id),
-        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema", undef, $user_id),
-        trial_id => $c->stash->{trial_id}
-    });
-
-    my $add_subplots = $t->has_subplot_entries();
-
-    if ($t->save_subplot_entries(\%plot_subplot_hash, $subplots_per_plot, $inherits_plot_treatments, $user_id, $user_name, $phenotype_store_config, $add_subplots)) {
-        $c->stash->{rest} = { success => 1 };
-    } else {
-        $c->stash->{rest} = { error => "An error occurred uploading subplots." };
-    }
-
-    my $layout = $c->stash->{trial_layout};
-    $layout->generate_and_cache_layout();
-
-#    my $dbh = $c->dbc->dbh();
-#    my $bs = CXGN::BreederSearch->new( { dbh=>$dbh, dbname=>$c->config->{dbname}, } );
-#    my $refresh = $bs->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'stockprop', 'concurrent', $c->config->{basepath});
 }
 
 sub trial_upload_plants_with_index_number : Chained('trial') PathPart('upload_plants_with_plant_index_number') Args(0) {
     my $self = shift;
     my $c = shift;
-    my $user_id;
-    my $user_name;
-    my $user_role;
-    my $session_id = $c->req->param("sgn_session_id");
 
-    if ($session_id){
-        my $dbh = $c->dbc->dbh;
-        my @user_info = CXGN::Login->new($dbh)->query_from_cookie($session_id);
-        if (!$user_info[0]){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this plant info!'};
-            $c->detach();
-        }
-        $user_id = $user_info[0];
-        $user_role = $user_info[1];
-        my $p = CXGN::People::Person->new($dbh, $user_id);
-        $user_name = $p->get_username;
-    } else{
-        if (!$c->user){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this plant info!'};
-            $c->detach();
-        }
-        $user_id = $c->user()->get_object()->get_sp_person_id();
-        $user_name = $c->user()->get_object()->get_username();
-        $user_role = $c->user->get_object->get_user_type();
-    }
-
-    my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $user_id);
-    my $upload = $c->req->upload('trial_upload_plants_with_index_number_file');
-    my $inherits_plot_treatments = 1; #$c->req->param('upload_plants_with_index_number_inherit_treatments');
-    my $plants_per_plot = $c->req->param('upload_plants_with_index_number_per_plot_number');
-
-    my $subdirectory = "trial_plants_upload";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
-    my $time = DateTime->now();
-    my $timestamp = $time->ymd()."_".$time->hms();
-
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
+    $self->_upload_trial_stock_entries($c, {
+        entity => 'plants',
+        script => 'store_plants.pl',
+        file_type => 'plants_by_index',
+        upload_field => 'trial_upload_plants_with_index_number_file',
+        subdirectory => 'trial_plants_upload',
+        archive_file_type => 'plants_by_index',
+        number_param => 'upload_plants_with_index_number_per_plot_number'
     });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        $c->detach();
-    }
-    unlink $upload_tempfile;
-    my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path);
-    $parser->load_plugin('TrialPlantsWithPlantNumberXLS');
-    my $parsed_data = $parser->parse();
-    #print STDERR Dumper $parsed_data;
-
-    if (!$parsed_data) {
-        my $return_error = '';
-        my $parse_errors;
-        if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error_string => "Could not get parsing errors"};
-            $c->detach();
-        } else {
-            $parse_errors = $parser->get_parse_errors();
-            #print STDERR Dumper $parse_errors;
-
-            foreach my $error_string (@{$parse_errors->{'error_messages'}}){
-                $return_error .= $error_string."<br>";
-            }
-        }
-        $c->stash->{rest} = {error_string => $return_error, missing_plots => $parse_errors->{'missing_plots'}};
-        $c->detach();
-    }
-
-    my %plot_plant_hash;
-    my $parsed_entries = $parsed_data->{data};
-    foreach (@$parsed_entries){
-        $plot_plant_hash{$_->{plot_stock_id}}->{plot_name} = $_->{plot_name};
-        push @{$plot_plant_hash{$_->{plot_stock_id}}->{plant_names}}, $_->{plant_name};
-        push @{$plot_plant_hash{$_->{plot_stock_id}}->{plant_index_numbers}}, $_->{plant_index_number};
-        if ($_->{row_num} && $_->{col_num}) {
-            push @{$plot_plant_hash{$_->{plot_stock_id}}->{plant_coords}}, $_->{row_num}.",".$_->{col_num};
-        }
-    }
-
-    my $t = CXGN::Trial->new({
-        bcs_schema => $c->dbic_schema("Bio::Chado::Schema", undef, $user_id),
-        phenome_schema => $c->dbic_schema("CXGN::Phenome::Schema", undef, $user_id),
-        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema", undef, $user_id),
-        trial_id => $c->stash->{trial_id}
-    });
-
-    my $temp_basedir = $c->config->{tempfiles_subdir};
-    my $site_basedir = $c->config->{basepath};
-    if (! -d "$site_basedir/$temp_basedir/delete_nd_experiment_ids/"){
-        mkdir("$site_basedir/$temp_basedir/delete_nd_experiment_ids/");
-    }
-    my (undef, $tempfile) = tempfile("$site_basedir/$temp_basedir/delete_nd_experiment_ids/fileXXXX");
-
-    my $phenotype_store_config = {
-        basepath => "$site_basedir/$temp_basedir",
-        dbhost => $c->config->{dbhost},
-        dbuser => $c->config->{dbuser},
-        dbname => $c->config->{dbname},
-        dbpass => $c->config->{dbpass},
-        temp_file_nd_experiment_id => $tempfile,
-        user_id => $user_id,
-        metadata_hash => {
-            archived_file => 'none',
-            archived_file_type => 'new stock treatment auto inheritance',
-            operator => $user_name,
-            date => $timestamp
-        }
-    };
-
-    my $add_additional_plants = $t->has_plant_entries();
-
-    if ($t->save_plant_entries(\%plot_plant_hash, $plants_per_plot, $inherits_plot_treatments, $user_id, $phenotype_store_config, $add_additional_plants)) {
-        $c->stash->{rest} = { success => 1 };
-    } else {
-        $c->stash->{rest} = { error => "An error occurred uploading plants." };
-    }
-
-    my $layout = $c->stash->{trial_layout};
-    $layout->generate_and_cache_layout();
-
-#    my $dbh = $c->dbc->dbh();
-#    my $bs = CXGN::BreederSearch->new( { dbh=>$dbh, dbname=>$c->config->{dbname}, } );
-#    my $refresh = $bs->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'stockprop', 'concurrent', $c->config->{basepath});
 }
 
 sub trial_upload_plants_subplot_with_index_number : Chained('trial') PathPart('upload_plants_subplot_with_plant_index_number') Args(0) {
     my $self = shift;
     my $c = shift;
-    my $user_id;
-    my $user_name;
-    my $user_role;
-    my $session_id = $c->req->param("sgn_session_id");
 
-    if ($session_id){
-        my $dbh = $c->dbc->dbh;
-        my @user_info = CXGN::Login->new($dbh)->query_from_cookie($session_id);
-        if (!$user_info[0]){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this plant info!'};
-            $c->detach();
-        }
-        $user_id = $user_info[0];
-        $user_role = $user_info[1];
-        my $p = CXGN::People::Person->new($dbh, $user_id);
-        $user_name = $p->get_username;
-    } else{
-        if (!$c->user){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this plant info!'};
-            $c->detach();
-        }
-        $user_id = $c->user()->get_object()->get_sp_person_id();
-        $user_name = $c->user()->get_object()->get_username();
-        $user_role = $c->user->get_object->get_user_type();
-    }
-
-    my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $user_id);
-    my $upload = $c->req->upload('trial_upload_plants_subplot_with_index_number_file');
-    my $inherits_plot_treatments = 1; #$c->req->param('upload_plants_subplot_with_index_number_inherit_treatments');
-    my $plants_per_subplot = $c->req->param('upload_plants_subplot_with_index_number_per_subplot_number');
-
-    my $subdirectory = "trial_plants_upload";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
-    my $time = DateTime->now();
-    my $timestamp = $time->ymd()."_".$time->hms();
-
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
+    $self->_upload_trial_stock_entries($c, {
+        entity => 'plants',
+        script => 'store_plants.pl',
+        file_type => 'subplot_plants_by_index',
+        upload_field => 'trial_upload_plants_subplot_with_index_number_file',
+        subdirectory => 'trial_plants_upload',
+        archive_file_type => 'subplot_plants_by_index',
+        number_param => 'upload_plants_subplot_with_index_number_per_subplot_number'
     });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        $c->detach();
-    }
-    unlink $upload_tempfile;
-    my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path);
-    $parser->load_plugin('TrialPlantsSubplotWithPlantNumberXLS');
-    my $parsed_data = $parser->parse();
-    #print STDERR Dumper $parsed_data;
-
-    if (!$parsed_data) {
-        my $return_error = '';
-        my $parse_errors;
-        if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error_string => "Could not get parsing errors"};
-            $c->detach();
-        } else {
-            $parse_errors = $parser->get_parse_errors();
-            #print STDERR Dumper $parse_errors;
-
-            foreach my $error_string (@{$parse_errors->{'error_messages'}}){
-                $return_error .= $error_string."<br>";
-            }
-        }
-        $c->stash->{rest} = {error_string => $return_error, missing_subplots => $parse_errors->{'missing_subplots'}};
-        $c->detach();
-    }
-
-    my %subplot_plant_hash;
-    my $parsed_entries = $parsed_data->{data};
-    foreach (@$parsed_entries){
-        $subplot_plant_hash{$_->{subplot_stock_id}}->{subplot_name} = $_->{subplot_name};
-        push @{$subplot_plant_hash{$_->{subplot_stock_id}}->{plant_names}}, $_->{plant_name};
-        push @{$subplot_plant_hash{$_->{subplot_stock_id}}->{plant_index_numbers}}, $_->{plant_index_number};
-        if ($_->{row_num} && $_->{col_num}) {
-            push @{$subplot_plant_hash{$_->{subplot_stock_id}}->{plant_coords}}, $_->{row_num}.",".$_->{col_num};
-        }
-    }
-
-    my $t = CXGN::Trial->new({
-        bcs_schema => $c->dbic_schema("Bio::Chado::Schema", undef, $user_id),
-        phenome_schema => $c->dbic_schema("CXGN::Phenome::Schema", undef, $user_id),
-        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema", undef, $user_id),
-        trial_id => $c->stash->{trial_id}
-    });
-
-    my $temp_basedir = $c->config->{tempfiles_subdir};
-    my $site_basedir = $c->config->{basepath};
-    if (! -d "$site_basedir/$temp_basedir/delete_nd_experiment_ids/"){
-        mkdir("$site_basedir/$temp_basedir/delete_nd_experiment_ids/");
-    }
-    my (undef, $tempfile) = tempfile("$site_basedir/$temp_basedir/delete_nd_experiment_ids/fileXXXX");
-
-    my $phenotype_store_config = {
-        basepath => "$site_basedir/$temp_basedir",
-        dbhost => $c->config->{dbhost},
-        dbuser => $c->config->{dbuser},
-        dbname => $c->config->{dbname},
-        dbpass => $c->config->{dbpass},
-        temp_file_nd_experiment_id => $tempfile,
-        user_id => $user_id,
-        metadata_hash => {
-            archived_file => 'none',
-            archived_file_type => 'new stock treatment auto inheritance',
-            operator => $user_name,
-            date => $timestamp
-        }
-    };
-
-    my $additional_plants = $t->has_plant_entries();
-
-    if ($t->save_plant_subplot_entries(\%subplot_plant_hash, $plants_per_subplot, $inherits_plot_treatments, $user_id, $user_name, $phenotype_store_config, $additional_plants)) {
-        $c->stash->{rest} = { success => 1 };
-    } else {
-        $c->stash->{rest} = { error => "An error occurred uploading plants to subplots." };
-    }
-
-    my $layout = $c->stash->{trial_layout};
-    $layout->generate_and_cache_layout();
-
-#    my $dbh = $c->dbc->dbh();
-#    my $bs = CXGN::BreederSearch->new( { dbh=>$dbh, dbname=>$c->config->{dbname}, } );
-#    my $refresh = $bs->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'stockprop', 'concurrent', $c->config->{basepath});
 }
 
 sub trial_upload_subplots_with_index_number : Chained('trial') PathPart('upload_subplots_with_subplot_index_number') Args(0) {
     my $self = shift;
     my $c = shift;
-    my $user_id;
-    my $user_name;
-    my $user_role;
-    my $session_id = $c->req->param("sgn_session_id");
 
-    if ($session_id){
-        my $dbh = $c->dbc->dbh;
-        my @user_info = CXGN::Login->new($dbh)->query_from_cookie($session_id);
-        if (!$user_info[0]){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this subplot info!'};
-            $c->detach();
-        }
-        $user_id = $user_info[0];
-        $user_role = $user_info[1];
-        my $p = CXGN::People::Person->new($dbh, $user_id);
-        $user_name = $p->get_username;
-    } else{
-        if (!$c->user){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this subplot info!'};
-            $c->detach();
-        }
-        $user_id = $c->user()->get_object()->get_sp_person_id();
-        $user_name = $c->user()->get_object()->get_username();
-        $user_role = $c->user->get_object->get_user_type();
-    }
-
-    my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $user_id);
-    my $upload = $c->req->upload('trial_upload_subplots_with_index_number_file');
-    my $inherits_plot_treatments = 1; #$c->req->param('upload_subplots_with_index_number_inherit_treatments');
-    my $subplots_per_plot = $c->req->param('upload_subplots_with_index_number_per_plot_number');
-
-    my $subdirectory = "trial_subplots_upload";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
-    my $time = DateTime->now();
-    my $timestamp = $time->ymd()."_".$time->hms();
-
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
+    $self->_upload_trial_stock_entries($c, {
+        entity => 'subplots',
+        script => 'store_subplots.pl',
+        file_type => 'subplots_by_index',
+        upload_field => 'trial_upload_subplots_with_index_number_file',
+        subdirectory => 'trial_subplots_upload',
+        archive_file_type => 'subplots_by_index',
+        number_param => 'upload_subplots_with_index_number_per_plot_number'
     });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        $c->detach();
-    }
-    unlink $upload_tempfile;
-    my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path);
-    $parser->load_plugin('TrialSubplotsWithSubplotNumberXLS');
-    my $parsed_data = $parser->parse();
-    #print STDERR Dumper $parsed_data;
-
-    if (!$parsed_data) {
-        my $return_error = '';
-        my $parse_errors;
-        if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error_string => "Could not get parsing errors"};
-            $c->detach();
-        } else {
-            $parse_errors = $parser->get_parse_errors();
-            #print STDERR Dumper $parse_errors;
-
-            foreach my $error_string (@{$parse_errors->{'error_messages'}}){
-                $return_error .= $error_string."<br>";
-            }
-        }
-        $c->stash->{rest} = {error_string => $return_error, missing_plots => $parse_errors->{'missing_plots'}};
-        $c->detach();
-    }
-
-
-    my %plot_subplot_hash;
-    my $parsed_entries = $parsed_data->{data};
-    foreach (@$parsed_entries){
-        $plot_subplot_hash{$_->{plot_stock_id}}->{plot_name} = $_->{plot_name};
-        push @{$plot_subplot_hash{$_->{plot_stock_id}}->{subplot_names}}, $_->{subplot_name};
-        push @{$plot_subplot_hash{$_->{plot_stock_id}}->{subplot_index_numbers}}, $_->{subplot_index_number};
-    }
-    my $t = CXGN::Trial->new({
-        bcs_schema => $c->dbic_schema("Bio::Chado::Schema", undef, $user_id),
-        phenome_schema => $c->dbic_schema("CXGN::Phenome::Schema", undef, $user_id),
-        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema", undef, $user_id),
-        trial_id => $c->stash->{trial_id}
-    });
-
-    my $temp_basedir = $c->config->{tempfiles_subdir};
-    my $site_basedir = $c->config->{basepath};
-    if (! -d "$site_basedir/$temp_basedir/delete_nd_experiment_ids/"){
-        mkdir("$site_basedir/$temp_basedir/delete_nd_experiment_ids/");
-    }
-    my (undef, $tempfile) = tempfile("$site_basedir/$temp_basedir/delete_nd_experiment_ids/fileXXXX");
-
-    my $phenotype_store_config = {
-        basepath => "$site_basedir/$temp_basedir",
-        dbhost => $c->config->{dbhost},
-        dbuser => $c->config->{dbuser},
-        dbname => $c->config->{dbname},
-        dbpass => $c->config->{dbpass},
-        temp_file_nd_experiment_id => $tempfile,
-        user_id => $user_id,
-        metadata_hash => {
-            archived_file => 'none',
-            archived_file_type => 'new stock treatment auto inheritance',
-            operator => $user_name,
-            date => $timestamp
-        }
-    };
-
-    my $additional_subplots = $t->has_subplot_entries();
-
-    if ($t->save_subplot_entries(\%plot_subplot_hash, $subplots_per_plot, $inherits_plot_treatments, $user_id, $user_name, $phenotype_store_config, $additional_subplots)) {
-        $c->stash->{rest} = { success => 1 };
-    } else {
-        $c->stash->{rest} = { error => "An error occurred uploading subplots." };
-    }
-
-    my $layout = $c->stash->{trial_layout};
-    $layout->generate_and_cache_layout();
-
-#    my $dbh = $c->dbc->dbh();
-#    my $bs = CXGN::BreederSearch->new( { dbh=>$dbh, dbname=>$c->config->{dbname}, } );
-#    my $refresh = $bs->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'stockprop', 'concurrent', $c->config->{basepath});
 }
 
 sub trial_upload_plants_with_number_of_plants : Chained('trial') PathPart('upload_plants_with_number_of_plants') Args(0) {
     my $self = shift;
     my $c = shift;
-    my $user_id;
-    my $user_name;
-    my $user_role;
-    my $session_id = $c->req->param("sgn_session_id");
 
-    if ($session_id){
-        my $dbh = $c->dbc->dbh;
-        my @user_info = CXGN::Login->new($dbh)->query_from_cookie($session_id);
-        if (!$user_info[0]){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this plant info!'};
-            $c->detach();
-        }
-        $user_id = $user_info[0];
-        $user_role = $user_info[1];
-        my $p = CXGN::People::Person->new($dbh, $user_id);
-        $user_name = $p->get_username;
-    } else{
-        if (!$c->user){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this plant info!'};
-            $c->detach();
-        }
-        $user_id = $c->user()->get_object()->get_sp_person_id();
-        $user_name = $c->user()->get_object()->get_username();
-        $user_role = $c->user->get_object->get_user_type();
-    }
-
-    my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $user_id);
-    my $upload = $c->req->upload('trial_upload_plants_with_number_of_plants_file');
-    my $inherits_plot_treatments = 1; #$c->req->param('upload_plants_with_num_plants_inherit_treatments');
-    my $plants_per_plot = $c->req->param('upload_plants_with_num_plants_per_plot_number');
-
-    my $subdirectory = "trial_plants_upload";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
-    my $time = DateTime->now();
-    my $timestamp = $time->ymd()."_".$time->hms();
-
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
+    $self->_upload_trial_stock_entries($c, {
+        entity => 'plants',
+        script => 'store_plants.pl',
+        file_type => 'plants_per_plot',
+        upload_field => 'trial_upload_plants_with_number_of_plants_file',
+        subdirectory => 'trial_plants_upload',
+        archive_file_type => 'plants_per_plot',
+        number_param => 'upload_plants_with_num_plants_per_plot_number'
     });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        $c->detach();
-    }
-    unlink $upload_tempfile;
-    my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path);
-    $parser->load_plugin('TrialPlantsWithNumberOfPlantsXLS');
-    my $parsed_data = $parser->parse();
-    #print STDERR Dumper $parsed_data;
-
-    if (!$parsed_data) {
-        my $return_error = '';
-        my $parse_errors;
-        if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error_string => "Could not get parsing errors"};
-            $c->detach();
-        } else {
-            $parse_errors = $parser->get_parse_errors();
-            #print STDERR Dumper $parse_errors;
-
-            foreach my $error_string (@{$parse_errors->{'error_messages'}}){
-                $return_error .= $error_string."<br>";
-            }
-        }
-        $c->stash->{rest} = {error_string => $return_error, missing_plots => $parse_errors->{'missing_plots'}};
-        $c->detach();
-    }
-
-    my %plot_plant_hash;
-    my $parsed_entries = $parsed_data->{data};
-    foreach (@$parsed_entries){
-        $plot_plant_hash{$_->{plot_stock_id}}->{plot_name} = $_->{plot_name};
-        push @{$plot_plant_hash{$_->{plot_stock_id}}->{plant_names}}, $_->{plant_name};
-        push @{$plot_plant_hash{$_->{plot_stock_id}}->{plant_index_numbers}}, $_->{plant_index_number};
-        if ($_->{row_num} && $_->{col_num}) {
-            push @{$plot_plant_hash{$_->{plot_stock_id}}->{plant_coords}}, $_->{row_num}.",".$_->{col_num};
-        }
-    }
-    my $t = CXGN::Trial->new({
-        bcs_schema => $c->dbic_schema("Bio::Chado::Schema", undef, $user_id),
-        phenome_schema => $c->dbic_schema("CXGN::Phenome::Schema", undef, $user_id),
-        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema", undef, $user_id),
-        trial_id => $c->stash->{trial_id}
-    });
-
-    my $temp_basedir = $c->config->{tempfiles_subdir};
-    my $site_basedir = $c->config->{basepath};
-    if (! -d "$site_basedir/$temp_basedir/delete_nd_experiment_ids/"){
-        mkdir("$site_basedir/$temp_basedir/delete_nd_experiment_ids/");
-    }
-    my (undef, $tempfile) = tempfile("$site_basedir/$temp_basedir/delete_nd_experiment_ids/fileXXXX");
-
-    my $phenotype_store_config = {
-        basepath => "$site_basedir/$temp_basedir",
-        dbhost => $c->config->{dbhost},
-        dbuser => $c->config->{dbuser},
-        dbname => $c->config->{dbname},
-        dbpass => $c->config->{dbpass},
-        temp_file_nd_experiment_id => $tempfile,
-        user_id => $user_id,
-        metadata_hash => {
-            archived_file => 'none',
-            archived_file_type => 'new stock treatment auto inheritance',
-            operator => $user_name,
-            date => $timestamp
-        }
-    };
-
-    my $additional_plants = $t->has_plant_entries();
-
-    if ($t->save_plant_entries(\%plot_plant_hash, $plants_per_plot, $inherits_plot_treatments, $user_id, $phenotype_store_config, $additional_plants)){
-        $c->stash->{rest} = { success => 1 };
-    } else {
-        $c->stash->{rest} = { error => "An error occurred uploading plants." };
-    }
-
-    my $layout = $c->stash->{trial_layout};
-    $layout->generate_and_cache_layout();
-
-#    my $dbh = $c->dbc->dbh();
-#    my $bs = CXGN::BreederSearch->new( { dbh=>$dbh, dbname=>$c->config->{dbname}, } );
-#    my $refresh = $bs->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'stockprop', 'concurrent', $c->config->{basepath});
 }
 
 sub trial_upload_plants_subplot_with_number_of_plants : Chained('trial') PathPart('upload_plants_subplot_with_number_of_plants') Args(0) {
     my $self = shift;
     my $c = shift;
-    my $user_id;
-    my $user_name;
-    my $user_role;
-    my $session_id = $c->req->param("sgn_session_id");
 
-    if ($session_id){
-        my $dbh = $c->dbc->dbh;
-        my @user_info = CXGN::Login->new($dbh)->query_from_cookie($session_id);
-        if (!$user_info[0]){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this plant info!'};
-            $c->detach();
-        }
-        $user_id = $user_info[0];
-        $user_role = $user_info[1];
-        my $p = CXGN::People::Person->new($dbh, $user_id);
-        $user_name = $p->get_username;
-    } else{
-        if (!$c->user){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this plant info!'};
-            $c->detach();
-        }
-        $user_id = $c->user()->get_object()->get_sp_person_id();
-        $user_name = $c->user()->get_object()->get_username();
-        $user_role = $c->user->get_object->get_user_type();
-    }
-
-    my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $user_id);
-    my $upload = $c->req->upload('trial_upload_plants_subplot_with_number_of_plants_file');
-    my $inherits_plot_treatments = 1; #$c->req->param('upload_plants_subplot_with_num_plants_inherit_treatments');
-    my $plants_per_subplot = $c->req->param('upload_plants_subplot_with_num_plants_per_subplot_number');
-
-    my $subdirectory = "trial_plants_upload";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
-    my $time = DateTime->now();
-    my $timestamp = $time->ymd()."_".$time->hms();
-
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
+    $self->_upload_trial_stock_entries($c, {
+        entity => 'plants',
+        script => 'store_plants.pl',
+        file_type => 'plants_per_subplot',
+        upload_field => 'trial_upload_plants_subplot_with_number_of_plants_file',
+        subdirectory => 'trial_plants_upload',
+        archive_file_type => 'plants_per_subplot',
+        number_param => 'upload_plants_subplot_with_num_plants_per_subplot_number'
     });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        $c->detach();
-    }
-    unlink $upload_tempfile;
-    my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path);
-    $parser->load_plugin('TrialPlantsSubplotWithNumberOfPlantsXLS');
-    my $parsed_data = $parser->parse();
-    #print STDERR Dumper $parsed_data;
-
-    if (!$parsed_data) {
-        my $return_error = '';
-        my $parse_errors;
-        if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error_string => "Could not get parsing errors"};
-            $c->detach();
-        } else {
-            $parse_errors = $parser->get_parse_errors();
-            #print STDERR Dumper $parse_errors;
-
-            foreach my $error_string (@{$parse_errors->{'error_messages'}}){
-                $return_error .= $error_string."<br>";
-            }
-        }
-        $c->stash->{rest} = {error_string => $return_error, missing_subplots => $parse_errors->{'missing_subplots'}};
-        $c->detach();
-    }
-
-    my %subplot_plant_hash;
-    my $parsed_entries = $parsed_data->{data};
-    foreach (@$parsed_entries){
-        $subplot_plant_hash{$_->{subplot_stock_id}}->{subplot_name} = $_->{subplot_name};
-        push @{$subplot_plant_hash{$_->{subplot_stock_id}}->{plant_names}}, $_->{plant_name};
-        push @{$subplot_plant_hash{$_->{subplot_stock_id}}->{plant_index_numbers}}, $_->{plant_index_number};
-        if ($_->{row_num} && $_->{col_num}) {
-            push @{$subplot_plant_hash{$_->{subplot_stock_id}}->{plant_coords}}, $_->{row_num}.",".$_->{col_num};
-        }
-    }
-    my $t = CXGN::Trial->new({
-        bcs_schema => $c->dbic_schema("Bio::Chado::Schema", undef, $user_id),
-        phenome_schema => $c->dbic_schema("CXGN::Phenome::Schema", undef, $user_id),
-        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema", undef, $user_id),
-        trial_id => $c->stash->{trial_id}
-    });
-
-    my $temp_basedir = $c->config->{tempfiles_subdir};
-    my $site_basedir = $c->config->{basepath};
-    if (! -d "$site_basedir/$temp_basedir/delete_nd_experiment_ids/"){
-        mkdir("$site_basedir/$temp_basedir/delete_nd_experiment_ids/");
-    }
-    my (undef, $tempfile) = tempfile("$site_basedir/$temp_basedir/delete_nd_experiment_ids/fileXXXX");
-
-    my $phenotype_store_config = {
-        basepath => "$site_basedir/$temp_basedir",
-        dbhost => $c->config->{dbhost},
-        dbuser => $c->config->{dbuser},
-        dbname => $c->config->{dbname},
-        dbpass => $c->config->{dbpass},
-        temp_file_nd_experiment_id => $tempfile,
-        user_id => $user_id,
-        metadata_hash => {
-            archived_file => 'none',
-            archived_file_type => 'new stock treatment auto inheritance',
-            operator => $user_name,
-            date => $timestamp
-        }
-    };
-
-    my $additional_plants = $t->has_plant_entries();
-
-    if ($t->save_plant_subplot_entries(\%subplot_plant_hash, $plants_per_subplot, $inherits_plot_treatments, $user_id, $user_name, $phenotype_store_config, $additional_plants)) {
-        $c->stash->{rest} = { success => 1 };
-    } else {
-        $c->stash->{rest} = { error => "An error occurred uploading plants to subplots." };
-    }
-
-    my $layout = $c->stash->{trial_layout};
-    $layout->generate_and_cache_layout();
-
-#    my $dbh = $c->dbc->dbh();
-#    my $bs = CXGN::BreederSearch->new( { dbh=>$dbh, dbname=>$c->config->{dbname}, } );
-#    my $refresh = $bs->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'stockprop', 'concurrent', $c->config->{basepath});
 }
 
 sub trial_upload_subplots_with_number_of_subplots : Chained('trial') PathPart('upload_subplots_with_number_of_subplots') Args(0) {
     my $self = shift;
     my $c = shift;
-    my $user_id;
-    my $user_name;
-    my $user_role;
-    my $session_id = $c->req->param("sgn_session_id");
 
-    if ($session_id){
-        my $dbh = $c->dbc->dbh;
-        my @user_info = CXGN::Login->new($dbh)->query_from_cookie($session_id);
-        if (!$user_info[0]){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this subplot info!'};
-            $c->detach();
-        }
-        $user_id = $user_info[0];
-        $user_role = $user_info[1];
-        my $p = CXGN::People::Person->new($dbh, $user_id);
-        $user_name = $p->get_username;
-    } else{
-        if (!$c->user){
-            $c->stash->{rest} = {error=>'You must be logged in to upload this subplot info!'};
-            $c->detach();
-        }
-        $user_id = $c->user()->get_object()->get_sp_person_id();
-        $user_name = $c->user()->get_object()->get_username();
-        $user_role = $c->user->get_object->get_user_type();
-    }
-
-    my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $user_id);
-    my $upload = $c->req->upload('trial_upload_subplots_with_number_of_subplots_file');
-    my $inherits_plot_treatments = 1; #$c->req->param('upload_subplots_with_num_subplots_inherit_treatments');
-    my $subplots_per_plot = $c->req->param('upload_subplots_with_num_subplots_per_plot_number');
-
-    my $subdirectory = "trial_subplots_upload";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
-    my $time = DateTime->now();
-    my $timestamp = $time->ymd()."_".$time->hms();
-
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
+    $self->_upload_trial_stock_entries($c, {
+        entity => 'subplots',
+        script => 'store_subplots.pl',
+        file_type => 'subplots_per_plot',
+        upload_field => 'trial_upload_subplots_with_number_of_subplots_file',
+        subdirectory => 'trial_subplots_upload',
+        archive_file_type => 'subplots_per_plot',
+        number_param => 'upload_subplots_with_num_subplots_per_plot_number'
     });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        $c->detach();
-    }
-    unlink $upload_tempfile;
-    my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path);
-    $parser->load_plugin('TrialSubplotsWithNumberOfSubplotsXLS');
-    my $parsed_data = $parser->parse();
-    #print STDERR Dumper $parsed_data;
-
-    if (!$parsed_data) {
-        my $return_error = '';
-        my $parse_errors;
-        if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error_string => "Could not get parsing errors"};
-            $c->detach();
-        } else {
-            $parse_errors = $parser->get_parse_errors();
-            #print STDERR Dumper $parse_errors;
-
-            foreach my $error_string (@{$parse_errors->{'error_messages'}}){
-                $return_error .= $error_string."<br>";
-            }
-        }
-        $c->stash->{rest} = {error_string => $return_error, missing_plots => $parse_errors->{'missing_plots'}};
-        $c->detach();
-    }
-
-    my %plot_subplot_hash;
-    my $parsed_entries = $parsed_data->{data};
-    foreach (@$parsed_entries){
-        $plot_subplot_hash{$_->{plot_stock_id}}->{plot_name} = $_->{plot_name};
-        push @{$plot_subplot_hash{$_->{plot_stock_id}}->{subplot_names}}, $_->{subplot_name};
-        push @{$plot_subplot_hash{$_->{plot_stock_id}}->{subplot_index_numbers}}, $_->{subplot_index_number};
-    }
-    my $t = CXGN::Trial->new({
-        bcs_schema => $c->dbic_schema("Bio::Chado::Schema", undef, $user_id),
-        phenome_schema => $c->dbic_schema("CXGN::Phenome::Schema", undef, $user_id),
-        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema", undef, $user_id),
-        trial_id => $c->stash->{trial_id}
-    });
-
-    my $temp_basedir = $c->config->{tempfiles_subdir};
-    my $site_basedir = $c->config->{basepath};
-    if (! -d "$site_basedir/$temp_basedir/delete_nd_experiment_ids/"){
-        mkdir("$site_basedir/$temp_basedir/delete_nd_experiment_ids/");
-    }
-    my (undef, $tempfile) = tempfile("$site_basedir/$temp_basedir/delete_nd_experiment_ids/fileXXXX");
-
-    my $phenotype_store_config = {
-        basepath => "$site_basedir/$temp_basedir",
-        dbhost => $c->config->{dbhost},
-        dbuser => $c->config->{dbuser},
-        dbname => $c->config->{dbname},
-        dbpass => $c->config->{dbpass},
-        temp_file_nd_experiment_id => $tempfile,
-        user_id => $user_id,
-        metadata_hash => {
-            archived_file => 'none',
-            archived_file_type => 'new stock treatment auto inheritance',
-            operator => $user_name,
-            date => $timestamp
-        }
-    };
-
-    my $additional_subplots = $t->has_subplot_entries();
-
-    if ($t->save_subplot_entries(\%plot_subplot_hash, $subplots_per_plot, $inherits_plot_treatments, $user_id, $user_name, $phenotype_store_config, $additional_subplots)) {
-        $c->stash->{rest} = { success => 1 };
-    } else {
-        $c->stash->{rest} = { error => "An error occurred uploading subplots." };
-    }
-
-    my $layout = $c->stash->{trial_layout};
-    $layout->generate_and_cache_layout();
-
-#    my $dbh = $c->dbc->dbh();
-#    my $bs = CXGN::BreederSearch->new( { dbh=>$dbh, dbname=>$c->config->{dbname}, } );
-#    my $refresh = $bs->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'stockprop', 'concurrent', $c->config->{basepath});
 }
 
 sub trial_plot_gps_upload : Chained('trial') PathPart('upload_plot_gps') Args(0) {
@@ -2229,6 +1382,8 @@ sub trial_plot_gps_upload : Chained('trial') PathPart('upload_plot_gps') Args(0)
     my $user_id;
     my $user_name;
     my $user_role;
+    my $user_first_name;
+    my $user_last_name;
     my $session_id = $c->req->param("sgn_session_id");
 
     if ($session_id){
@@ -2242,6 +1397,8 @@ sub trial_plot_gps_upload : Chained('trial') PathPart('upload_plot_gps') Args(0)
         $user_role = $user_info[1];
         my $p = CXGN::People::Person->new($dbh, $user_id);
         $user_name = $p->get_username;
+        $user_first_name = $p->get_first_name();
+        $user_last_name = $p->get_last_name();
     } else{
         if (!$c->user){
             $c->stash->{rest} = {error=>'You must be logged in to upload this seedlot info!'};
@@ -2249,6 +1406,8 @@ sub trial_plot_gps_upload : Chained('trial') PathPart('upload_plot_gps') Args(0)
         }
         $user_id = $c->user()->get_object()->get_sp_person_id();
         $user_name = $c->user()->get_object()->get_username();
+        $user_first_name = $c->user()->get_object()->get_first_name();
+        $user_last_name = $c->user()->get_object()->get_last_name();
         $user_role = $c->user->get_object->get_user_type();
     }
 
@@ -2267,32 +1426,70 @@ sub trial_plot_gps_upload : Chained('trial') PathPart('upload_plot_gps') Args(0)
     }
 
     my $upload = $c->req->upload('trial_upload_plot_gps_file');
+    my $archived_file_id = $c->req->param('archived_file_id') || undef;
+    my $coord_type = $c->req->param('upload_gps_coordinate_type');
+    my $gps_file_type = $coord_type eq 'polygon' ? 'gps_polygon' : 'gps_point';
     my $subdirectory = "trial_plot_gps_upload";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
     my $time = DateTime->now();
     my $timestamp = $time->ymd()."_".$time->hms();
+    my $archived_filename_with_path;
+    my $trial_name = $c->stash->{trial}->get_name();
 
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
-    });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        $c->detach();
+    if (!$archived_file_id) {
+        my $upload_original_name = $upload->filename();
+        my $upload_tempfile = $upload->tempname;
+
+        ## Store uploaded temporary file in archive
+        my $uploader = CXGN::UploadFile->new({
+            tempfile => $upload_tempfile,
+            subdirectory => $subdirectory,
+            archive_path => $c->config->{archive_path},
+            archive_filename => $upload_original_name,
+            timestamp => $timestamp,
+            user_id => $user_id,
+            user_role => $user_role,
+            file_type => $gps_file_type,
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
+        });
+        ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
+        my $md5 = $uploader->get_md5($archived_filename_with_path);
+        if (!$archived_filename_with_path) {
+            $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
+            $c->detach();
+        }
+        unlink $upload_tempfile;
+    } else {
+        my $archived_file = CXGN::File->new({
+            file_id => $archived_file_id,
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema"),
+            archive_path => $c->config->{archive_path}
+        });
+        $archived_filename_with_path = $archived_file->get_path();
     }
-    unlink $upload_tempfile;
+
+    my $trial_id = $c->stash->{trial_id};
+
+    my $upload_job = CXGN::Job->new({
+        schema => $schema,
+        people_schema => $c->dbic_schema("CXGN::People::Schema"),
+        sp_person_id => $user_id,
+        name => basename($archived_filename_with_path)." $trial_name plot GPS upload",
+        job_type => 'upload',
+        results_page => "/breeders/trial/$trial_id",
+        submit_page => ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => {
+            final_upload => 1,
+            file_type => $gps_file_type,
+            user_name => "$user_first_name $user_last_name",
+            trial_id => $c->stash->{trial_id},
+            file_id => $archived_file_id
+        }
+    });
+
+    $upload_job->update_status("submitted");
+
     my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path);
     $parser->load_plugin('TrialPlotGPSCoordinatesXLS');
-    my $coord_type = $c->req->param('upload_gps_coordinate_type');
     my $parsed_data = $parser->parse({ coord_type => $coord_type });
     #print STDERR Dumper $parsed_data;
 
@@ -2301,6 +1498,8 @@ sub trial_plot_gps_upload : Chained('trial') PathPart('upload_plot_gps') Args(0)
         my $parse_errors;
         if (!$parser->has_parse_errors() ){
             $c->stash->{rest} = {error_string => "Could not get parsing errors"};
+            $upload_job->additional_args->{error_messages} = "Could not get parsing errors";
+            $upload_job->update_status("failed");
             $c->detach();
         } else {
             $parse_errors = $parser->get_parse_errors();
@@ -2311,6 +1510,8 @@ sub trial_plot_gps_upload : Chained('trial') PathPart('upload_plot_gps') Args(0)
             }
         }
         $c->stash->{rest} = {error_string => $return_error, missing_plots => $parse_errors->{'missing_plots'}};
+        $upload_job->additional_args->{error_messages} = $return_error;
+        $upload_job->update_status("failed");
         $c->detach();
     }
 
@@ -2377,12 +1578,16 @@ sub trial_plot_gps_upload : Chained('trial') PathPart('upload_plot_gps') Args(0)
     if ($@) {
         $c->stash->{rest} = { error => $@ };
         print STDERR "An error condition occurred, was not able to upload trial plot GPS coordinates. ($@).\n";
+        $upload_job->additional_args->{error_messages} = "$@";
+        $upload_job->update_status("failed");
         $c->detach();
     }
 
-#    my $dbh = $c->dbc->dbh();
-#    my $bs = CXGN::BreederSearch->new( { dbh=>$dbh, dbname=>$c->config->{dbname}, } );
-#    my $refresh = $bs->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'stockprop', 'concurrent', $c->config->{basepath});
+    $upload_job->update_status("finished");
+
+    my $dbh = $c->dbc->dbh();
+    my $bs = CXGN::BreederSearch->new( { dbh=>$dbh, dbname=>$c->config->{dbname}, } );
+    my $refresh = $bs->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'stockprop', 'concurrent', $c->config->{basepath});
 
     $c->stash->{rest} = { success => 1 };
 }
@@ -2414,36 +1619,82 @@ sub trial_change_plot_accessions_upload : Chained('trial') PathPart('change_plot
         return;
     }
 
+    my $user_first_name = $c->user()->get_object()->get_first_name();
+    my $user_last_name = $c->user()->get_object()->get_last_name();
 
     my $upload = $c->req->upload('trial_design_change_accessions_file');
+    my $archived_file_id = $c->req->param('archived_file_id') || undef;
     my $subdirectory = "trial_change_plot_accessions_upload";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
     my $time = DateTime->now();
     my $timestamp = $time->ymd()."_".$time->hms();
+    my $archived_filename_with_path;
+    my $trial_name = $c->stash->{trial}->get_name();
 
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $c->user->get_object->get_sp_person_id(),
-        user_role => ($c->user->get_roles)[0]
-    });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        $c->detach();
+    if (!$archived_file_id) {
+        my $upload_original_name = $upload->filename();
+        my $upload_tempfile = $upload->tempname;
+
+        ## Store uploaded temporary file in archive
+        my $uploader = CXGN::UploadFile->new({
+            tempfile => $upload_tempfile,
+            subdirectory => $subdirectory,
+            archive_path => $c->config->{archive_path},
+            archive_filename => $upload_original_name,
+            timestamp => $timestamp,
+            user_id => $c->user->get_object->get_sp_person_id(),
+            user_role => ($c->user->get_roles)[0],
+            file_type => 'change_accessions',
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
+        });
+        ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
+        if (!$archived_filename_with_path) {
+            $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
+            $c->detach();
+        }
+        unlink $upload_tempfile;
+    } else {
+        my $archived_file = CXGN::File->new({
+            file_id => $archived_file_id,
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema"),
+            archive_path => $c->config->{archive_path}
+        });
+        $archived_filename_with_path = $archived_file->get_path();
     }
-    unlink $upload_tempfile;
-    my $parser = CXGN::Trial::ParseUpload->new(
-        chado_schema => $schema,
-        filename => $archived_filename_with_path,
-        trial_id => $trial_id
-    );
+
+    # The upload dialog first asks for the plan (preview), and only then for the change. A preview
+    # changes nothing, so it is recorded as a validation job; the request that changes the trial is
+    # the final upload.
+    my $preview = _true_param($c->req->param('preview'));
+
+    my $upload_job_args = {
+        ignore_warnings => $override eq 'check' ? 0 : 1,
+        file_type => 'change_accessions',
+        user_name => "$user_first_name $user_last_name",
+        trial_id => $trial_id,
+        file_id => $archived_file_id,
+        # the upload manager reads this back off a validation job to commit the change it previewed
+        keep_plot_names => _true_param($c->req->param('keep_plot_names')) ? 1 : 0
+    };
+    if ($preview) {
+        $upload_job_args->{is_validation} = 1;
+    } else {
+        $upload_job_args->{final_upload} = 1;
+    }
+
+    my $upload_job = CXGN::Job->new({
+        schema => $schema,
+        people_schema => $c->dbic_schema("CXGN::People::Schema"),
+        sp_person_id => $sp_person_id,
+        name => basename($archived_filename_with_path)." $trial_name change plot accessions ".($preview ? "validation" : "upload"),
+        job_type => 'upload',
+        results_page => "/breeders/trial/$trial_id",
+        submit_page => ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => $upload_job_args
+    });
+
+    $upload_job->update_status("submitted");
+
+    my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path, trial_id => $trial_id);
     $parser->load_plugin('TrialChangePlotAccessions');
     my $parsed_data = $parser->parse();
     #print STDERR Dumper $parsed_data;
@@ -2453,6 +1704,8 @@ sub trial_change_plot_accessions_upload : Chained('trial') PathPart('change_plot
         my $parse_errors;
         if (!$parser->has_parse_errors() ){
             $c->stash->{rest} = {error => "Could not get parsing errors"};
+            $upload_job->additional_args->{error_messages} = "Could not get parsing errors";
+            $upload_job->update_status("failed");
             $c->detach();
         } else {
             $parse_errors = $parser->get_parse_errors();
@@ -2462,6 +1715,8 @@ sub trial_change_plot_accessions_upload : Chained('trial') PathPart('change_plot
             }
         }
         $c->stash->{rest} = {error => $return_error};
+        $upload_job->additional_args->{error_messages} = $return_error;
+        $upload_job->update_status("failed");
         return;
     }
 
@@ -2473,10 +1728,14 @@ sub trial_change_plot_accessions_upload : Chained('trial') PathPart('change_plot
     if ($return_error) {
         if (!$c->user()->check_roles("curator")) {
             $c->stash->{rest} = { error => $return_error };
+            $upload_job->additional_args->{error_messages} = $return_error;
+            $upload_job->update_status("failed");
             return;
         }
         if ($override ne "override") {
             $c->stash->{rest} = { warning => $return_error };
+            $upload_job->additional_args->{warning_messages} = $return_error;
+            $upload_job->update_status("failed");
             return;
         }
     }
@@ -2498,19 +1757,36 @@ sub trial_change_plot_accessions_upload : Chained('trial') PathPart('change_plot
         # the file says what was planted: the seed transactions follow the packets (shown in the preview)
         seedlots => 'follow',
     };
-    my $preview = _true_param($c->req->param('preview'));
     my $done = $self->_change_trial_stocks($c, $accession_change, \@changes, $options, $preview, 1);
-    if ($done && $parser->has_parse_warnings()) {
+    if (!$done) {
+        # _change_trial_stocks leaves the reason nothing was changed in the response
+        $upload_job->additional_args->{error_messages} = $c->stash->{rest}->{error};
+        $upload_job->update_status("failed");
+        return;
+    }
+    if ($parser->has_parse_warnings()) {
         # rows the parser skipped (other trials in a planting order file)
         push @{ ($preview ? $c->stash->{rest}->{preview} : $c->stash->{rest})->{warnings} }, @{ $parser->get_parse_warnings()->{warning_messages} || [] };
     }
-    if ($done && $preview) {
+    if ($preview) {
         # so that a file that is not the whole trial is noticed
         $c->stash->{rest}->{preview}->{rows_read} = scalar(@changes);
-    } elsif ($done) {
-        # the file stays with the trial (Uploaded Additional Files), as a record of the correction
-        my $result = $c->stash->{trial}->add_additional_uploaded_file($c->user->get_object->get_sp_person_id(), $archived_filename_with_path, $md5->hexdigest());
+        # The upload manager shows the plan in the validation report, and commits it with the plan
+        # digest, so that only the change that was looked at is made.
+        $upload_job->additional_args->{change_accessions_preview} = $c->stash->{rest}->{preview};
+        $upload_job->additional_args->{plan_digest} = $c->stash->{rest}->{preview}->{plan_digest};
+        $upload_job->additional_args->{success_messages} = "Plot accession changes valid.";
+        $upload_job->update_status("finished");
+    } else {
+        # the file stays with the trial (Uploaded Additional Files), as a record of the correction;
+        # also a file the upload manager archived
+        my $result = $c->stash->{trial}->add_additional_uploaded_file($archived_file_id);
         print STDERR "Could not keep $archived_filename_with_path with trial $trial_id: $result->{error}\n" if $result->{error};
+        my %summary = %{$c->stash->{rest}};
+        delete $summary{success};
+        $upload_job->additional_args->{change_accessions_summary} = \%summary;
+        $upload_job->additional_args->{success_messages} = "Plot accessions changed.";
+        $upload_job->update_status("finished");
     }
 }
 
@@ -2521,6 +1797,9 @@ sub trial_additional_file_upload : Chained('trial') PathPart('upload_additional_
     my $user_name;
     my $user_role;
     my $session_id = $c->req->param("sgn_session_id");
+
+    my $user_first_name;
+    my $user_last_name;
 
     if ($session_id){
         my $dbh = $c->dbc->dbh;
@@ -2533,6 +1812,8 @@ sub trial_additional_file_upload : Chained('trial') PathPart('upload_additional_
         $user_role = $user_info[1];
         my $p = CXGN::People::Person->new($dbh, $user_id);
         $user_name = $p->get_username;
+        $user_first_name = $p->get_first_name();
+        $user_last_name = $p->get_last_name();
     } else{
         if (!$c->user){
             $c->stash->{rest} = {error=>'You must be logged in to upload additional files to a trial!'};
@@ -2540,41 +1821,81 @@ sub trial_additional_file_upload : Chained('trial') PathPart('upload_additional_
         }
         $user_id = $c->user()->get_object()->get_sp_person_id();
         $user_name = $c->user()->get_object()->get_username();
+        $user_first_name = $c->user()->get_object()->get_first_name();
+        $user_last_name = $c->user()->get_object()->get_last_name();
         $user_role = $c->user->get_object->get_user_type();
     }
 
     my $upload = $c->req->upload('trial_upload_additional_file');
+    my $archived_file_id = $c->req->param('archived_file_id') || undef;
     my $subdirectory = "trial_additional_file_upload";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
-    my $time = DateTime->now();
-    my $timestamp = $time->ymd()."_".$time->hms();
 
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
-    });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        $c->detach();
+    my $archived_filename_with_path;
+
+    my $trial_name = $c->stash->{trial}->get_name();
+
+    if (!$archived_file_id) {
+        ## Store uploaded temporary file in archive
+        my $upload_original_name = $upload->filename();
+        my $upload_tempfile = $upload->tempname;
+        my $time = DateTime->now();
+        my $timestamp = $time->ymd()."_".$time->hms();
+        my $uploader = CXGN::UploadFile->new({
+            tempfile => $upload_tempfile,
+            subdirectory => $subdirectory,
+            archive_path => $c->config->{archive_path},
+            archive_filename => $upload_original_name,
+            timestamp => $timestamp,
+            user_id => $user_id,
+            user_role => $user_role,
+            file_type => 'trial_additional_file',
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
+        });
+        ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
+        if (!$archived_filename_with_path) {
+            $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
+            $c->detach();
+        }
+        unlink $upload_tempfile;
+    } else {
+        my $archived_file = CXGN::File->new({
+            file_id => $archived_file_id,
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema"),
+            archive_path => $c->config->{archive_path}
+        });
+        $archived_filename_with_path = $archived_file->get_path();
     }
-    unlink $upload_tempfile;
-    my $md5checksum = $md5->hexdigest();
 
-    my $result = $c->stash->{trial}->add_additional_uploaded_file($user_id, $archived_filename_with_path, $md5checksum);
+    my $trial_id = $c->stash->{trial_id};
+
+    my $upload_job = CXGN::Job->new({
+        schema => $c->dbic_schema("Bio::Chado::Schema"),
+        people_schema => $c->dbic_schema("CXGN::People::Schema"),
+        sp_person_id => $user_id,
+        name => basename($archived_filename_with_path)." $trial_name additional file upload",
+        job_type => 'upload',
+        results_page => "/breeders/trial/$trial_id",
+        submit_page => ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => {
+            final_upload => 1,
+            file_type => 'trial_additional_file',
+            user_name => "$user_first_name $user_last_name",
+            trial_id => $c->stash->{trial_id},
+            file_id => $archived_file_id
+        }
+    });
+
+    $upload_job->update_status("submitted");
+
+    my $result = $c->stash->{trial}->add_additional_uploaded_file($archived_file_id);
     if ($result->{error}){
         $c->stash->{rest} = {error=>$result->{error}};
+        $upload_job->additional_args->{error_messages} = $result->{error};
+        $upload_job->update_status("failed");
         $c->detach();
     }
-    $c->stash->{rest} = { success => 1, file_id => $result->{file_id} };
+    $upload_job->update_status("finished");
+    $c->stash->{rest} = { success => 1, file_id => $archived_file_id };
 }
 
 sub get_trial_additional_file_uploaded : Chained('trial') PathPart('get_uploaded_additional_file') Args(0) {
@@ -3890,6 +3211,35 @@ sub edit_management_factor_details : Chained('trial') PathPart('edit_management_
     }
 }
 
+=head2 _trial_stock_upload_denied($c, $user_id)
+
+Returns an error message if the user may not add plants or subplots to the trial in the stash, or
+undef if they may. Curators may add them to any trial, and submitters to the trials of a breeding
+program they belong to. The roles are read for $user_id, since the upload endpoints also accept a
+session id in place of the login cookie, in which case $c->user is not set.
+
+=cut
+
+sub _trial_stock_upload_denied {
+    my $self = shift;
+    my $c = shift;
+    my $user_id = shift;
+
+    return "You must be logged in to add entries to this trial." if !$user_id;
+
+    my %roles = map { $_ => 1 } CXGN::People::Person->new($c->dbc->dbh, $user_id)->get_roles();
+    return if $roles{curator};
+
+    if ($roles{submitter}) {
+        # Read through the breeding program relationship itself, so that a trial in a folder still
+        # finds its program.
+        my $breeding_programs = CXGN::BreedersToolbox::Projects->new({ schema => $c->stash->{schema} })->get_breeding_programs_by_trial($c->stash->{trial_id}) || [];
+        return if grep { $roles{$_->[1]} } @$breeding_programs;
+    }
+
+    return "You need to be either a curator, or a submitter associated with the breeding program of this trial, to add entries to it.";
+}
+
 sub privileges_denied {
     my $self = shift;
     my $c = shift;
@@ -3919,6 +3269,8 @@ sub upload_trial_coordinates : Path('/ajax/breeders/trial/coordsupload') Args(0)
     my $user_id;
     my $user_name;
     my $user_role;
+    my $user_first_name;
+    my $user_last_name;
     my $session_id = $c->req->param("sgn_session_id");
 
     if ($session_id){
@@ -3932,6 +3284,8 @@ sub upload_trial_coordinates : Path('/ajax/breeders/trial/coordsupload') Args(0)
         $user_role = $user_info[1];
         my $p = CXGN::People::Person->new($dbh, $user_id);
         $user_name = $p->get_username;
+        $user_first_name = $p->get_first_name();
+        $user_last_name = $p->get_last_name();
     } else{
         if (!$c->user){
             $c->stash->{rest} = {error=>'You must be logged in to upload plot coordinates (row and column number)!'};
@@ -3939,6 +3293,8 @@ sub upload_trial_coordinates : Path('/ajax/breeders/trial/coordsupload') Args(0)
         }
         $user_id = $c->user()->get_object()->get_sp_person_id();
         $user_name = $c->user()->get_object()->get_username();
+        $user_first_name = $c->user()->get_object()->get_first_name();
+        $user_last_name = $c->user()->get_object()->get_last_name();
         $user_role = $c->user->get_object->get_user_type();
     }
 
@@ -3951,34 +3307,44 @@ sub upload_trial_coordinates : Path('/ajax/breeders/trial/coordsupload') Args(0)
     my $timestamp = $time->ymd()."_".$time->hms();
     my $subdirectory = 'trial_coords_upload';
     my $upload = $c->req->upload('trial_coordinates_uploaded_file');
+    my $archived_file_id = $c->req->param('archived_file_id') || undef;
     my $trial_id = $c->req->param('trial_coordinates_upload_trial_id');
-    my $upload_tempfile  = $upload->tempname;
-    my $upload_original_name  = $upload->filename();
-    my $md5;
-    my %upload_metadata;
+    my $archived_filename_with_path;
 
-    # Store uploaded temporary file in archive
-    print STDERR "TEMP FILE: $upload_tempfile\n";
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
-    });
-    my $archived_filename_with_path = $uploader->archive();
+    if (!$archived_file_id) {
+        my $upload_tempfile  = $upload->tempname;
+        my $upload_original_name  = $upload->filename();
 
-    if (!$archived_filename_with_path) {
-    	$c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-    	return;
+        # Store uploaded temporary file in archive
+        print STDERR "TEMP FILE: $upload_tempfile\n";
+        my $uploader = CXGN::UploadFile->new({
+            tempfile => $upload_tempfile,
+            subdirectory => $subdirectory,
+            archive_path => $c->config->{archive_path},
+            archive_filename => $upload_original_name,
+            timestamp => $timestamp,
+            user_id => $user_id,
+            user_role => $user_role,
+            file_type => 'spatial_layout',
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
+        });
+        ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
+
+        if (!$archived_filename_with_path) {
+            $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
+            return;
+        }
+
+        my $md5 = $uploader->get_md5($archived_filename_with_path);
+        unlink $upload_tempfile;
+    } else {
+        my $archived_file = CXGN::File->new({
+            file_id => $archived_file_id,
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema"),
+            archive_path => $c->config->{archive_path}
+        });
+        $archived_filename_with_path = $archived_file->get_path();
     }
-
-    # print STDERR "Proceeding with $archived_filename_with_path \n";
-
-    $md5 = $uploader->get_md5($archived_filename_with_path);
-    unlink $upload_tempfile;
 
     my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $user_id);
 
@@ -3994,8 +3360,15 @@ sub upload_trial_coordinates : Path('/ajax/breeders/trial/coordsupload') Args(0)
         name => $trial_obj->get_name()." spatial layout upload",
         job_type => 'upload',
         cmd => "",
-        submit_page =>  $c->request->headers->referer,
-        results_page =>  $c->request->headers->referer
+        submit_page =>  ($c->req->referer ? $c->req->referer->as_string : undef),
+        results_page =>  ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => {
+            final_upload => 1,
+            file_type => 'spatial_layout',
+            user_name => "$user_first_name $user_last_name",
+            trial_id => $trial_id,
+            file_id => $archived_file_id
+        }
     });
 
     $job->update_status("submitted");
@@ -5844,44 +5217,86 @@ sub upload_entry_number_template_POST : Args(0) {
     my $self = shift;
     my $c = shift;
     my $upload = $c->req->upload('upload_entry_numbers_file');
-    my $ignore_warnings = $c->req->param('ignore_warnings') eq 'true';
+    my $archived_file_id = $c->req->param('archived_file_id') || undef;
+    # The entry numbers dialog sends 'true' or 'false', and the upload manager sends 1 or 0.
+    my $ignore_warnings_param = $c->req->param('ignore_warnings') // '';
+    my $ignore_warnings = $ignore_warnings_param eq 'true' || $ignore_warnings_param eq '1';
     my (@errors, %response);
 
     my $subdirectory = "trial_entry_numbers";
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
     my $time = DateTime->now();
     my $timestamp = $time->ymd()."_".$time->hms();
 
     ## Make sure user is logged in
     if ( !$c->user() ) {
         push(@errors, "You need to be logged in to upload entry numbers.");
-        $c->stash->{rest} = { filename => $upload_original_name, error => \@errors };
+        $c->stash->{rest} = { error => \@errors };
         return;
     }
 
     my $user_id = $c->user()->get_object()->get_sp_person_id();
     my $user_role = $c->user->get_object->get_user_type();
+    my $user_first_name = $c->user()->get_object()->get_first_name();
+    my $user_last_name = $c->user()->get_object()->get_last_name();
 
     my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $user_id);
 
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
-    });
-    my $archived_filename_with_path = $uploader->archive();
-    if ( !$archived_filename_with_path ) {
-        push(@errors, "Could not save file $upload_original_name in archive");
-        $c->stash->{rest} = { filename => $upload_original_name, error => \@errors };
-        return;
+    my $archived_filename_with_path;
+    my $upload_original_name;
+
+    if (!$archived_file_id) {
+        $upload_original_name = $upload->filename();
+        my $upload_tempfile = $upload->tempname;
+
+        ## Store uploaded temporary file in archive
+        my $uploader = CXGN::UploadFile->new({
+            tempfile => $upload_tempfile,
+            subdirectory => $subdirectory,
+            archive_path => $c->config->{archive_path},
+            archive_filename => $upload_original_name,
+            timestamp => $timestamp,
+            user_id => $user_id,
+            user_role => $user_role,
+            file_type => 'entry_numbers',
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
+        });
+        ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
+        if ( !$archived_filename_with_path ) {
+            push(@errors, "Could not save file $upload_original_name in archive");
+            $c->stash->{rest} = { filename => $upload_original_name, error => \@errors };
+            return;
+        }
+        unlink $upload_tempfile;
+    } else {
+        my $archived_file = CXGN::File->new({
+            file_id => $archived_file_id,
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema"),
+            archive_path => $c->config->{archive_path}
+        });
+        $archived_filename_with_path = $archived_file->get_path();
+        $upload_original_name = basename($archived_filename_with_path);
     }
-    unlink $upload_tempfile;
+
+    my $trial_id = $c->stash->{trial_id};
+
+    my $upload_job = CXGN::Job->new({
+        schema => $schema,
+        people_schema => $c->dbic_schema("CXGN::People::Schema"),
+        sp_person_id => $user_id,
+        name => basename($archived_filename_with_path)." entry numbers upload",
+        job_type => 'upload',
+        results_page => "/breeders/trial/$trial_id",
+        submit_page => ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => {
+            ignore_warnings => $ignore_warnings ? 1 : 0,
+            final_upload => 1,
+            file_type => 'entry_numbers',
+            user_name => "$user_first_name $user_last_name",
+            file_id => $archived_file_id
+        }
+    });
+
+    $upload_job->update_status("submitted");
 
     ## Parse the uploaded file
     my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path);
@@ -5897,6 +5312,8 @@ sub upload_entry_number_template_POST : Args(0) {
         if ( !$parse_errors && !$parse_warnings ) {
             push(@errors, "Data could not be parsed");
             $c->stash->{rest} = { filename => $upload_original_name, error => \@errors };
+            $upload_job->additional_args->{error_messages} = "Data could not be parsed";
+            $upload_job->update_status("failed");
             return;
         }
         $c->stash->{rest} = {
@@ -5906,6 +5323,8 @@ sub upload_entry_number_template_POST : Args(0) {
             missing_accessions => $parse_errors->{'missing_accessions'},
             missing_trials => $parse_errors->{'missing_trials'}
         };
+        $upload_job->additional_args->{error_messages} = $parse_errors->{'error_messages'};
+        $upload_job->update_status("failed");
         return;
     }
 
@@ -5914,6 +5333,8 @@ sub upload_entry_number_template_POST : Args(0) {
         my $trial = CXGN::Trial->new({ bcs_schema => $schema, trial_id => $trial_id });
         $trial->set_entry_numbers($parsed_data->{$trial_id});
     }
+
+    $upload_job->update_status("finished");
 
     $c->stash->{rest} = {
         success => 1,

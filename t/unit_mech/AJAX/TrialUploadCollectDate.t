@@ -13,6 +13,9 @@ use JSON;
 use CXGN::Trait::Treatment;
 use SGN::Model::Cvterm;
 use CXGN::BreederSearch;
+use CXGN::UploadFile;
+use CXGN::Job;
+use CXGN::Tools::ShellQuote qw(shell_quote);
 
 my $f = SGN::Test::Fixture->new();
 my $schema = $f->bcs_schema();
@@ -111,7 +114,44 @@ print $multi_fh join(',', map { qq{"$_"} } @$_) . "\n" for (
 );
 close($multi_fh);
 my $config = $f->config;
-my $multi_output = `perl bin/upload_multiple_trial_design.pl -H "$config->{dbhost}" -D "$config->{dbname}" -U "$config->{dbuser}" -P "$config->{dbpass}" -w "$config->{basepath}" -i "$multi_file" -un janedoe -iw 2>&1`;
+
+# The script reads its file from the archive (-i is an archived file id) and reports its outcome to the job that
+# started it (-j), so the file is archived and a job is created first, as the multiple trial designs upload does.
+# Plain values, not the fixture: a named sub that used $f would keep it alive until global destruction,
+# when its DEMOLISH can no longer read the database.
+my ($sp_person_id, $username, $metadata_schema, $people_schema) = ($f->sp_person_id, $f->username, $f->metadata_schema, $f->people_schema);
+my @multi_job_ids;
+sub run_multi_upload_script {
+    my ($file) = @_;
+    my $uploader = CXGN::UploadFile->new({
+        tempfile => $file,
+        subdirectory => 'trial_upload',
+        archive_path => $config->{archive_path},
+        archive_filename => (split m{/}, $file)[-1],
+        timestamp => time(),
+        user_id => $sp_person_id,
+        user_role => 'curator',
+        metadata_schema => $metadata_schema,
+        file_type => 'trials'
+    });
+    my ($file_id) = $uploader->archive();
+    die "Could not archive $file\n" if !$file_id;
+    my $job = CXGN::Job->new({
+        schema => $schema,
+        people_schema => $people_schema,
+        sp_person_id => $sp_person_id,
+        name => 'collect date test multiple trial designs upload',
+        job_type => 'upload',
+    });
+    push @multi_job_ids, $job->store();
+    my $cmd = join(' ', 'perl', 'bin/upload_multiple_trial_design.pl',
+        '-H', shell_quote($config->{dbhost}), '-D', shell_quote($config->{dbname}), '-U', shell_quote($config->{dbuser}), '-P', shell_quote($config->{dbpass}),
+        '-w', shell_quote($config->{basepath}), '-ap', shell_quote($config->{archive_path}), '-i', $file_id, '-t', shell_quote($config->{tempfiles_subdir}),
+        '-un', shell_quote($username), '-j', $job->sp_job_id(), '-iw');
+    return `$cmd 2>&1`;
+}
+
+my $multi_output = run_multi_upload_script($multi_file);
 # The web upload reports the script's "ERROR:" lines to the user
 like($multi_output, qr/^ERROR: The trials were not saved because some trait\/treatment values are invalid/m, 'multiple trial upload reports the invalid value') or diag($multi_output);
 ok(!$schema->resultset('Project::Project')->find({ name => $_ }), "$_ is not created") for qw(invalid_value_multi_trial1 invalid_value_multi_trial2);
@@ -123,8 +163,7 @@ sub upload_multi {
     print $fh join(',', map { qq{"$_"} } @$header) . "\n";
     print $fh join(',', map { qq{"$_"} } @$_) . "\n" for @rows;
     close($fh);
-    my $output = `perl bin/upload_multiple_trial_design.pl -H "$config->{dbhost}" -D "$config->{dbname}" -U "$config->{dbuser}" -P "$config->{dbpass}" -w "$config->{basepath}" -i "$file" -un janedoe -iw 2>&1`;
-    return $output;
+    return run_multi_upload_script($file);
 }
 
 # The web upload treats the job as failed when the script prints "ERROR:" lines (the exit code is not used)
@@ -149,6 +188,8 @@ $output = upload_multi([ @multi_columns ],
 multi_upload_ok('multiple trial upload without value columns succeeds', $output);
 ok($schema->resultset('Project::Project')->find({ name => 'valid_multi_no_values' }), 'trial without value columns is created');
 
+# clean_up_db does not remove jobs
+$people_schema->resultset('SpJob')->search({ sp_job_id => { -in => \@multi_job_ids } })->delete();
 $f->clean_up_db();
 
 # The uploads above start asynchronous refreshes of the materialized views. A refresh that read the database before
