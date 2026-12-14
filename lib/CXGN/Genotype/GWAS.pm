@@ -565,6 +565,7 @@ sub grm_cache_key {
         "format$download_format",
         "_$datatype",
     ));
+
     return $key;
 }
 
@@ -586,6 +587,10 @@ sub download_gwas {
     }
     else {
         my ($gwas_tempfile, $status) = $self->get_gwas($shared_cluster_dir_config, $backend_config, $cluster_host_config, $web_cluster_queue_config, $basepath_config);
+
+        if (! -s $gwas_tempfile) {
+            die "GWAS produced no output. See the R log: $gwas_tempfile.log\n";
+        }
 
         open my $out_copy, '<', $gwas_tempfile or die "Can't open output file: $!";
 
