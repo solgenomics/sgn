@@ -239,7 +239,7 @@ sub index :Path('/breeders/meeting') :Args(0) {
   }
 
   $c->stash->{template} = '/breeders_toolbox/decision_meeting.mas';
-  
+
 }
 
 
@@ -913,6 +913,8 @@ sub manage_transformations : Path("/breeders/transformations") Args(0) {
     }
 
     my $locations = $transformation->get_all_locations_by_breeding_program();
+    my $breeding_program_serial_numbers = $c->config->{breeding_program_serial_numbers};
+    $c->stash->{breeding_program_serial_numbers} = $breeding_program_serial_numbers;
 
     $c->stash->{locations} = $locations;
 

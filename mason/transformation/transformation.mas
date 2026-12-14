@@ -95,7 +95,7 @@ $FEC_batch => undef
 <& /page/detail_page_2_col_section.mas, info_section_title => "<h4 style='display:inline'>Delete Transformation ID</h4>", info_section_subtitle => '<font color="red">Deletion cannot be undone</font>.', icon_class => "glyphicon glyphicon-trash", info_section_id => "delete_transformation_section", transformation_id => $transformation_id, has_associated_transformants => $has_associated_transformants &>
 
 <& /transformation/add_transformant_names_dialog.mas, transformation_id => $transformation_id, transformation_name => $transformation_name, next_new_transformant => $next_new_transformant, last_number => $last_number, name_format => $name_format, program_id => $program_id, program_name => $program_name, source_info => $source_info &>
-<& /transformation/add_transformants_using_list_dialog.mas, transformation_id => $transformation_id, transformation_name => $transformation_name, program_name => $program_name &>
+<& /transformation/add_transformants_using_list_dialog.mas, transformation_id => $transformation_id, transformation_name => $transformation_name, program_name => $program_name, name_format => $name_format &>
 <& /transformation/add_transformation_control_dialog.mas, transformation_id => $transformation_id, transformation_name => $transformation_name, project_id => $project_id, program_name => $program_name, is_a_control => $is_a_control, control_names_string => $control_names_string &>
 <& /transformation/edit_transformation_details.mas, transformation_id => $transformation_id, transformation_name => $transformation_name, transformation_notes => $transformation_notes, FEC_batch => $FEC_batch &>
 
