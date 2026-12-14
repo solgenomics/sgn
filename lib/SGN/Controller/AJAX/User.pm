@@ -3,6 +3,7 @@ package SGN::Controller::AJAX::User;
 
 use Moose;
 use JSON;
+use URI;
 use URI::FromHash 'uri';
 use IO::File;
 use Data::Dumper;
@@ -29,7 +30,11 @@ sub login : Path('/ajax/user/login') Args(0) {
     my $password = $c->req->param("password");
     my $goto_url = $c->req->param("goto_url");
 
-    $goto_url = $c->req->referer if $goto_url eq '/';
+    # Without a target, go back to the page the login came from; only to a path on this site.
+    if ((!defined($goto_url) || $goto_url eq '/') && $c->req->referer) {
+        $goto_url = URI->new($c->req->referer)->path_query;
+    }
+    $goto_url = CXGN::Login->local_redirect_path($goto_url);
     print STDERR "Goto URL = $goto_url\n";
 
     my $login = CXGN::Login->new($c->dbc->dbh());
