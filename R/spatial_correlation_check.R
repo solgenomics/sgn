@@ -106,10 +106,12 @@ check_quality <- function(data, phenotype, replicate) {
     ###################################################################
     # Check the distribution and normality of phenotypic data
     ###################################################################
-    no_na <- trait_vals[!is.na(trait_vals)]
-    write(paste("no_na p-value: ", no_na), stderr())
-    write(paste("no_na??: ", class(no_na)), stderr())
-    if (!is.numeric(no_na)) {
+    measured_vals <- trait_vals[!is.na(trait_vals)]
+    write(paste("Measured values: ", measured_vals), stderr())
+    write(paste("Class of measured values: ", class(measured_vals)), stderr())
+    # How many values the normality test saw: all of them unless the test below runs on a sample
+    normality_tested <- length(measured_vals)
+    if (!is.numeric(measured_vals)) {
       message("Data not numeric")
       skewness <- NA
       shapiro_val <- data.frame(p.value = NA)
@@ -124,7 +126,7 @@ check_quality <- function(data, phenotype, replicate) {
         outliers = 0,
         unique_count = 0,
         replicate_count = 0))
-    } else if (length(no_na) < 3) {
+    } else if (length(measured_vals) < 3) {
         message("Not enough data to check for normality")
         skewness <- NA
         shapiro_val <- data.frame(p.value = NA)
@@ -135,9 +137,11 @@ check_quality <- function(data, phenotype, replicate) {
         shapiro_val <- data.frame(p.value = NA)
         shapiro_val$p.value <- NA
     } else {
-        skewness <- skewness(no_na) # install.packages("moments")
+        skewness <- skewness(measured_vals) # install.packages("moments")
         # shapiro.test() takes 3 to 5000 values and stops the script beyond that; a larger trait is tested on a sample
-        shapiro_val <- tryCatch(shapiro.test(normality_values(no_na)), error = function(e) {
+        tested <- normality_values(measured_vals)
+        normality_tested <- length(tested)
+        shapiro_val <- tryCatch(shapiro.test(tested), error = function(e) {
             write(paste("Normality test failed: ", conditionMessage(e)), stderr())
             data.frame(p.value = NA)
         })
@@ -145,7 +149,7 @@ check_quality <- function(data, phenotype, replicate) {
     ###################################################################
     # Check the presence of outliers
     ###################################################################
-    outliers <- sum(no_na > (mean(no_na) + 3 * sd(no_na)) | no_na < (mean(no_na) - 3 * sd(no_na)))
+    outliers <- sum(measured_vals > (mean(measured_vals) + 3 * sd(measured_vals)) | measured_vals < (mean(measured_vals) - 3 * sd(measured_vals)))
 
     ###################################################################
     # Check for replicated data
@@ -160,8 +164,8 @@ check_quality <- function(data, phenotype, replicate) {
         missing_data = nas,
         skewness = skewness,
         shapiro_val = shapiro_val$p.value,
-        normality_tested = min(length(no_na), 5000),
-        normality_of = length(no_na),
+        normality_tested = normality_tested,
+        normality_of = length(measured_vals),
         outliers = outliers,
         unique_count = unique_count,
         replicate_count = replicate_count
