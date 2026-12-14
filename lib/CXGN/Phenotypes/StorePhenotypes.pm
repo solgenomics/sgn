@@ -407,7 +407,7 @@ sub create_hash_lookups {
            errors should be breaking, warnings not.
    Desc:   uses the data provided to the object, so the corresponding parameters have to be set.
            This includes the values_hash, metadata_hash, triat_list, and stock_list.
-           The function will check if all the provided identifiers are in teh database use list
+           The function will check if all the provided identifiers are in the database use list
            validators. Then each measurement is submitted to the check_measurement function, which
            checks additional properties (see description there).
 
@@ -446,6 +446,8 @@ sub verify {
     my @traits_missing = @{$traits_validation->{'missing'}};
     my @traits_wrong_ids = @{$traits_validation->{'wrong_ids'}};
     my @traits_not_variables = @{$traits_validation->{'not_variables'}};
+    my @traits_wrong_ontology = @{$traits_validation->{'wrong_ontology'} || []};
+    my @traits_ambiguous = @{$traits_validation->{'ambiguous'} || []};
     my $error_message = '';
     my $warning_message = '';
 
@@ -471,6 +473,24 @@ sub verify {
             $error_message .= "<br /><br />The following traits are not ontology variables (they do not have associated method and scale information).  Use the Search &gt; Traits page to find the proper Trait Name and Trait ID to use.  The following suggestions include related ontology variables to the terms used in your data.";
             foreach my $m (@traits_not_variables) {
                 $error_message .= "<br /><br />" . $m->{'original_term'} . "<br />could be<br />" . $m->{'matching_term'};
+            }
+        }
+
+        # Display traits that are not in an allowed trait or treatment ontology
+        if ( scalar(@traits_wrong_ontology) > 0 ) {
+            $error_message .= "<br /><br /><strong>Traits Not In A Trait Or Treatment Ontology:</strong>";
+            $error_message .= "<br /><br />Traits must belong to one of these ontologies: " . join(', ', @{$traits_wrong_ontology[0]->{'allowed_db_names'}});
+            foreach my $m (@traits_wrong_ontology) {
+                $error_message .= "<br />" . $m->{'original_term'};
+            }
+        }
+
+        # Display trait names that match terms in more than one ontology
+        if ( scalar(@traits_ambiguous) > 0 ) {
+            $error_message .= "<br /><br /><strong>Ambiguous Traits:</strong>";
+            $error_message .= "<br /><br />The following trait names exist in more than one ontology. Include the trait ID (e.g. name|DB:0000001) to specify which one is meant.";
+            foreach my $m (@traits_ambiguous) {
+                $error_message .= "<br /><br />" . $m->{'original_term'} . "<br />found in: " . join(', ', @{$m->{'matching_db_names'}});
             }
         }
 
@@ -911,6 +931,13 @@ sub store {
         my $overwrite_count = 0;
         my $remove_count = 0;
 
+        # the stored observation named by an observationDbId (BrAPI PUT); the time is compared as a time, not as text
+        my $stored_observation_h = $schema->storage->dbh()->prepare("SELECT phenotype.value, phenotype.operator, nd_experiment_stock.stock_id, phenotype.cvalue_id, phenotype.collect_date IS DISTINCT FROM CAST(? AS TIMESTAMP), phenotype.collect_date
+            FROM phenotype
+            JOIN nd_experiment_phenotype USING (phenotype_id)
+            JOIN nd_experiment_stock USING (nd_experiment_id)
+            WHERE phenotype.phenotype_id = ?");
+
         # print STDERR "(store) values hash ".Dumper($self->values_hash());
         # foreach my $plot_name (@plot_list) {
         foreach my $plot_name (keys %{$self->values_hash()}) {
@@ -1008,15 +1035,13 @@ sub store {
                         if ($timestamp eq "") { $timestamp = undef; }
                         $phenotype_object->collect_date($timestamp);
 
-                        $operator = $value_array->[2] ? $value_array->[2] : $operator;
-                        $phenotype_object->operator($operator);
+                        # the collector of this value; without one, the user who uploads
+                        my $collector = $value_array->[2] ? $value_array->[2] : $operator;
+                        $phenotype_object->operator($collector);
 
                         my $observation = $value_array->[3];
 
                         print STDERR "OBSERVATION = $observation\n";
-
-                        #if ($observation eq "") { $observation = undef; } # special case, not sure where it comes from
-                        #$phenotype_object->phenotype_id($observation);
 
                         my $image_id = $value_array->[4];
 
@@ -1050,7 +1075,7 @@ sub store {
                             $stock_id . ", trait: " .
                             $trait_cvterm->name .
                             ", date: $unique_time" .
-                            ", operator: $operator" .
+                            ", operator: $collector" .
                             ", count: $value_count" .
                             ", observation: $trait_value";
 
@@ -1073,8 +1098,25 @@ sub store {
 
                         my $old_value;
                         my $old_phenotype_id;
+                        my $time_or_operator_changed;
 
-                        if ($repeat_type eq "single") {
+                        if ($observation) {
+                            # an observationDbId names the stored observation to update, whatever the repeat type
+                            $stored_observation_h->execute($timestamp, $observation);
+                            my ($stored_value, $stored_operator, $stored_stock_id, $stored_cvterm_id, $time_changed, $stored_collect_date) = $stored_observation_h->fetchrow_array();
+                            if (!defined($stored_stock_id) || $stored_stock_id != $stock_id || $stored_cvterm_id != $trait_cvterm_id) {
+                                die "observationDbId $observation does not belong to observation unit $plot_name and trait $trait_name\n";
+                            }
+                            $old_value = $stored_value;
+                            $old_phenotype_id = $observation;
+                            # a request without a time keeps the stored time
+                            if (!defined($timestamp)) {
+                                $time_changed = 0;
+                                $phenotype_object->collect_date($stored_collect_date);
+                            }
+                            $time_or_operator_changed = $time_changed || (($stored_operator // '') ne ($phenotype_object->operator() // ''));
+                        }
+                        elsif ($repeat_type eq "single") {
                             $old_value = $self->unique_trait_stock->{$trait_cvterm_id, $stock_id};
                             $old_phenotype_id = $self->unique_trait_stock_phenotype_id()->{$trait_cvterm_id, $stock_id};
                         }
@@ -1088,6 +1130,11 @@ sub store {
                         if ($self->overwrite_values()) {
                             $plot_trait_uniquename .= ", overwritten: $upload_date, old_value=$old_value";
                             $phenotype_object->uniquename($plot_trait_uniquename);
+                        }
+
+                        # an update by observationDbId that changes only the time or the collector is stored, not skipped as an identical value
+                        if ($time_or_operator_changed) {
+                            $phenotype_object->old_value(undef);
                         }
 
                         #print STDERR "\nREPEAT TYPE for $trait_cvterm_id: $repeat_type\n\n";
@@ -1174,7 +1221,7 @@ sub store {
 
                         #     elsif ( $repeat_type eq "multiple" || $repeat_type eq "time_series") {
 
-                        #         print STDERR "TYPE IS MULTIPE OR TIME SERIES...\n";
+                        #         print STDERR "TYPE IS MULTIPLE OR TIME SERIES...\n";
                         #         # otherwise, we deal with a time series and we add a new value
                         #         # if there is no other exact same value with exactly the same timestamp
                         #         #
@@ -1199,7 +1246,7 @@ sub store {
                         #         elsif ($self->remove_values()) {
 
                         #             print STDERR "REMOVE VALUES IS SET...\n";
-                        #             # if observations are emtpy, with this option,
+                        #             # if observations are empty, with this option,
                         #             # remove the measurement from the database
                         #             #
                         #             $phenotype_object->phenotype_id($phenotype_id);
@@ -1249,14 +1296,14 @@ sub store {
                             "observationVariableDbId"=> qq|$observationVariableDbId|,
                             "observationVariableName"=> $trait_cvterm->name,
                             "studyDbId"=> qq|$project_id|,
-                            "uploadedBy"=> $operator ? $operator : "",
+                            "uploadedBy"=> $collector ? $collector : "",
                             "additionalInfo" => $additional_info_stored,
                             "externalReferences" => $external_references_stored,
                             "value" => $trait_value
                             );
 
                         if ($timestamp) { $details{'observationTimeStamp'} = $timestamp }
-                        if ($operator) { $details{'collector'} = $operator }
+                        if ($collector) { $details{'collector'} = $collector }
 
                         push @stored_details, \%details;
 

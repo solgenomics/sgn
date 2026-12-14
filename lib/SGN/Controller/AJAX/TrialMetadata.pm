@@ -3837,7 +3837,7 @@ sub edit_management_factor_details : Chained('trial') PathPart('edit_management_
     my $management_factor_schedule = $c->req->param("schedule");
     my $management_factor_description = $c->req->param("description");
     my $management_factor_type = $c->req->param("type");
-    my $management_factor_completions = decode_json($c->req->param("completions")); #optional
+    my $management_factor_completions = decode_json($c->req->param("completions")); 
     my $start_date = $c->req->param("start_date");
     my $end_date = $c->req->param("end_date");
     my $action = $c->req->param("action");
