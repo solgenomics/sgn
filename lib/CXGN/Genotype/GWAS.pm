@@ -548,7 +548,23 @@ sub grm_cache_key {
     my $marker_filter = $self->marker_filter();
     my $download_format = $self->download_format();
     my $individuals_filter = $self->individuals_filter();
-    my $key = md5_hex($accessions.$traits.$protocol.$genotypeprophash.$protocolprophash.$protocolpropmarkerhash.$self->get_grm_for_parental_accessions().$self->return_only_first_genotypeprop_for_stock()."_MAF$maf"."_mfilter$marker_filter"."_ifilter$individuals_filter"."repeated".$self->traits_are_repeated_measurements()."format$download_format"."_$datatype");
+    # Order and separators must stay exactly as they are: changing them changes every cache key.
+    my $key = md5_hex(join('',
+        $accessions,
+        $traits,
+        $protocol,
+        $genotypeprophash,
+        $protocolprophash,
+        $protocolpropmarkerhash,
+        $self->get_grm_for_parental_accessions(),
+        $self->return_only_first_genotypeprop_for_stock(),
+        "_MAF$maf",
+        "_mfilter$marker_filter",
+        "_ifilter$individuals_filter",
+        "repeated", $self->traits_are_repeated_measurements(),
+        "format$download_format",
+        "_$datatype",
+    ));
     return $key;
 }
 
