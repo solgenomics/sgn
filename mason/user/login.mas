@@ -26,7 +26,7 @@
 
 <& /page/page_title.mas, title=>"Login" &>
 
-<div>
+<div id="login_page" data-goto-url="<% $goto_url |h %>">
 <center>
 <a href="javascript:history.back();"><button class="btn btn-primary">Go back</button></a>
 </center>
@@ -34,7 +34,10 @@
 
 <script>
 
-    jQuery(document).ready( function() {
+
+  jQuery(document).ready( function() {
+
+    jQuery('#goto_url').val(jQuery('#login_page').attr('data-goto-url'));
 
     jQuery('#goto_url').val(jQuery('#login_page').attr('data-goto-url'));
 

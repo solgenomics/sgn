@@ -449,6 +449,32 @@ sub get_login_cookie {
     return CXGN::Cookie::get_cookie($LOGIN_COOKIE_NAME);
 }
 
+=head2 local_redirect_path
+
+ Usage:        my $path = CXGN::Login->local_redirect_path($goto_url);
+ Desc:         returns $goto_url when it is a path on this site ("/..."),
+               otherwise "/". Absolute URLs, scheme-relative "//host" and
+               "/\host" forms, other schemes such as "javascript:" and
+               values with control characters all give "/". Used for the
+               goto_url parameter of the login and captcha pages, so they
+               only send users back to a page of this site.
+ Ret:          a path that starts with "/"
+ Args:         the requested URL (may be undef)
+ Side Effects: none
+ Example:      CXGN::Login->local_redirect_path('/breeders/trials') # '/breeders/trials'
+               CXGN::Login->local_redirect_path('https://example.org/') # '/'
+
+=cut
+
+sub local_redirect_path {
+    my $class = shift;
+    my $url   = shift;
+    return '/' if !defined($url);
+    return '/' if $url =~ m{[\x00-\x1f\x7f]};
+    return '/' if $url !~ m{^/(?![/\\])};
+    return $url;
+}
+
 =head2 login_page_and_exit
 ##DEPRECATED: redirect should happen in a catalyst controller, not in an object like CXGN::Login
 
