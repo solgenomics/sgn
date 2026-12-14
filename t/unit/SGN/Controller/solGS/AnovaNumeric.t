@@ -49,11 +49,11 @@ for my $case (
     {name => 'query without data', fresh => 1, no_data => 1, values => ['1', '2'], error => qr/no phenotype data/},
     {name => 'missing cached trait mapping', values => ['1', '2'], map_missing => 1, error => qr/^The selected trait is not present in the phenotype data\.$/},
     {name => 'empty cached trait mapping', values => ['1', '2'], map_empty => 1, error => qr/^The selected trait is not present in the phenotype data\.$/},
-    {name => 'one value in every plot', values => ['3', 'NA', '3', '3'], error => qr/^No variation in height cm; ANOVA not performed\.$/},
-    {name => 'one value written in several ways', values => ['2', '2.0', '+2', '2e0'], error => qr/^No variation in height cm; ANOVA not performed\.$/},
-    {name => 'a single observation', values => ['5', 'NA', ''], error => qr/^No variation in height cm; ANOVA not performed\.$/},
-    {name => 'no variation in a composed trait', trait => 'plant height|CO_334:0000001||day 43|TIME:0000043', last => 1, values => ['0', '0'], error => qr/^No variation in plant height day 43; ANOVA not performed\.$/},
-    {name => 'markup in the trait name is escaped', trait => 'height <b>cm', values => ['3', '3'], error => qr/^No variation in height &lt;b&gt;cm; ANOVA not performed\.$/},
+    {name => 'one value in every plot', values => ['3', 'NA', '3', '3'], error => qr/^There is no variation in height cm\. Therefore, ANOVA cannot be performed\.$/},
+    {name => 'one value written in several ways', values => ['2', '2.0', '+2', '2e0'], error => qr/^There is no variation in height cm\. Therefore, ANOVA cannot be performed\.$/},
+    {name => 'a single observation', values => ['5', 'NA', ''], error => qr/^There is no variation in height cm\. Therefore, ANOVA cannot be performed\.$/},
+    {name => 'no variation in a composed trait', trait => 'plant height|CO_334:0000001||day 43|TIME:0000043', last => 1, values => ['0', '0'], error => qr/^There is no variation in plant height day 43\. Therefore, ANOVA cannot be performed\.$/},
+    {name => 'markup in the trait name is escaped', trait => 'height <b>cm', values => ['3', '3'], error => qr/^There is no variation in height &lt;b&gt;cm\. Therefore, ANOVA cannot be performed\.$/},
     {name => 'small variation is kept', values => ['0.25', '0.25', '0.2500001']},
 ) {
     subtest $case->{name} => sub {

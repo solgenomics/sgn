@@ -256,61 +256,127 @@ sub plot_trait_columns {
 sub is_valid_anova_trait_data {
     my ( $self, $c ) = @_;
 
+    my $error = $self->_anova_trait_data_error($c);
+    $c->stash->{anova_data_error} = $error if $error;
+
+    return $error ? 0 : 1;
+}
+
+sub _anova_trait_data_error {
+    my ( $self, $c ) = @_;
+
     my $pheno_file = $self->trial_phenotype_file($c);
-    my $trait_abbr = $c->stash->{trait_abbr};
-    open(my $input, '<:encoding(UTF-8)', $pheno_file) or do {
-        $c->stash->{anova_data_error} = 'Could not read phenotype data. You may have to delete trial data, check and re-uploadit and try anova analysis again.';
-        return 0;
-    };
+    open(my $input, '<:encoding(UTF-8)', $pheno_file)
+        or return 'Could not read phenotype data. '
+            . 'You may have to delete trial data, '
+            . 'check and re-uploadit and try anova analysis again.';
+
     # The phenotype file is plain tab-separated text without quoting, the same
     # way the R job reads it, so a double quote in a free-text column is data.
     my $header_line = <$input>;
-    my $headers = defined($header_line) ? _split_tsv_line($header_line) : undef;
-    my $column = $headers && defined($trait_abbr)
-        ? first { $headers->[$_] eq $trait_abbr } 0 .. $#$headers : undef;
+    my $column = _trait_column_index($header_line, $c->stash->{trait_abbr});
     if (!defined $column) {
-        $c->stash->{anova_data_error} = 'The selected trait is not present in the phenotype data. Check the trait name and if it has trait data.';
         close $input;
-        return 0;
+        return 'The selected trait is not present in the phenotype data. '
+            . 'Check the trait name and if it has trait data.';
     }
-    my %missing = map { $_ => 1 } ('', 'NA', '-', '.', '..', 'NaN');
-    my ($numeric_count, $row_number, $categorical) = (0, 1, 0);
-    my ($first_value, $varies);
+
+    my $summary = _summarize_trait_values($input, $column);
+    close $input;
+
+    if (defined $summary->{nonnumeric_row}) {
+        return 'The trait data is not all numeric. '
+            . 'The first nonnumeric or non-finite value is on '
+            . "row $summary->{nonnumeric_row}.";
+    }
+
+    if (!$summary->{numeric_count}) {
+        return 'The trait data has no numeric observations.';
+    }
+
+    if (!$summary->{varies}) {
+        # One value in every plot: the model has nothing to compare.
+        return $self->_no_variation_message($c);
+    }
+
+    return;
+}
+
+# The position of the trait's column in the header line, or undef.
+sub _trait_column_index {
+    my ($header_line, $trait_abbr) = @_;
+
+    return if !defined $header_line || !defined $trait_abbr;
+    my $headers = _split_tsv_line($header_line);
+
+    return first { $headers->[$_] eq $trait_abbr } 0 .. $#$headers;
+}
+
+# Values the R job reads as missing.
+my %MISSING_TRAIT_VALUES = map { $_ => 1 } ('', 'NA', '-', '.', '..', 'NaN');
+
+sub _summarize_trait_values {
+    my ($input, $column) = @_;
+
+    my %summary = (numeric_count => 0, varies => 0);
+    my $first_value;
+    my $row_number = 1;
     while (my $line = <$input>) {
         $row_number++;
-        my $row = _split_tsv_line($line);
-        my $value = $row->[$column];
-        $value = '' unless defined $value;
-        $value =~ s/^\s+|\s+$//g;
-        next if exists $missing{$value};
-        if (!looks_like_number($value) || !isfinite(0 + $value)) {
-            $categorical = 1;
-            $c->stash->{anova_data_error} = "The trait data is not all numeric. The first nonnumeric or non-finite value is on row $row_number.";
+        my $value = _trait_value($line, $column);
+        next if $MISSING_TRAIT_VALUES{$value};
+
+        my $number = _finite_number($value);
+        if (!defined $number) {
+            $summary{nonnumeric_row} = $row_number;
             last;
         }
-        $numeric_count++;
+        $summary{numeric_count}++;
         if (!defined $first_value) {
-            $first_value = 0 + $value;
+            $first_value = $number;
         }
-        elsif ($value != $first_value) {
-            $varies = 1;
+        elsif ($number != $first_value) {
+            $summary{varies} = 1;
         }
     }
-    if (!$c->stash->{anova_data_error} && !$numeric_count) {
-        $c->stash->{anova_data_error} = 'The trait data has no numeric observations.';
+
+    return \%summary;
+}
+
+sub _trait_value {
+    my ($line, $column) = @_;
+
+    my $value = _split_tsv_line($line)->[$column];
+    return '' if !defined $value;
+    $value =~ s/^\s+|\s+$//g;
+
+    return $value;
+}
+
+sub _finite_number {
+    my ($value) = @_;
+
+    return if !looks_like_number($value);
+    my $number = 0 + $value;
+
+    return isfinite($number) ? $number : undef;
+}
+
+sub _no_variation_message {
+    my ( $self, $c ) = @_;
+
+    my $trait_name = $c->stash->{trait_name};
+    if (defined $trait_name) {
+        $trait_name = $c->controller('solGS::Utils')->clean_traits($trait_name);
     }
-    elsif (!$c->stash->{anova_data_error} && !$varies) {
-        # One value in every plot: the model has nothing to compare.
-        my $trait_name = $c->stash->{trait_name};
-        $trait_name = defined $trait_name
-            ? $c->controller('solGS::Utils')->clean_traits($trait_name) : $trait_abbr;
-        $trait_name =~ s/\s+/ /g;
-        # the page shows the message as HTML
-        $trait_name = encode_entities($trait_name);
-        $c->stash->{anova_data_error} = "No variation in $trait_name; ANOVA not performed.";
+    else {
+        $trait_name = $c->stash->{trait_abbr};
     }
-    close $input;
-    return $c->stash->{anova_data_error} ? 0 : 1;
+    $trait_name =~ s/\s+/ /g;
+
+    # the page shows the message as HTML
+    return 'There is no variation in ' . encode_entities($trait_name)
+        . '. Therefore, ANOVA cannot be performed.';
 }
 
 sub _split_tsv_line {
