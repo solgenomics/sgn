@@ -292,7 +292,7 @@ sub is_valid_anova_trait_data {
         if (!defined $first_value) {
             $first_value = 0 + $value;
         }
-        elsif (0 + $value != $first_value) {
+        elsif ($value != $first_value) {
             $varies = 1;
         }
     }
