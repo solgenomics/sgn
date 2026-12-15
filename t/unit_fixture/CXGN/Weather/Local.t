@@ -93,6 +93,21 @@ is($d{'2026-03-04'}{et0_method}, 'HS', 'Hargreaves without them');
 is($d{'2026-03-02'}{tmean}, 20.1 + (30.5 - 20.1) / 2, 'tmean from max and min when missing');
 is($daily->{rain_reported}, 1, 'rain reported');
 
+# a file with only some measures updates them and keeps the others
+$p = $local->parse_file(csv("location_name,station_name,date,rain_mm\ntest_location,Farm station,2026-03-01,20.5\n"));
+is_deeply($p->{errors}, [], 'rain-only file');
+is($local->store($p, { sp_person_id => 41 })->{stations}[0]{replaced}, 1, 'rain-only day updated');
+$p = $local->parse_file(csv("location_name,station_name,date,tmax,tmin\ntest_location,Farm station,2026-03-02,33,21\n"));
+is($local->store($p, { sp_person_id => 41 })->{stations}[0]{replaced}, 1, 'temperature-only day updated');
+%d = map { $_->{date} => $_ } @{$local->station_daily($wx, $s->{id}, -22.7, -47.62, 580, '2026-03-01', '2026-03-31')->{days}};
+is($d{'2026-03-01'}{rain}, 20.5, 'rain of the rain-only file');
+is($d{'2026-03-01'}{tmax}, 31.2, 'temperature kept by a rain-only file');
+is($d{'2026-03-01'}{rh}, 78, 'humidity kept by a rain-only file');
+is($d{'2026-03-01'}{et0_method}, 'PM', 'radiation and wind kept by a rain-only file');
+is($d{'2026-03-02'}{tmax}, 33, 'temperature of the temperature-only file');
+is($d{'2026-03-02'}{rain}, 0, 'rain kept by a temperature-only file');
+is($d{'2026-03-02'}{tmean}, 27, 'mean from the new max and min');
+
 my $near = $local->nearby_stations($wx, -22.75, -47.60, 50);
 my ($found) = grep { $_->{id} eq $s->{id} } @$near;
 ok($found, 'station found within 50 km');

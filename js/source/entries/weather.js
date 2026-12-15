@@ -24,7 +24,7 @@
  */
 
 import '../legacy/leaflet.js';
-import { CROPS, DEFAULTS, num, addDays, daysBetween, median, seasonDays, summarize, cropStages, stressDays, verdicts, covariates, covariateColumns, RM_STEPS, rmToGddF, rmSeason, rmDates, rmZone, rmBand, daysBand,
+import { CROPS, DEFAULTS, maturityGdd, num, addDays, daysBetween, median, seasonDays, summarize, cropStages, stressDays, verdicts, covariates, covariateColumns, RM_STEPS, rmToGddF, rmSeason, rmDates, rmZone, rmBand, daysBand,
     UNITS, isF, tUnit, ddUnit, toT, toDD, toCelsius, fmtT, fmtTh, inUnit, rmReasonText } from '../modules/weather_breeding.js';
 import { chartXY as chartXYBase, stressStrip as stressStripBase, catBars as catBarsBase } from '../modules/weather_charts.js';
 
@@ -918,6 +918,20 @@ function issueChips(issues) {
     return issues.map(i => '<span class="wx-flag ' + (i.level === 'bad' ? 'wx-flag-heat' : 'wx-flag-wind') + '" title="' + esc(i.detail || '') + '">' + esc(i.text) + '</span>').join(' ');
 }
 
+// how the stages were placed, the stages not reached yet, or why there are none
+function stagesText(stages, crop, days) {
+    const name = esc(crop.label.toLowerCase());
+    const dd = x => fmtInt(toDD(x)) + ' ' + ddUnit();
+    if (stages.missing === 'maturity') return 'No crop stages: ' + name + ' has no typical degree-days to maturity. Set <b>Degree-days to maturity</b> (Stress thresholds and degree-days) for your cultivar to place its stages.';
+    if (stages.missing === 'temperature') return 'No crop stages: they are placed by degree-days and this station has temperature on too few days. Choose a station for temperature (step 2).';
+    if (stages.mode !== 'thermal') return 'Stages are thirds of the period' + (stages.mode === 'period' ? ' by degree-days' : ' by days') + ', not crop stages: choose the crop to place its stages.';
+    const last = days.length ? days[days.length - 1] : null;
+    return 'Stages from the degree-days since planting: ' + name + ' matures at ' + dd(stages.need)
+        + (crop.v === 'maize' ? ' (black layer of an RM ' + S.p.rmRef + ' hybrid)' : num(S.p.matGdd) ? ' (your setting)' : ' (a typical medium-cycle cultivar; set Degree-days to maturity for yours)') + '.'
+        + (stages.notReached.length && last ? ' Not reached by ' + fmtDate(last.date) + ' (' + dd(last.gddCum) + '): ' + esc(stages.notReached.join(', ')) + '.' : '')
+        + (stages.afterMaturity ? ' ' + stages.afterMaturity + ' day(s) after maturity are in no stage.' : '');
+}
+
 function renderSeason() {
     const r = S.daily;
     if (S.skippedKey !== S.start + '|' + S.end) S.skipped = [];    // skipped for other dates
@@ -936,22 +950,23 @@ function renderSeason() {
     const crop = CROPS.find(c => c.v === S.crop) || CROPS[0];
     const crit = A.stages.find(st => st.critical);
     const bands = stageBands(A.stages);
+    const stagesNote = stagesText(A.stages, crop, A.days);
     const stageOf = date => { const st = A.stages.find(s => date >= s.start && date <= s.end); return st ? st.name : ''; };
 
     // findings
     const serious = A.findings.filter(f => f.level !== 'info');
     const findings = '<div class="wx-card wx-verdict ' + (serious.some(f => f.level === 'bad') ? 'bad' : serious.length ? 'warn' : 'good') + '">'
         + '<div class="wx-card-head"><h4><span class="glyphicon glyphicon-check"></span> What the season means for the crop</h4>'
-        + '<span class="wx-muted wx-small">' + esc(crop.label) + ' planted ' + fmtDate(A.from) + (crit ? ' · critical stage <b>' + esc(crit.name) + '</b> ' + shortDate(crit.start) + '–' + shortDate(crit.end) : '') + '</span></div>'
+        + '<span class="wx-muted wx-small">' + esc(crop.label) + ' planted ' + fmtDate(A.from) + (crit ? ' · critical stage <b>' + esc(crit.name) + '</b> ' + shortDate(crit.start) + '–' + shortDate(crit.end) + (crit.complete ? '' : ' (in progress)') : '') + '</span></div>'
         + (serious.length ? '<ul class="wx-finds">' + A.findings.map(findingHtml).join('') + '</ul>'
             : '<p class="wx-find-ok"><span class="glyphicon glyphicon-ok-circle"></span> No major stress found for ' + esc(crop.label.toLowerCase()) + ' in this period' + (x.coverage < 0.8 ? ' (but only ' + Math.round(100 * x.coverage) + '% of the days were observed)' : '') + '.</p>')
-        + '<p class="wx-note">Stages are estimated from the degree-days since planting (proportions typical of ' + esc(crop.label.toLowerCase()) + '); when the trial has flowering dates, use them to read the stress at flowering.</p></div>';
+        + '<p class="wx-note">' + stagesNote + ' When the trial has flowering dates, use them to read the stress at flowering.</p></div>';
 
     // stage table
     const rep = A.rep;
     const stageRows = A.stages.map(st => {
         const s = st.s;
-        return '<tr class="' + (st.critical ? 'wx-crit' : '') + '"><td><b>' + esc(st.name) + '</b>' + (st.critical ? ' <span class="wx-pill wx-pill-warn">critical</span>' : '') + '</td>'
+        return '<tr class="' + (st.critical ? 'wx-crit' : '') + '"><td><b>' + esc(st.name) + '</b>' + (st.critical ? ' <span class="wx-pill wx-pill-warn">critical</span>' : '') + (st.complete ? '' : ' <span class="wx-pill wx-pill-none">in progress</span>') + '</td>'
             + '<td style="white-space:nowrap">' + shortDate(st.start) + ' – ' + shortDate(st.end) + '</td><td class="n">' + st.days.length + '</td>'
             + '<td class="n">' + f1(toDD(s.gdd), 0) + '</td>'
             + (rep ? '<td class="n">' + f1(s.rain, 0) + '</td>' : '<td class="n">' + s.rainHours + ' h</td>')
@@ -960,8 +975,10 @@ function renderSeason() {
             + '<td class="n">' + f1(toT(s.tmax)) + '</td><td class="n">' + (s.heat === null ? '–' : s.heat) + '</td><td class="n">' + (s.frost === null ? '–' : s.frost) + '</td>'
             + '<td><div class="wx-flags">' + issueChips(st.issues) + '</div></td></tr>';
     }).join('');
-    const stageTable = '<div class="wx-card"><div class="wx-card-head"><h4><span class="glyphicon glyphicon-tasks"></span> Crop stages</h4>'
-        + '<span class="wx-muted wx-small">' + (A.stages[0] && A.stages[0].byGdd ? 'by degree-days' : 'by days (no temperature data)') + '</span></div>'
+    const stageTable = !A.stages.length
+        ? '<div class="wx-card"><div class="wx-card-head"><h4><span class="glyphicon glyphicon-tasks"></span> Crop stages</h4></div><p class="wx-note">' + stagesNote + '</p></div>'
+        : '<div class="wx-card"><div class="wx-card-head"><h4><span class="glyphicon glyphicon-tasks"></span> Crop stages</h4>'
+        + '<span class="wx-muted wx-small">' + (A.stages.mode === 'thermal' ? 'by degree-days since planting' : A.stages.mode === 'period' ? 'thirds of the period, by degree-days' : 'thirds of the period, by days (no temperature data)') + '</span></div>'
         + '<div class="wx-table-wrap"><table class="table table-condensed wx-table"><thead><tr><th>Stage</th><th>Dates</th><th class="n">Days</th><th class="n">Degree-days ' + ddUnit() + '</th>'
         + (rep ? '<th class="n">Rain mm</th>' : '<th class="n">Rain hours</th>') + '<th class="n">ET0 mm</th>' + (rep ? '<th class="n">Balance mm</th><th class="n">Longest dry spell</th>' : '')
         + '<th class="n">Mean max ' + tUnit() + '</th><th class="n">Heat days</th><th class="n">Frost days</th><th>Stress</th></tr></thead><tbody>' + stageRows + '</tbody></table></div></div>';
@@ -1678,7 +1695,8 @@ function readParams() {
     const v = (id, d) => { const x = num($(id).val()); return x === null ? d : x; };
     const t = (id, d) => { const x = toCelsius($(id).val()); return x === null ? d : x; };    // typed in the unit shown, kept in C
     S.p = { base: t('#wx_base', DEFAULTS.base), cap: t('#wx_cap', DEFAULTS.cap), heat: t('#wx_heat', DEFAULTS.heat), frost: t('#wx_frost', DEFAULTS.frost), dry: Math.max(2, v('#wx_dry', DEFAULTS.dry)), heavy: v('#wx_heavy', DEFAULTS.heavy),
-        kill: t('#wx_kill', DEFAULTS.kill), rm100: v('#wx_rm100', DEFAULTS.rm100), rmDay: Math.max(1, v('#wx_rmday', DEFAULTS.rmDay)), silk: v('#wx_silk', DEFAULTS.silk), rmRef: v('#wx_rmref', DEFAULTS.rmRef) };
+        kill: t('#wx_kill', DEFAULTS.kill), rm100: v('#wx_rm100', DEFAULTS.rm100), rmDay: Math.max(1, v('#wx_rmday', DEFAULTS.rmDay)), silk: v('#wx_silk', DEFAULTS.silk), rmRef: v('#wx_rmref', DEFAULTS.rmRef),
+        matGdd: (x => (x === null || x <= 0 ? null : isF() ? x / 1.8 : x))(num($('#wx_matgdd').val())) };
     storage('params', { crop: S.crop, p: S.p });
     S.years = null; S.locRows = null;
     renderConcepts();
@@ -1700,6 +1718,16 @@ function renderParams() {
     $('.wx-tunit').text(tUnit());
     $('#wx_tunit button').each(function () { $(this).toggleClass('on', $(this).data('tunit') === UNITS.temp); }); $('#wx_rm100').val(S.p.rm100); $('#wx_rmday').val(S.p.rmDay); $('#wx_silk').val(S.p.silk); $('#wx_rmref').val(S.p.rmRef);
     $('.wx-rm-params').toggle(S.crop === 'maize');
+    renderMatGdd();
+}
+
+// degree-days to maturity: empty = the crop's typical value (placeholder); not for maize (RM) or the generic crop
+function renderMatGdd() {
+    const crop = CROPS.find(c => c.v === S.crop) || CROPS[0];
+    const x = num(S.p.matGdd);
+    $('#wx_matgdd').val(x === null ? '' : Math.round(toDD(x))).attr('placeholder', crop.gdd ? Math.round(toDD(crop.gdd)) : 'needed');
+    $('.wx-ddunit').text(ddUnit());
+    $('.wx-mat-param').toggle(!!crop.v && crop.v !== 'maize');
 }
 
 // ---------------------------------------------------------------- events
@@ -1770,9 +1798,11 @@ function bind() {
             const c = CROPS.find(x => x.v === S.crop);
             if (c) { $('#wx_base').val(Math.round(toT(c.base) * 10) / 10); $('#wx_cap').val(Math.round(toT(c.cap) * 10) / 10); }
             $('.wx-rm-params').toggle(S.crop === 'maize');
+            S.p.matGdd = null;    // the typical value of the new crop
+            renderMatGdd();
             readParams();
         })
-        .on('change', '#wx_base, #wx_cap, #wx_heat, #wx_frost, #wx_dry, #wx_heavy, #wx_kill, #wx_rm100, #wx_rmday, #wx_silk, #wx_rmref', readParams)
+        .on('change', '#wx_base, #wx_cap, #wx_heat, #wx_frost, #wx_dry, #wx_heavy, #wx_kill, #wx_rm100, #wx_rmday, #wx_silk, #wx_rmref, #wx_matgdd', readParams)
         .on('click', '#wx_csv', downloadDaily)
         .on('click', '#wx_cov_csv', downloadSeasonCov)
         .on('click', '#wx_trials_csv', downloadTrials)

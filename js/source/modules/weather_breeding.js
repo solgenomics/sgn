@@ -6,9 +6,10 @@
  *                  accumulated rain / ET0
  *   summarize()    the season indicators (rain, ET0, water balance,
  *                  degree-days, heat / frost days, dry spells, coverage)
- *   cropStages()   crop stages from planting, as proportions of the
- *                  season's degree-days (or days when there is no
- *                  temperature), with the stress of each stage
+ *   cropStages()   crop stages from planting, at fixed degree-day
+ *                  thresholds (shares of the degree-days to maturity),
+ *                  with the stress of each stage; stages not reached by
+ *                  the end of the period are left out
  *   stressDays()   the day-by-day stress calendar
  *   verdicts()     plain-language findings for the breeder
  *   covariates()   one row of environmental covariates (trials, years,
@@ -17,22 +18,27 @@
  * Author: Chris Simoes
  */
 
-// Stages as proportions of the season (planting -> end), the critical one flagged.
-// Defaults from crop physiology; real dates should come from phenotyped flowering.
+// Stages end at shares of the degree-days from planting to maturity (gdd, degree C days
+// at the crop's base and upper limit), the critical one flagged. gdd is the typical
+// thermal time of a medium-cycle cultivar; it is a setting ('Degree-days to maturity'),
+// as cultivars differ. Maize uses the reference RM instead (black layer, rmToGddF).
+// Crops without a typical thermal time from planting (long or perennial cycles) need
+// the setting. The generic crop has no thermal time: its thirds are of the period.
+// Real dates should come from phenotyped flowering.
 export const CROPS = [
     { v: '', label: 'Generic crop', base: 10, cap: 30, stages: [['Early', 0.33], ['Middle', 0.66, 1], ['Late', 1]] },
     { v: 'maize', label: 'Maize', base: 10, cap: 30, stages: [['Emergence', 0.06], ['Vegetative', 0.45], ['Flowering', 0.58, 1], ['Grain filling', 0.92], ['Maturity', 1]] },
-    { v: 'sorghum', label: 'Sorghum', base: 10, cap: 35, stages: [['Emergence', 0.06], ['Vegetative', 0.45], ['Flowering', 0.6, 1], ['Grain filling', 0.92], ['Maturity', 1]] },
-    { v: 'rice', label: 'Rice', base: 10, cap: 35, stages: [['Establishment', 0.1], ['Tillering', 0.4], ['Panicle and flowering', 0.62, 1], ['Grain filling', 0.92], ['Maturity', 1]] },
-    { v: 'wheat', label: 'Wheat', base: 0, cap: 30, stages: [['Emergence', 0.08], ['Tillering and stem', 0.48], ['Heading and flowering', 0.62, 1], ['Grain filling', 0.92], ['Maturity', 1]] },
-    { v: 'soybean', label: 'Soybean', base: 10, cap: 30, stages: [['Emergence', 0.07], ['Vegetative', 0.35], ['Flowering and pod set', 0.6, 1], ['Seed filling', 0.92], ['Maturity', 1]] },
-    { v: 'bean', label: 'Common bean', base: 10, cap: 30, stages: [['Emergence', 0.1], ['Vegetative', 0.38], ['Flowering', 0.58, 1], ['Pod filling', 0.9], ['Maturity', 1]] },
-    { v: 'cotton', label: 'Cotton', base: 15.6, cap: 32, stages: [['Emergence', 0.06], ['Vegetative', 0.33], ['Flowering and boll set', 0.7, 1], ['Boll opening', 1]] },
-    { v: 'potato', label: 'Potato', base: 7, cap: 30, stages: [['Emergence', 0.15], ['Vegetative', 0.3], ['Tuber initiation', 0.45, 1], ['Tuber bulking', 0.9], ['Maturity', 1]] },
+    { v: 'sorghum', label: 'Sorghum', gdd: 1400, base: 10, cap: 35, stages: [['Emergence', 0.06], ['Vegetative', 0.45], ['Flowering', 0.6, 1], ['Grain filling', 0.92], ['Maturity', 1]] },
+    { v: 'rice', label: 'Rice', gdd: 1800, base: 10, cap: 35, stages: [['Establishment', 0.1], ['Tillering', 0.4], ['Panicle and flowering', 0.62, 1], ['Grain filling', 0.92], ['Maturity', 1]] },
+    { v: 'wheat', label: 'Wheat', gdd: 1800, base: 0, cap: 30, stages: [['Emergence', 0.08], ['Tillering and stem', 0.48], ['Heading and flowering', 0.62, 1], ['Grain filling', 0.92], ['Maturity', 1]] },
+    { v: 'soybean', label: 'Soybean', gdd: 1350, base: 10, cap: 30, stages: [['Emergence', 0.07], ['Vegetative', 0.35], ['Flowering and pod set', 0.6, 1], ['Seed filling', 0.92], ['Maturity', 1]] },
+    { v: 'bean', label: 'Common bean', gdd: 1000, base: 10, cap: 30, stages: [['Emergence', 0.1], ['Vegetative', 0.38], ['Flowering', 0.58, 1], ['Pod filling', 0.9], ['Maturity', 1]] },
+    { v: 'cotton', label: 'Cotton', gdd: 1200, base: 15.6, cap: 32, stages: [['Emergence', 0.06], ['Vegetative', 0.33], ['Flowering and boll set', 0.7, 1], ['Boll opening', 1]] },
+    { v: 'potato', label: 'Potato', gdd: 1400, base: 7, cap: 30, stages: [['Emergence', 0.15], ['Vegetative', 0.3], ['Tuber initiation', 0.45, 1], ['Tuber bulking', 0.9], ['Maturity', 1]] },
     { v: 'cassava', label: 'Cassava', base: 12, cap: 35, stages: [['Establishment', 0.1], ['Canopy development', 0.35, 1], ['Root bulking', 0.85], ['Maturation', 1]] },
-    { v: 'sweetpotato', label: 'Sweet potato', base: 10, cap: 35, stages: [['Establishment', 0.12], ['Vine development', 0.35, 1], ['Root bulking', 0.9], ['Maturity', 1]] },
+    { v: 'sweetpotato', label: 'Sweet potato', gdd: 1800, base: 10, cap: 35, stages: [['Establishment', 0.12], ['Vine development', 0.35, 1], ['Root bulking', 0.9], ['Maturity', 1]] },
     { v: 'sugarcane', label: 'Sugarcane', base: 18, cap: 35, stages: [['Germination', 0.1], ['Tillering', 0.3, 1], ['Grand growth', 0.8], ['Ripening', 1]] },
-    { v: 'tomato', label: 'Tomato', base: 10, cap: 30, stages: [['Establishment', 0.12], ['Vegetative', 0.3], ['Flowering and fruit set', 0.55, 1], ['Fruit development', 0.9], ['Harvest', 1]] },
+    { v: 'tomato', label: 'Tomato', gdd: 1200, base: 10, cap: 30, stages: [['Establishment', 0.12], ['Vegetative', 0.3], ['Flowering and fruit set', 0.55, 1], ['Fruit development', 0.9], ['Harvest', 1]] },
     { v: 'banana', label: 'Banana / plantain', base: 14, cap: 35, stages: [['Establishment', 0.15], ['Vegetative', 0.6], ['Flowering', 0.75, 1], ['Bunch filling', 1]] },
     { v: 'coffee', label: 'Coffee', base: 10, cap: 34, stages: [['Early', 0.33], ['Flowering and fruit set', 0.66, 1], ['Fruit filling', 1]] },
 ];
@@ -59,7 +65,7 @@ export function inUnit(key, v) {
     return v;
 }
 
-export const DEFAULTS = { base: 10, cap: 30, heat: 35, frost: 0, dry: 10, heavy: 50, kill: -2, rm100: 2450, rmDay: 25, silk: 50, rmRef: 110 };
+export const DEFAULTS = { base: 10, cap: 30, heat: 35, frost: 0, dry: 10, heavy: 50, kill: -2, rm100: 2450, rmDay: 25, silk: 50, rmRef: 110, matGdd: null };
 
 // ---------------------------------------------------------------- maize relative maturity (RM / CRM)
 // GDD in degrees F (base 50 F, cap 86 F) = 1.8 x GDD in degrees C (base 10 C, cap 30 C).
@@ -217,25 +223,62 @@ export function summarize(days, rainReported, p) {
     };
 }
 
-// crop stages from planting, as proportions of the season's degree-days (days without temperature)
+// degree-days (C) from planting to maturity: the setting, else the crop's typical value;
+// maize: black layer of the reference RM. null when the crop has none.
+export function maturityGdd(cropKey, p) {
+    const crop = CROPS.find(c => c.v === (cropKey || '')) || CROPS[0];
+    if (!crop.v) return null;
+    if (crop.v === 'maize') return rmToGddF(p.rmRef, p) / 1.8;
+    const x = num(p.matGdd);
+    return x !== null && x > 0 ? x : crop.gdd || null;
+}
+
+// Crop stages from planting. A stage ends when the degree-days since planting reach its share
+// of the degree-days to maturity (maturityGdd), so a season cut short (a trial planted 10 days
+// ago, a period that ends before harvest) only has the stages reached so far, the last one
+// 'complete: false'; days after maturity are in no stage. Without temperature on >= 60% of
+// the days there is no thermal time and no stage. The generic crop: thirds of the period.
+// The array also carries mode ('thermal', 'period' or 'period-days'), need (degree-days to
+// maturity), missing ('maturity' or 'temperature' when there are no stages), notReached
+// (names of the stages not reached) and afterMaturity (days after maturity).
 export function cropStages(days, rainReported, p, cropKey) {
     const crop = CROPS.find(c => c.v === (cropKey || '')) || CROPS[0];
-    if (!days.length) return [];
-    const total = days[days.length - 1].gddCum;
-    const byGdd = total > 0 && days.filter(d => d.gdd !== null).length >= days.length * 0.6;
+    const meta = (arr, o) => Object.assign(arr, { mode: null, need: null, missing: null, notReached: [], afterMaturity: 0 }, o);
+    if (!days.length) return meta([], {});
+    const hasTemp = days.filter(d => d.gdd !== null && d.gdd !== undefined).length >= days.length * 0.6;
+    let pos, mode, need = null;
+    if (!crop.v) {
+        const total = days[days.length - 1].gddCum;
+        const byGdd = hasTemp && total > 0;
+        mode = byGdd ? 'period' : 'period-days';
+        pos = (d, i) => (byGdd ? d.gddCum / total : (i + 1) / days.length);
+    }
+    else {
+        need = maturityGdd(crop.v, p);
+        if (!need) return meta([], { missing: 'maturity' });
+        if (!hasTemp) return meta([], { need, missing: 'temperature' });
+        mode = 'thermal';
+        pos = d => d.gddCum / need;
+    }
     // each day goes to the first stage whose upper limit it has not passed
     const stageOf = days.map((d, i) => {
-        const x = byGdd ? d.gddCum / total : (i + 1) / days.length;
-        const k = crop.stages.findIndex(st => x <= st[1] + 1e-9);
-        return k < 0 ? crop.stages.length - 1 : k;
+        const k = crop.stages.findIndex(st => pos(d, i) <= st[1] + 1e-9);
+        return k < 0 ? (mode === 'thermal' ? -1 : crop.stages.length - 1) : k;
     });
-    return crop.stages.map(([name, , critical], k) => {
+    const reached = pos(days[days.length - 1], days.length - 1);
+    const out = crop.stages.map(([name, upper, critical], k) => {
         const part = days.filter((d, i) => stageOf[i] === k);
         const s = summarize(part, rainReported, p);
-        const st = { name, critical: !!critical, start: part.length ? part[0].date : null, end: part.length ? part[part.length - 1].date : null, days: part, s, byGdd };
+        const st = { name, critical: !!critical, start: part.length ? part[0].date : null, end: part.length ? part[part.length - 1].date : null, days: part, s,
+            complete: mode !== 'thermal' || reached >= upper - 1e-9, byGdd: mode !== 'period-days' };
         st.issues = stageIssues(s, p);
         return st;
-    }).filter(st => st.days.length);
+    });
+    return meta(out.filter(st => st.days.length), {
+        mode, need,
+        notReached: out.filter(st => !st.days.length).map(st => st.name),
+        afterMaturity: stageOf.filter(k => k < 0).length,
+    });
 }
 
 // stress found in a stage (or a season), most serious first
@@ -296,13 +339,16 @@ export function verdicts(stages, season, p) {
 export function covariates(days, rainReported, p, cropKey) {
     const s = summarize(days, rainReported, p);
     const stages = cropStages(days, rainReported, p, cropKey);
-    const crit = stages.find(st => st.critical);
+    // the critical stage only when the season went through all of it
+    const crit = stages.find(st => st.critical && st.complete);
+    const lastSt = stages[stages.length - 1];
     return {
         days: s.days, coverage: s.coverage,
         rain: s.rain, rainy_days: s.rainyDays, longest_dry_spell: s.dry ? s.dry.days : null,
         et0: s.et0, water_balance: s.balance, gdd: s.gdd,
         tmax_mean: s.tmax, tmin_mean: s.tmin, tmax_abs: s.absMax, tmin_abs: s.absMin,
         heat_days: s.heat, frost_days: s.frost, heavy_rain_days: s.heavy,
+        stage_reached: lastSt ? lastSt.name + (lastSt.complete ? '' : ' (in progress)') : null,
         critical_stage: crit ? crit.name : null,
         critical_start: crit ? crit.start : null, critical_end: crit ? crit.end : null,
         critical_rain: crit ? crit.s.rain : null, critical_et0: crit ? crit.s.et0 : null,
@@ -325,7 +371,7 @@ export function covariateColumns() {
         ['longest_dry_spell', 'Longest dry spell (days)'], ['et0', 'ET0 (mm)'], ['water_balance', 'Water balance (mm)'],
         ['gdd', 'Degree-days (' + ddUnit() + ')'], ['tmax_mean', 'Mean max (' + t + ')'], ['tmin_mean', 'Mean min (' + t + ')'], ['tmax_abs', 'Highest (' + t + ')'],
         ['tmin_abs', 'Lowest (' + t + ')'], ['heat_days', 'Heat days'], ['frost_days', 'Frost days'], ['heavy_rain_days', 'Heavy-rain days'],
-        ['critical_stage', 'Critical stage'], ['critical_start', 'Critical from'], ['critical_end', 'Critical to'],
+        ['stage_reached', 'Last stage reached'], ['critical_stage', 'Critical stage'], ['critical_start', 'Critical from'], ['critical_end', 'Critical to'],
         ['critical_rain', 'Critical rain (mm)'], ['critical_et0', 'Critical ET0 (mm)'], ['critical_balance', 'Critical balance (mm)'],
         ['critical_heat_days', 'Critical heat days'], ['critical_tmax_mean', 'Critical mean max (' + t + ')'],
         ['gdd_f', 'GDD (°F, 50/86)'], ['max_rm', 'Max maize RM (black layer, frost-limited)'], ['rm_season_end', 'RM season end'], ['rm_end_reason', 'RM season end reason'],

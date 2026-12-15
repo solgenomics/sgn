@@ -16,7 +16,7 @@ CXGN::Weather::Local - weather data that users upload from their own stations
   });
   die join("\n", @{$parsed->{errors}}) if @{$parsed->{errors}};
 
-  # store it: new days are added, days already stored are replaced
+  # store it: new days are added, days already stored are updated (values the file lacks are kept)
   my $res = $local->store($parsed, { sp_person_id => $id, archived_file => $path });
 
   # stations within a range, in the format of CXGN::Weather::nearby_stations
@@ -447,7 +447,13 @@ sub new_stations {
 
 Stores the stations of parse_file(). A station is found by location and name
 (created when new; its position is updated when the file gives one). Days
-already stored are replaced. Options: sp_person_id, archived_file. Returns
+already stored are updated: each value the file gives replaces the stored one,
+a value the file does not give (an empty cell or a column it lacks) keeps the
+stored one, so a rain-only file does not erase the temperature of those days
+(a stored mean temperature is dropped when the file gives a new max and min
+without a mean: it is then computed from them when read).
+A day stays complete only if every value it keeps comes from complete
+records. Options: sp_person_id, archived_file. Returns
 { stations => [ { id, name, location_id, location_name, inserted, replaced, first, last } ] }.
 
 =cut
@@ -472,12 +478,22 @@ sub store {
                     VALUES (?, ?, ?, ?, ?, ?) RETURNING local_weather_station_id', undef,
                     $st->{location}{id}, $st->{name}, $st->{lat}, $st->{lon}, $st->{elev}, $opt->{sp_person_id});
             }
-            my $h = $dbh->prepare('INSERT INTO local_weather_daily (local_weather_station_id, obs_date, tmax, tmin, tmean, rain, rh, wind, radiation,
+            my $h = $dbh->prepare('INSERT INTO local_weather_daily AS d (local_weather_station_id, obs_date, tmax, tmin, tmean, rain, rh, wind, radiation,
                     n_records, complete, archived_file, sp_person_id, upload_date)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())
-                ON CONFLICT (local_weather_station_id, obs_date) DO UPDATE SET tmax = EXCLUDED.tmax, tmin = EXCLUDED.tmin, tmean = EXCLUDED.tmean,
-                    rain = EXCLUDED.rain, rh = EXCLUDED.rh, wind = EXCLUDED.wind, radiation = EXCLUDED.radiation, n_records = EXCLUDED.n_records,
-                    complete = EXCLUDED.complete, archived_file = EXCLUDED.archived_file, sp_person_id = EXCLUDED.sp_person_id, upload_date = now()
+                ON CONFLICT (local_weather_station_id, obs_date) DO UPDATE SET
+                    tmax = COALESCE(EXCLUDED.tmax, d.tmax), tmin = COALESCE(EXCLUDED.tmin, d.tmin),
+                    tmean = CASE WHEN EXCLUDED.tmean IS NULL AND EXCLUDED.tmax IS NOT NULL AND EXCLUDED.tmin IS NOT NULL
+                        THEN NULL ELSE COALESCE(EXCLUDED.tmean, d.tmean) END,
+                    rain = COALESCE(EXCLUDED.rain, d.rain), rh = COALESCE(EXCLUDED.rh, d.rh),
+                    wind = COALESCE(EXCLUDED.wind, d.wind), radiation = COALESCE(EXCLUDED.radiation, d.radiation),
+                    n_records = COALESCE(EXCLUDED.n_records, d.n_records),
+                    complete = CASE WHEN (EXCLUDED.tmax IS NOT NULL OR d.tmax IS NULL) AND (EXCLUDED.tmin IS NOT NULL OR d.tmin IS NULL)
+                            AND (EXCLUDED.tmean IS NOT NULL OR d.tmean IS NULL OR (EXCLUDED.tmax IS NOT NULL AND EXCLUDED.tmin IS NOT NULL))
+                            AND (EXCLUDED.rain IS NOT NULL OR d.rain IS NULL) AND (EXCLUDED.rh IS NOT NULL OR d.rh IS NULL)
+                            AND (EXCLUDED.wind IS NOT NULL OR d.wind IS NULL) AND (EXCLUDED.radiation IS NOT NULL OR d.radiation IS NULL)
+                        THEN EXCLUDED.complete ELSE EXCLUDED.complete AND d.complete END,
+                    archived_file = EXCLUDED.archived_file, sp_person_id = EXCLUDED.sp_person_id, upload_date = now()
                 RETURNING (xmax = 0)');
             my ($ins, $rep) = (0, 0);
             my @dates = sort keys %{$st->{days}};

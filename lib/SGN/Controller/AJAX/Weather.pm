@@ -501,7 +501,8 @@ station_name required in every row), location_id and station_name
 check the file and say what would be stored, without storing it). Needs one
 of the roles of weather_station_role. The stations must exist (curators add
 them with upload_stations). Nothing is stored when the file has an error.
-Days already stored for a station are replaced.
+Days already stored for a station are updated: the values the file gives
+replace the stored ones, the values it does not give are kept.
 
 =cut
 

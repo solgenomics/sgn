@@ -321,6 +321,7 @@ Chris Simoes
             <label>Frost at or below <input type="number" class="form-control input-sm" id="wx_frost" step="0.5" /> <span class="wx-tunit">&deg;C</span></label>
             <label>Dry spell from <input type="number" class="form-control input-sm" id="wx_dry" step="1" min="2" /> days</label>
             <label>Heavy rain from <input type="number" class="form-control input-sm" id="wx_heavy" step="5" /> mm</label>
+            <label class="wx-mat-param" title="Degree-days from planting to maturity of your cultivar: the crop stages end at fixed shares of it. Empty = a typical medium-cycle cultivar.">Degree-days to maturity <input type="number" class="form-control input-sm" id="wx_matgdd" step="50" min="0" style="width:80px" /> <span class="wx-ddunit">&deg;C&middot;d</span></label>
           </div>
           <div class="wx-params wx-rm-params" style="display:none">
             <b class="wx-small">Maize RM</b>
@@ -378,7 +379,7 @@ Chris Simoes
 
             <div class="wx-card">
               <h4><span class="glyphicon glyphicon-tasks"></span> Crop stages and stress days</h4>
-              <p>Stages are estimated by dividing the degree-days from planting to the end of the period in proportions typical of the crop. For maize, flowering (the critical stage) is 45&ndash;58% of the season's GDD. Without temperature data, days are used instead of GDD. When the trial has real flowering dates, use those.</p>
+              <p>Each stage ends when the degree-days since planting reach a fixed share of the degree-days to maturity of the crop (a typical medium-cycle cultivar, or your setting <b>Degree-days to maturity</b>; for maize, the black layer of the reference RM). For maize, flowering (the critical stage) is 45&ndash;58% of it. A season that ends early, such as a trial planted a few days ago, only shows the stages reached so far; the critical-stage covariates are left empty until the critical stage is over. Stages need temperature data. The generic crop has no crop stages: its thirds are of the period. When the trial has real flowering dates, use those.</p>
               <ul>
                 <li><b>Heat day</b>: maximum &ge; <b data-c="heat"></b>.</li>
                 <li><b>Frost day</b>: minimum &le; <b data-c="frost"></b>.</li>
