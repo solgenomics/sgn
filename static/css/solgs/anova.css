@@ -72,10 +72,10 @@
     background-color:#efefef;
 }
 
-/* The stargazer ANOVA table: as wide as its content, one line per cell,
-   the source of variation on the left and the numbers right-aligned. */
+/* The stargazer ANOVA table: the full width of its container, one line per
+   cell, the source of variation on the left and the numbers right-aligned. */
 #anova_table table {
-  width: auto;
+  width: 100%;
   border-collapse: collapse;
 }
 
