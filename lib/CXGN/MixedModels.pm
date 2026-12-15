@@ -180,21 +180,12 @@ sub generate_model {
     }
 
 
-    my $formatted_random_factors = "";
-#    if ($random_factors_random_slope) {
-#	$formatted_random_factors = " (1 + $random_factors->[0] | $random_factors->[1]) ";
-#
-#    }
- #   else {
     foreach my $rf (@$random_factors) {
 	if ($rf) {
-	    $formatted_random_factors .= "(1|$rf)" ;
-	    print STDERR " formatted random factor now $formatted_random_factors\n";
-	    push @addends, $formatted_random_factors;
+	    push @addends, "(1|$rf)";
 	}
     }
-    
-    #}
+
     $model .= join(" + ", @addends);
 
     return ($model, $error);
