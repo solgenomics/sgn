@@ -160,9 +160,16 @@ for (trait in traits) {
                                       ' to ', signif(lsd[['max']], 4), ' by pair')
                 }
 
+                # "p < 0.001" below 0.001, as in the ANOVA table, else "p = 0.00329".
+                pText <- if (comparison$pValue < 0.001) {
+                    'p < 0.001'
+                } else {
+                    paste0('p = ', format.pval(comparison$pValue, digits = 3))
+                }
+
                 meansSummary <- paste0("Fisher's LSD (", comparison$alpha, "): ", lsdText,
                                        ", df = ", signif(comparison$df, 4),
-                                       ", F test p = ", format.pval(comparison$pValue, digits = 3), ".")
+                                       ", F test ", pText, ".")
                 if (!is.null(comparison$note)) {
                     meansSummary <- paste(meansSummary, comparison$note)
                 }

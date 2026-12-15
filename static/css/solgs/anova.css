@@ -72,17 +72,27 @@
     background-color:#efefef;
 }
 
-#anova_table table td{
-  border: none;
-  padding-left: 1em;
-  padding-right: 1em;
-  min-width: 50%;
-  margin-left: auto;
-  margin-right: auto;
-  margin-top: 1em;
-  margin-bottom: 1em;
+/* The stargazer ANOVA table: as wide as its content, one line per cell,
+   the source of variation on the left and the numbers right-aligned. */
+#anova_table table {
+  width: auto;
+  border-collapse: collapse;
+}
+
+#anova_table table caption {
   text-align: left;
- 
+  padding-bottom: 0.5em;
+}
+
+#anova_table table td {
+  border: none;
+  padding: 0.3em 1em;
+  white-space: nowrap;
+  text-align: right;
+}
+
+#anova_table table td:first-child {
+  text-align: left;
 }
 
 #anova_table {
