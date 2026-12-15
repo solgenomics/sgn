@@ -147,7 +147,7 @@ function handleSubmit() {
           }
         },
         error: function(response) {
-          alert( 'An Error occured while storing vectors.');
+          alert( 'An Error occurred while storing vectors.');
         }
     });
 }

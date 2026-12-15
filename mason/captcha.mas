@@ -20,7 +20,7 @@
     </div>
 </noscript>
 
-<div id="sgn-captcha" style="display: none; max-width: 400px; min-height: 250px; margin: 15px auto; text-align: center;">
+<div id="sgn-captcha" data-goto-url="<% $goto_url |h %>" style="display: none; max-width: 400px; min-height: 250px; margin: 15px auto; text-align: center;">
     <p id="sgn-captcha-status">Verifying your request...</p>
     <progress id="sgn-captcha-loader" max="100" value="0"></progress>
 </div>
@@ -31,6 +31,7 @@
     const container = document.getElementById("sgn-captcha");
     const status = document.getElementById("sgn-captcha-status");
     const loader = document.getElementById("sgn-captcha-loader");
+    const goto_url = container.getAttribute("data-goto-url");
 
     // reset the display
     container.style.display = "block";
@@ -62,9 +63,13 @@
                     loader.style.display = "none";
                 }
                 else {
-                    status.innerHTML = "<strong>Saved verification token!</strong><br />You should now be redirected to <a href='<% $goto_url %>'><% $goto_url %></a>";
+                    status.innerHTML = "<strong>Saved verification token!</strong><br />You should now be redirected to ";
+                    const link = document.createElement("a");
+                    link.href = goto_url;
+                    link.textContent = goto_url;
+                    status.appendChild(link);
                     loader.style.display = "none";
-                    const url = new URL("<% $goto_url %>", `${window.location.protocol}//${window.location.host}`);
+                    const url = new URL(goto_url, `${window.location.protocol}//${window.location.host}`);
                     if ( !url.searchParams.has("captcha") ) {
                         url.searchParams.append("captcha", "passed");
                         url.searchParams.delete("captcha-token");
