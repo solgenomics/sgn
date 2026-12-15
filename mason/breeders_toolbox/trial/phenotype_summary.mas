@@ -96,6 +96,9 @@ input[type="text"] {
 % }
         </div>
     </form>
+% if ($c->config->{exclude_phenotype_outliers}) {
+    <p class="help-block" id="pheno_summary_outlier_note"><span class="glyphicon glyphicon-info-sign"></span> Values marked as outliers are left out of this table and the trait plot, as in downloads of this trial.</p>
+% }
     <br>
     <div style="display:flex; align-items:center; white-space:nowrap; width:70%; margin-center: auto;">
         <label for="summary_phenotype_slider_range" style="margin-right: 10px;">Choose Date Range:</label>

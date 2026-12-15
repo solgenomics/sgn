@@ -345,6 +345,20 @@ sub traits_assayed : Chained('trial') PathPart('traits_assayed') Args(0) {
     $c->stash->{rest} = { traits_assayed => \@traits_assayed };
 }
 
+# Whether the trial page (phenotype summary table and trait plot) leaves out
+# values marked as outliers (phenotypeprop 'phenotype_outlier'). It follows
+# exclude_phenotype_outliers in sgn.conf, as downloads and the analysis tools
+# do, so the page and a download of the trial give the same averages. The page
+# sends no parameter; a request may still say exclude_outliers=0 or 1 (used by
+# the tests, which cannot change the server's configuration).
+#
+sub _exclude_outliers {
+    my $c = shift;
+    my $param = $c->req->param('exclude_outliers');
+    return $param ? 1 : 0 if defined($param) && $param =~ m/^[01]$/;
+    return $c->config->{exclude_phenotype_outliers} ? 1 : 0;
+}
+
 sub trait_phenotypes : Chained('trial') PathPart('trait_phenotypes') Args(0) {
     my $self = shift;
     my $c = shift;
@@ -379,6 +393,7 @@ sub trait_phenotypes : Chained('trial') PathPart('trait_phenotypes') Args(0) {
 	    start_date => $start_date,
 	    end_date => $end_date,
 	    include_dateless_items => $include_dateless_items,
+        exclude_phenotype_outlier => _exclude_outliers($c),
     );
 
     my @data = $phenotypes_search->get_phenotype_matrix();
@@ -538,6 +553,17 @@ sub phenotype_summary : Chained('trial') PathPart('phenotypes') Args(0) {
 
     # print STDERR "date params : $date_params\n";
 
+    # values marked as outliers are left out when the site excludes them (see _exclude_outliers)
+    my $outlier_params = "";
+    my @outlier_placeholders = ();
+    if (_exclude_outliers($c)) {
+        my $outlier_type = SGN::Model::Cvterm->get_cvterm_row($schema, 'phenotype_outlier', 'phenotype_property');
+        if ($outlier_type) {    # without the term nothing can be marked
+            $outlier_params = " AND NOT EXISTS (SELECT 1 FROM phenotypeprop AS outlier_mark WHERE outlier_mark.phenotype_id = phenotype.phenotype_id AND outlier_mark.type_id = ?) ";
+            @outlier_placeholders = ($outlier_type->cvterm_id());
+        }
+    }
+
     # When the results are grouped, the denominator of the percent missing
     # calculation has to be the number of observation units in the group, not
     # the number of observation units in the whole trial. This matters most for
@@ -634,6 +660,7 @@ sub phenotype_summary : Chained('trial') PathPart('phenotypes') Args(0) {
         AND accession.type_id           = ?
         AND db.name NOT LIKE '\%TREATMENT\%'
         $date_params
+        $outlier_params
         GROUP BY trait, cvterm.cvterm_id $group_by_additional $treatment_group_by
         ORDER BY cvterm.name ASC
         $order_by_additional ";
@@ -644,7 +671,7 @@ sub phenotype_summary : Chained('trial') PathPart('phenotypes') Args(0) {
 
     # print STDERR "TRIAL ID = ".$c->stash->{trial_id}." REGEX: $numeric_regex REL_TYPE_ID $rel_type_id STOCK TYPE ID $stock_type_id DATE PLACE HOLDERS: ".join(", ", @date_placeholders)."\n";
 
-    $h1->execute($c->stash->{trial_id}, $numeric_regex, $rel_type_id, $stock_type_id, $trial_stock_type_id, @date_placeholders);
+    $h1->execute($c->stash->{trial_id}, $numeric_regex, $rel_type_id, $stock_type_id, $trial_stock_type_id, @date_placeholders, @outlier_placeholders);
 
     my @phenotype_data;
     my %numeric_trait_ids;
@@ -737,6 +764,7 @@ sub phenotype_summary : Chained('trial') PathPart('phenotypes') Args(0) {
         AND accession.type_id           = ?
         AND db.name NOT LIKE '\%TREATMENT\%'
         $date_params
+        $outlier_params
         $exclude_numeric_trait_ids
         GROUP BY trait, cvterm.cvterm_id $group_by_additional $treatment_group_by
         ORDER BY cvterm.name ASC
@@ -746,7 +774,7 @@ sub phenotype_summary : Chained('trial') PathPart('phenotypes') Args(0) {
 
     my $h = $dbh->prepare($q);
 
-    $h->execute($c->stash->{trial_id}, $rel_type_id, $stock_type_id, $trial_stock_type_id, @date_placeholders);
+    $h->execute($c->stash->{trial_id}, $rel_type_id, $stock_type_id, $trial_stock_type_id, @date_placeholders, @outlier_placeholders);
 
     while (my @row = $h->fetchrow_array()) {
 
