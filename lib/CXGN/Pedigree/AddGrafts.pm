@@ -60,6 +60,7 @@ sub add_grafts {
     my $graft;
     my @errors;
     my %return_errors;
+    my $error;
     
     my $coderef = sub {
         #print STDERR "Getting cvterms...\n";
@@ -78,7 +79,17 @@ sub add_grafts {
 	    my $graft_row = $schema->resultset('Stock::Stock')->find( { uniquename => $graft });
 
 	    if ($graft_row) {
-		push @errors, "The name for the graft $graft already exists in the database, not storing.\n";
+		my %links = map { $_->type_id().':'.$_->subject_id() => 1 } $schema->resultset('Stock::StockRelationship')->search({
+		    object_id => $graft_row->stock_id(),
+		    type_id => { -in => [ $scion_of_cvterm->cvterm_id(), $rootstock_of_cvterm->cvterm_id() ] },
+		})->all();
+		my $same_graft = keys(%links) == 2
+		    && $links{$scion_of_cvterm->cvterm_id().':'.$scion_row->stock_id()}
+		    && $links{$rootstock_of_cvterm->cvterm_id().':'.$rootstock_row->stock_id()};
+		if (!$same_graft) {
+		    $error = "The name $graft is already used by a stock that is not this graft.";
+		    return;
+		}
 	    }
 	    else {
 	        $graft_row = $self->schema->resultset('Stock::Stock')->create(
@@ -105,10 +116,10 @@ sub add_grafts {
 	}
 	else {
 	    if (!$scion_row) {
-		die "The scion ".$self->scion()." does not exist in the database.";
+		$error = "The scion ".$self->scion()." does not exist in the database.";
 	    }
-	    if (!$rootstock_row) {
-		die "The rootstock ".$self->rootstock()." does not exist in the database.";
+	    elsif (!$rootstock_row) {
+		$error = "The rootstock ".$self->rootstock()." does not exist in the database.";
 	    }
 	}
 
@@ -124,8 +135,12 @@ sub add_grafts {
         $transaction_error =  $_;
     };
 
+    if ($error) {
+        $return_errors{error} = $error;
+        return { errors => \%return_errors };
+    }
     if ($transaction_error) {
-        $return_errors{error} = "Transaction error creating pedigrees: $transaction_error";
+        $return_errors{error} = "Could not create graft.";
         print STDERR "Transaction error creating pedigrees: $transaction_error\n";
         return { errors => \%return_errors };
     }
