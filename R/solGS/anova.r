@@ -147,6 +147,10 @@ for (trait in traits) {
                 meansTable$SE   <- signif(meansTable$SE, 4)
                 names(meansTable)[names(meansTable) == 'mean'] <- paste0(trait, '_mean')
 
+                if (all(is.na(meansTable$group))) {
+                    meansTable$group <- NULL
+                }
+
                 fwrite(meansTable,
                        file  = meansComparisonFile,
                        sep   = "\t",
@@ -160,7 +164,6 @@ for (trait in traits) {
                                       ' to ', signif(lsd[['max']], 4), ' by pair')
                 }
 
-                # "p < 0.001" below 0.001, as in the ANOVA table, else "p = 0.00329".
                 pText <- if (comparison$pValue < 0.001) {
                     'p < 0.001'
                 } else {
