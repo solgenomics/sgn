@@ -556,12 +556,15 @@ sub upload :Path('/ajax/weather/upload') Args(0) {
 sub _archive {
     my ($c, $upload, $dir) = @_;
     my $user = $c->user->get_object;
+    # archive() also records the file in metadata.md_files: it returns (file_id, path)
     return try {
-        CXGN::UploadFile->new({
+        my ($file_id, $path) = CXGN::UploadFile->new({
             tempfile => $upload->tempname, subdirectory => $dir, archive_path => $c->config->{archive_path},
             archive_filename => $upload->filename, timestamp => strftime('%Y-%m-%d_%H:%M:%S', localtime), user_id => $user->get_sp_person_id,
-            user_role => $c->user->check_roles('curator') ? 'curator' : 'submitter',
+            user_role => $c->user->check_roles('curator') ? 'curator' : 'submitter', file_type => $dir,
+            metadata_schema => $c->dbic_schema('CXGN::Metadata::Schema'),
         })->archive();
+        $path;
     } catch { undef };
 }
 
