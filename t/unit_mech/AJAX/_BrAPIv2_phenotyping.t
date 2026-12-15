@@ -12,6 +12,7 @@ use DateTime;
 use Spreadsheet::WriteExcel;
 use Spreadsheet::Read;
 use CXGN::Dataset;
+use CXGN::UploadFile;
 use CXGN::Phenotypes::ParseUpload;
 use CXGN::Phenotypes::StorePhenotypes;
 
@@ -584,7 +585,7 @@ my $rs = $f->bcs_schema()->resultset('Stock::Stock')->search( undef, { columns =
 my $row = $rs->next();
 
 my $plant_id = $row->stock_id();
-my $expected = {'metadata' => {'pagination' => {'currentPage' => 0,'totalPages' => 1,'pageSize' => 1,'totalCount' => 1},'status' => [{'message' => 'BrAPI base call found with page=0, pageSize=10','messageType' => 'INFO'},{'message' => 'Loading CXGN::BrAPI::v2::ObservationUnits','messageType' => 'INFO'},{'messageType' => 'INFO','message' => 'Observation Units search result constructed'}],'datafiles' => []},'result' => {'data' => [ {'treatments'=>[], 'observationUnitDbId' => $plant_id, 'germplasmDbId' => '41281','crossDbId'=>undef,'crossName'=>undef,'germplasmName' => 'IITA-TMS-IBA011412', 'observationUnitPUI' => 'http://localhost:3010/stock/'. $plant_id .'/view', 'externalReferences' => [], 'trialDbId' => '165', 'studyName' => 'CASS_6Genotypes_Sampling_2015', 'observations' => [], 'seedLotName' => undef, 'observationUnitPosition' => { 'positionCoordinateYType' => 'GRID_ROW', 'positionCoordinateX' => 74, 'geoCoordinates' => undef, 'observationLevel' => { 'levelName' => 'plant', 'levelOrder' => 4, 'levelCode' => '1' }, 'entryType' => 'test', 'positionCoordinateXType' => 'GRID_COL', 'observationLevelRelationships' => [ { 'levelCode' => '1', 'levelName' => 'rep', 'levelOrder' => 0 }, { 'levelName' => 'block', 'levelOrder' => 1, 'levelCode' => '1' }, { 'levelCode' => '10', 'levelName' => 'plot', 'levelOrder' => 2 }, { 'levelName' => 'plant', 'levelOrder' => 4, 'levelCode' => '1' } ], 'positionCoordinateY' => 3 }, 'programName' => 'test', 'trialName' => 'CASS_6Genotypes_Sampling_2015', 'seedLotDbId' => undef, 'programDbId' => '134', 'studyDbId' => '165', 'locationName' => 'test_location', 'plotImageDbIds' => [], 'observationUnitName' => 'Testing Plant', 'locationDbId' => '23', 'additionalInfo' => { 'observationUnitParent' => $stock_id } } ]}};
+my $expected = {'metadata' => {'pagination' => {'currentPage' => 0,'totalPages' => 1,'pageSize' => 1,'totalCount' => 1},'status' => [{'message' => 'BrAPI base call found with page=0, pageSize=10','messageType' => 'INFO'},{'message' => 'Loading CXGN::BrAPI::v2::ObservationUnits','messageType' => 'INFO'},{'messageType' => 'INFO','message' => 'Observation Units search result constructed'}],'datafiles' => []},'result' => {'data' => [ {'treatments'=>[], 'observationUnitDbId' => $plant_id, 'germplasmDbId' => '41281','crossDbId'=>undef,'crossName'=>undef,'germplasmName' => 'IITA-TMS-IBA011412', 'observationUnitPUI' => 'http://localhost:3010/stock/'. $plant_id .'/view', 'externalReferences' => [], 'trialDbId' => '165', 'studyName' => 'CASS_6Genotypes_Sampling_2015', 'observations' => [], 'seedLotName' => undef, 'observationUnitPosition' => { 'positionCoordinateYType' => 'GRID_ROW', 'positionCoordinateX' => 74, 'geoCoordinates' => undef, 'observationLevel' => { 'levelName' => 'plant', 'levelOrder' => 4, 'levelCode' => '1' }, 'entryType' => 'test', 'positionCoordinateXType' => 'GRID_COL', 'observationLevelRelationships' => [ { 'levelCode' => '1', 'levelName' => 'rep', 'levelOrder' => 0 }, { 'levelName' => 'block', 'levelOrder' => 1, 'levelCode' => 'Block_12' }, { 'levelCode' => '10', 'levelName' => 'plot', 'levelOrder' => 2 }, { 'levelName' => 'plant', 'levelOrder' => 4, 'levelCode' => '1' } ], 'positionCoordinateY' => 3 }, 'programName' => 'test', 'trialName' => 'CASS_6Genotypes_Sampling_2015', 'seedLotDbId' => undef, 'programDbId' => '134', 'studyDbId' => '165', 'locationName' => 'test_location', 'plotImageDbIds' => [], 'observationUnitName' => 'Testing Plant', 'locationDbId' => '23', 'additionalInfo' => { 'observationUnitParent' => $stock_id } } ]}};
 
 #print STDERR "\n\n Observation Unit Expected is :  " . Dumper($expected);
 is_deeply($response, $expected, "POST observationunits test" );
@@ -648,12 +649,30 @@ for my $extension ("xls", "xlsx") {
 
     my $parser = CXGN::Phenotypes::ParseUpload->new();
     my $filename = "t/data/trial/upload_phenotypin_spreadsheet_large.$extension";
+
+    my $time = DateTime->now();
+    my $timestamp = $time->ymd()."_".$time->hms();
+
+    my $uploader = CXGN::UploadFile->new({
+        tempfile => $filename,
+        subdirectory => 'brapi_v2_phenotyping_test',
+        archive_path => '/tmp',
+        archive_filename => "upload_phenotypin_spreadsheet_large.$extension",
+        timestamp => $timestamp,
+        user_id => 41, #janedoe in fixture
+        user_role => 'curator',
+        metadata_schema => $f->metadata_schema(),
+        file_type => 'phenotyping_spreadsheet'
+    });
+    my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
+
     my $parsed_file = $parser->parse('phenotype spreadsheet', $filename, 0, 'plots', $f->bcs_schema);
     ok($parsed_file, "Check if parse parse phenotype spreadsheet works");
 
     my %phenotype_metadata;
     $phenotype_metadata{'archived_file'} = $filename;
-    $phenotype_metadata{'archived_file_type'} = "spreadsheet phenotype file";
+    $phenotype_metadata{'archived_file_id'} = $archived_file_id;
+    $phenotype_metadata{'archived_file_type'} = "phenotyping_spreadsheet";
     $phenotype_metadata{'operator'} = "janedoe";
     $phenotype_metadata{'date'} = "2016-02-17_05:15:21";
     my %parsed_data = %{$parsed_file->{'data'}};
