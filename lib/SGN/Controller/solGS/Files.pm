@@ -31,11 +31,12 @@ sub marker_effects_file {
 
     my $data_set_type = $c->stash->{data_set_type};
 
-    my   $cache_data = {key    => 'marker_effects_' . $file_id,
-                      file      => 'marker_effects_' . $file_id,
-                      stash_key => 'marker_effects_file',
-		      cache_dir => $cache_dir
-       };
+    my $cache_data = {
+        key       => 'marker_effects_' . $file_id,
+        file      => 'marker_effects_' . $file_id,
+        stash_key => 'marker_effects_file',
+        cache_dir => $cache_dir
+    };
 
     $self->cache_file($c, $cache_data);
 
@@ -56,10 +57,11 @@ sub variance_components_file {
 
     no warnings 'uninitialized';
 
-    my $cache_data = {key       => 'variance_components_' . $file_id,
-		      file      => 'variance_components_' . $file_id,
-		      stash_key => 'variance_components_file',
-		      cache_dir => $cache_dir
+    my $cache_data = {
+        key       => 'variance_components_' . $file_id,
+        file      => 'variance_components_' . $file_id,
+        stash_key => 'variance_components_file',
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -77,15 +79,16 @@ sub model_phenodata_file {
     my $cache_dir = $self->solgs_cache_dir($c, $pop_id);
 
     if ($trait_abbr) {
-	no warnings 'uninitialized';
+        no warnings 'uninitialized';
 
-	my $cache_data = {key       => 'model_phenodata_' . $id,
-			  file      => 'model_phenodata_' .  $id,
-			  stash_key => 'model_phenodata_file',
-			  cache_dir => $cache_dir
-	};
+        my $cache_data = {
+            key       => 'model_phenodata_' . $id,
+            file      => 'model_phenodata_' . $id,
+            stash_key => 'model_phenodata_file',
+            cache_dir => $cache_dir
+        };
 
-	$self->cache_file($c, $cache_data);
+        $self->cache_file($c, $cache_data);
     }
 }
 
@@ -103,10 +106,11 @@ sub model_genodata_file {
     if ($trait_abbr) {
         no warnings 'uninitialized';
 
-        my $cache_data = {key       => 'model_genodata_' . $id,
-                file      => 'model_genodata_' .  $id,
-                stash_key => 'model_genodata_file',
-                cache_dir => $cache_dir
+        my $cache_data = {
+            key       => 'model_genodata_' . $id,
+            file      => 'model_genodata_' . $id,
+            stash_key => 'model_genodata_file',
+            cache_dir => $cache_dir
         };
 
         $self->cache_file($c, $cache_data);
@@ -126,10 +130,11 @@ sub trait_raw_phenodata_file {
 
         my $cache_dir = $self->solgs_cache_dir($c, $pop_id);
 
-        my $cache_data = {key       => 'trait_raw_phenodata_' . $id,
-                file      => 'trait_raw_phenodata_' .  $id,
-                stash_key => 'trait_raw_phenodata_file',
-                cache_dir => $cache_dir
+        my $cache_data = {
+            key       => 'trait_raw_phenodata_' . $id,
+            file      => 'trait_raw_phenodata_' .  $id,
+            stash_key => 'trait_raw_phenodata_file',
+            cache_dir => $cache_dir
         };
 
         $self->cache_file($c, $cache_data);
@@ -148,11 +153,11 @@ sub model_info_file {
     my $cache_dir = $self->solgs_cache_dir($c, $pop_id);
     my $file_id  = "${trait_id}-${pop_id}-GP-${protocol_id}";
 
-    my $cache_data = { 
+    my $cache_data = {
         key       => 'model_info_file_' . $file_id,
         file      => 'model_info_file_' . $file_id,
         stash_key => 'model_info_file',
-		cache_dir => $cache_dir
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -168,11 +173,11 @@ sub filtered_training_genotype_file {
     my $file_id = "${pop_id}-GP-${protocol_id}";
     my $cache_dir = $self->solgs_cache_dir($c, $pop_id);
 
-    my $cache_data = { 
+    my $cache_data = {
         key       => 'filtered_genotype_data_' . $file_id,
         file      => 'filtered_training_genotype_data_' . $file_id,
         stash_key => 'filtered_training_genotype_file',
-		cache_dir => $cache_dir
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -191,10 +196,11 @@ sub genotype_filtering_log_file {
 
     my $cache_dir = $self->solgs_cache_dir($c, $tr_pop_id);
 
-    my $cache_data = { key       => 'genotype_filtering_log' . $file_id,
-                       file      => 'genotype_filtering_log_' . $file_id,
-                       stash_key => 'genotype_filtering_log_file',
-		       cache_dir => $cache_dir
+    my $cache_data = {
+        key       => 'genotype_filtering_log' . $file_id,
+        file      => 'genotype_filtering_log_' . $file_id,
+        stash_key => 'genotype_filtering_log_file',
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -211,11 +217,11 @@ sub filtered_selection_genotype_file {
 
     my $cache_dir = $self->solgs_cache_dir($c, $tr_pop_id);
 
-    my $cache_data = { 
+    my $cache_data = {
         key       => 'filtered_genotype_data_' . $file_id,
         file      => 'filtered_selection_genotype_data_' . $file_id,
         stash_key => 'filtered_selection_genotype_file',
-		cache_dir => $cache_dir
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -230,11 +236,11 @@ sub formatted_phenotype_file {
         
     my $cache_dir = $self->solgs_cache_dir($c, $pop_id);
 
-    my $cache_data = { 
+    my $cache_data = {
         key       => 'formatted_phenotype_data_' . $pop_id,
         file      => 'formatted_phenotype_data_' . $pop_id,
         stash_key => 'formatted_phenotype_file',
-		cache_dir => $cache_dir
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -252,21 +258,21 @@ sub phenotype_file_name {
 
     my $cache_dir = $self->solgs_cache_dir($c, $pop_id);
     if ($pop_id =~ /list/) {
-	    $cache_dir = $c->stash->{solgs_lists_dir};
+            $cache_dir = $c->stash->{solgs_lists_dir};
     } elsif ($pop_id =~ /dataset/) {
-	    $cache_dir = $c->stash->{solgs_datasets_dir};
+            $cache_dir = $c->stash->{solgs_datasets_dir};
     } 
 
-    my $cache_data = { 
+    my $cache_data = {
         key       => 'phenotype_data_' . $pop_id,
-		file      => 'phenotype_data_' . $pop_id,
-		stash_key => 'phenotype_file_name',
-		cache_dir => $cache_dir
+        file      => 'phenotype_data_' . $pop_id,
+        stash_key => 'phenotype_file_name',
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
 
-	return $c->stash->{phenotype_file_name};
+        return $c->stash->{phenotype_file_name};
 
 }
 
@@ -281,7 +287,7 @@ sub analysis_error_file {
 
     my $name = "${type}_error_${file_id}";
 
-    my $cache_data = { 
+    my $cache_data = {
         key       => $name,
         file      => $name,
         stash_key => "${type}_error_file",
@@ -305,26 +311,25 @@ sub analysis_report_file {
 
     my $file_id   = $c->stash->{file_id};
 
-    if (!$file_id) 
-    {
+    if (!$file_id) {
         my $pop_id = $c->stash->{training_pop_id} || $c->stash->{combo_pops_id};
         my $trait_abbr = $c->stash->{trait_abbr};
         my $protocol_id = $c->stash->{genotyping_protocol_id};
 
-        if ($analysis_type =~ /selection_prediction/) 
-        {     
+        if ($analysis_type =~ /selection_prediction/) {     
             $pop_id .= "_" . $c->stash->{selection_pop_id};
         }
 
         $file_id  = "${pop_id}-${trait_abbr}-GP-${protocol_id}";
     }
 
-    my	$name = "${analysis_type}_report_${file_id}";
+    my $name = "${analysis_type}_report_${file_id}";
 
-    my $cache_data = { key       => $name,
-		       file      => $name,
-		       cache_dir => $cache_dir,
-		       stash_key => "${analysis_type}_report_file",
+    my $cache_data = {
+        key       => $name,
+        file      => $name,
+        cache_dir => $cache_dir,
+        stash_key => "${analysis_type}_report_file",
     };
 
     $self->cache_file($c, $cache_data);
@@ -348,18 +353,18 @@ sub genotype_file_name {
 
     my $cache_dir = $self->solgs_cache_dir($c, $pop_id);
     if ($pop_id =~ /list/) {
-	    $cache_dir = $c->stash->{solgs_lists_dir};
+            $cache_dir = $c->stash->{solgs_lists_dir};
     } elsif ($pop_id =~ /dataset/) {
-	    $cache_dir = $c->stash->{solgs_datasets_dir};
+            $cache_dir = $c->stash->{solgs_datasets_dir};
     }
 
     my $file_id = $pop_id . '-GP-' . $protocol_id;
 
-    my $cache_data = { 
+    my $cache_data = {
         key       => 'genotype_data_' . $file_id,
-		file      => 'genotype_data_' . $file_id,
-		stash_key => 'genotype_file_name',
-		cache_dir => $cache_dir
+        file      => 'genotype_data_' . $file_id,
+        stash_key => 'genotype_file_name',
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -382,10 +387,10 @@ sub validation_file {
 
     my $cache_dir = $self->solgs_cache_dir($c, $pop_id);
     my $cache_data = {
-	key       => 'cross_validation_' . $file_id,
-	file      => 'cross_validation_' . $file_id,
-	stash_key => 'validation_file',
-	cache_dir => $cache_dir
+        key       => 'cross_validation_' . $file_id,
+        file      => 'cross_validation_' . $file_id,
+        stash_key => 'validation_file',
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -473,7 +478,7 @@ sub population_metadata_file {
         $owner_id = $list->owner;
 
     } elsif ($c->stash->{dataset_id}) {
-	    $owner_id = $c->controller('solGS::Search')->model($c)->get_dataset_owner($c->stash->{dataset_id});
+            $owner_id = $c->controller('solGS::Search')->model($c)->get_dataset_owner($c->stash->{dataset_id});
     }
 
     my $person = CXGN::People::Person->new($c->dbc()->dbh(), $owner_id);
@@ -483,7 +488,7 @@ sub population_metadata_file {
         key => "metadata_${user_id}_${file_id}",
         file => "metadata_${user_id}_${file_id}",
         stash_key => 'population_metadata_file',
-		cache_dir => $dir,
+        cache_dir => $dir,
     };
 
     $self->cache_file($c, $cache_data);
@@ -498,7 +503,7 @@ sub phenotype_metadata_file {
         key  => 'phenotype_metadata',
         file => 'phenotype_metadata',
         stash_key => 'phenotype_metadata_file',
-		cache_dir => $c->stash->{analysis_metadata_dir}
+        cache_dir => $c->stash->{analysis_metadata_dir}
     };
 
     $self->cache_file($c, $cache_data);
@@ -520,7 +525,7 @@ sub rrblup_training_gebvs_file {
         key       => 'rrblup_training_gebvs_' . $file_id,
         file      => 'rrblup_training_gebvs_' . $file_id,
         stash_key => 'rrblup_training_gebvs_file',
-		cache_dir => $cache_dir
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -542,7 +547,7 @@ sub rrblup_training_genetic_values_file {
         key       => 'rrblup_training_genetic_values_' . $file_id,
         file      => 'rrblup_training_genetic_values_' . $file_id,
         stash_key => 'rrblup_training_genetic_values_file',
-		cache_dir => $cache_dir
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -564,7 +569,7 @@ sub rrblup_combined_training_gebvs_genetic_values_file {
         key  => 'rrblup_combined_training_gebvs_genetic_values_' . $file_id,
         file => 'rrblup_combined_training_gebvs_genetic_values_' . $file_id,
         stash_key => 'rrblup_combined_training_gebvs_genetic_values_file',
-		cache_dir => $cache_dir
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -585,7 +590,7 @@ sub rrblup_selection_genetic_values_file {
         key  => 'rrblup_selection_genetic_values_' . $file_id,
         file => 'rrblup_selection_genetic_values_' . $file_id,
         stash_key => 'rrblup_selection_genetic_values_file',
-		cache_dir => $cache_dir
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -607,7 +612,7 @@ sub rrblup_combined_selection_gebvs_genetic_values_file {
         key  => 'rrblup_combined_selection_gebvs_genetic_values_' . $file_id,
         file => 'rrblup_combined_selection_gebvs_genetic_values_' . $file_id,
         stash_key => 'rrblup_combined_selection_gebvs_genetic_values_file',
-		cache_dir => $cache_dir
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -733,7 +738,7 @@ sub traits_acronym_file {
         key       => 'traits_acronym_pop' . $pop_id,
         file      => 'traits_acronym_pop_' . $pop_id,
         stash_key => 'traits_acronym_file',
-		cache_dir => $cache_dir
+        cache_dir => $cache_dir
     };
 
     $self->cache_file($c, $cache_data);
@@ -780,8 +785,8 @@ sub cache_file {
     }
     
     my $file_cache  = Cache::File->new(cache_root => $cache_dir,
-				       lock_level => Cache::File::LOCK_NFS()
-	);
+                                       lock_level => Cache::File::LOCK_NFS()
+        );
 
     $file_cache->purge();
 
@@ -855,42 +860,46 @@ sub create_file_id {
     my $trait_id;
 
     if (scalar(@traits_ids == 1)){
-	    $trait_id = $traits_ids[0];
+        $trait_id = $traits_ids[0];
     }
 
     my $file_id;
     my $referer = $c->req->referer;
 
     my $selection_pages = 'solgs\/selection\/'
-	. '|solgs\/combined\/model\/\d+\/selection\/'
-	. '|/solgs\/traits\/all\/population\/'
-	. '|solgs\/models\/combined\/trials\/';
+        . '|solgs\/combined\/model\/\d+\/selection\/'
+        . '|/solgs\/traits\/all\/population\/'
+        . '|solgs\/models\/combined\/trials\/';
 
 
     if ($referer =~ /cluster\/analysis\/|\/solgs\/model\/combined\/populations\// && $combo_pops_id) {
-	    $c->controller('solGS::combinedTrials')->get_combined_pops_list($c, $combo_pops_id);
+        $c->controller('solGS::combinedTrials')->get_combined_pops_list($c, $combo_pops_id);
         $c->stash->{pops_ids_list} = $c->stash->{combined_pops_list};
-	    $file_id = $combo_pops_id;
-	    $c->stash->{data_set_type} = 'combined_populations';
+        $file_id = $combo_pops_id;
+        $c->stash->{data_set_type} = 'combined_populations';
     } elsif ($referer =~ /$selection_pages/
-	     || ($referer =~ /pca\/analysis\// && $training_pop_id && $selection_pop_id)) {
-    	if ($selection_pop_id) {
-    	    $file_id =  $selection_pop_id  && $selection_pop_id !~ /^$training_pop_id$/ ?
-    		$training_pop_id . '-' . $selection_pop_id :
-    		$training_pop_id;
-    	} else {
-    	    $file_id =  $cluster_pop_id && $cluster_pop_id != $training_pop_id ?
-    		$training_pop_id . '-' . $cluster_pop_id :
-    		$training_pop_id;
-    	}
+             || ($referer =~ /pca\/analysis\// && $training_pop_id && $selection_pop_id)) {
+        if ($selection_pop_id) {
+            if ($selection_pop_id !~ /^$training_pop_id$/) {
+                $file_id = $training_pop_id . '-' . $selection_pop_id;
+            } else {
+                $file_id = $training_pop_id;
+            }
+        } else {
+            if ($cluster_pop_id && $cluster_pop_id != $training_pop_id) {
+                $file_id = $training_pop_id . '-' . $cluster_pop_id;
+            } else {
+                $file_id = $training_pop_id;
+            }
+        }
     } else{
-	    $file_id = $training_pop_id || $cluster_pop_id || $pca_pop_id;
+        $file_id = $training_pop_id || $cluster_pop_id || $pca_pop_id;
     }
 
 
     if ($sindex_name) {
         if ($sindex_name ne $selection_pop_id){
-            $file_id .= $sindex_name ? '-' . $sindex_name : "";
+            $file_id .= '-' . $sindex_name;
         }
     }
 
@@ -899,18 +908,23 @@ sub create_file_id {
     }
 
     if (!$training_traits_code && $trait_id) {
-        $file_id = $file_id . '-' . $trait_id;
+        $file_id .= '-' . $trait_id;
     }
 
-    $file_id = $data_type ? $file_id . '-' . lc($data_type) : $file_id;
-    if ($cluster_type !~ /hierarchical/i)  {
-        $file_id = $k_number  ? $file_id . '-k-' . $k_number : $file_id;
+    if ($data_type) {
+        $file_id .= '-' . lc($data_type);
     }
-    
-    $file_id = $protocol_id && $data_type =~ /genotype/i ? $file_id . '-gp-' . $protocol_id : $file_id;
 
-    if ($sindex_name) {
-        $file_id = $sel_prop ? $file_id . '-sp-' . $sel_prop : $file_id;
+    if ($cluster_type !~ /hierarchical/i && $k_number) {
+        $file_id .= '-k-' . $k_number;
+    }
+
+    if ($protocol_id && $data_type =~ /genotype/i) {
+        $file_id .= '-gp-' . $protocol_id;
+    }
+
+    if ($sindex_name && $sel_prop) {
+        $file_id .= '-sp-' . $sel_prop;
     }
 
     return $file_id;
@@ -949,7 +963,7 @@ sub create_tempfile {
 
     my ($fh, $file) = tempfile(
         $name . "-XXXXX",
-		SUFFIX => $ext,
+        SUFFIX => $ext,
         DIR => $dir,
     );
 
@@ -966,7 +980,7 @@ sub copy_file {
     make_path($dir, { mode => oct('0755') });
 
     copy($file, $dir)
-	or die "could not copy $file to $dir";
+        or die "could not copy $file to $dir";
 
     return File::Spec->catfile($dir, basename($file));
 }
