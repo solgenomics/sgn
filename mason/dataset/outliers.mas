@@ -50,7 +50,7 @@ $dataset_name
 </div>
 
 <div class="row well" style="margin: 5px 10px;">
-    Rosner's test is calculated by the R function rosnerTest{EnvStats} from package EnvStats.<br>
+    Rosner's test is performed using the R function rosnerTest from the R package EnvStats.<br>
     <a href="https://cran.r-project.org/web/packages/EnvStats/index.html">https://cran.r-project.org/web/packages/EnvStats/index.html</a>
 </div>
 
