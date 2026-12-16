@@ -120,6 +120,9 @@ for my $format (@formats) {
                 my $verified = $class->new->parse($file, $with_timestamp, 'plots', $schema);
                 is_deeply($verified->{units}, $result->{units}, 'Verify parses the same units without uploading images');
                 is_deeply($verified->{variables}, $result->{variables}, 'Verify retains the observation variables');
+                my $row = $verified->{data}{synthetic_zero}{$trait};
+                is_deeply($row, ['0', $with_timestamp ? $timestamp : '', 'synthetic_operator', '', undef],
+                    'Verify retains the measurement and collector without assigning an image ID');
             }
         }
     };

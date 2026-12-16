@@ -66,9 +66,9 @@ my $update_handle = $dbh->prepare($update_query);
 try {
         # identify ids to be changed
 
-	open (FILE, "<", $opt_i) || die "Can't open infile $opt_i \n";
+	open (my $fh, "<", $opt_i) || die "Can't open infile $opt_i \n";
 
-	while (<FILE>) {
+	while (<$fh>) {
 	    my ($new_id, $old_id) = split('\t', $_);
       chomp $old_id;
       $new_id =~ s/.*://;
@@ -87,14 +87,14 @@ try {
    # Rollback if transaction failed
 
 	$dbh->rollback();
-	die "An error occured! Transaction rolled back!" . $_ . "\n";
+	die "An error occurred! Transaction rolled back!" . $_ . "\n";
 };
 
 if (!$opt_t) {
     # commit if this is not a test run
 
     $dbh->commit();
-    print "Id update succeeded! Commiting new ids! \n\n";
+    print "Id update succeeded! Committing new ids! \n\n";
 } else {
     # Rolling back because test run
 
