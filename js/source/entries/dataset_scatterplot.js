@@ -209,6 +209,7 @@ export function init(datasetId, datasetName, baseWidth) {
             selection.addEventListener("change", (event) => {
                 traitSelectionVersion++;
                 jQuery(".hide_until_trait_selected").css("display", event.target.value === 'default' ? 'none' : 'flex');
+                jQuery("#rosner_note").toggle(event.target.value !== 'default');
                 d3.select("svg").remove();
                 LocalThis.selection = event.target.value;
                 LocalThis.setData();
