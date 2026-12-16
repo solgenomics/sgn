@@ -3,7 +3,7 @@
 
 CXGN::NOAANCDC - helper class for getting weather data from NOAA NCDC weather stations
 
-=head1 SYNOPSYS
+=head1 SYNOPSIS
 
 my $noaa = CXGN::NOAANCDC->new({
     bcs_schema => $schema,
@@ -102,9 +102,7 @@ sub get_noaa_data {
     my $data_types_string = '&datatypeid=';
     $data_types_string .= join '&datatypeid=', @{$self->data_types};
 
-    my $ua = LWP::UserAgent->new(
-        ssl_opts => { verify_hostname => 0 }
-    );
+    my $ua = LWP::UserAgent->new();   # verify the TLS certificate (default)
     my $server_endpoint = "https://www.ncdc.noaa.gov/cdo-web/api/v2/data?stationid=".$self->noaa_station_id."&limit=1000&datasetid=GHCND".$data_types_string."&startdate=".$start_date."&enddate=".$end_date;
 
     print STDERR $server_endpoint."\n";
