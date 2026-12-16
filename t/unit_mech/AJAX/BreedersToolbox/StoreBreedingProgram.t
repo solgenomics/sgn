@@ -5,8 +5,8 @@ t/unit_mech/AJAX/BreedersToolbox/StoreBreedingProgram.t - storing a breeding pro
 
 =head1 DESCRIPTION
 
-/breeders/program/store must refuse a user without the submitter or curator
-role (and store nothing), and keep working for a submitter. The public
+/breeders/program/store must refuse a user without the curator
+role (and store nothing), and keep working for a curator. The public
 /breeders/dbstats page puts the program list into a script: an apostrophe or
 "</script>" in a program name must stay part of the name.
 
