@@ -38,7 +38,8 @@ export function init(main_div) {
                 slide: function(event, ui) {
                     handle.text(ui.value);
                     isFixedMinMax = false;
-                    updateBoxplot(isFixedMinMax, minVal, maxVal);  // Update the boxplot when the slider value changes
+                    // During a slide the widget still holds the old value: pass the new one.
+                    updateBoxplot(isFixedMinMax, minVal, maxVal, ui.value);
                 }
             });
         });
@@ -89,27 +90,32 @@ export function init(main_div) {
             return; // Exit if tempfile is empty
         }
 
-        var outlierMultiplier = $('#outliers_range').slider("value");
-        if (!outlierMultiplier || isNaN(outlierMultiplier)) {
-            outlierMultiplier = 1.5;         }
+        var outlierMultiplier = multiplierOr15($('#outliers_range').slider("value"));
 
         $.ajax({
             url: '/ajax/qualitycontrol/grabdata',
             data: { 'file': tempfile, 'trait': trait_selected },
             success: function (r) {
                 $('#working_modal').modal("hide");
+                showValidatedTrials(r.validated_trials, trait_selected);
                 if (r.message) {
+                    // Every trial of the dataset is already validated for this trait.
+                    traitData = [];
+                    globalOutliers = [];
+                    d3.select("#trait_boxplot").select("svg").remove();
+                    $('#outlier_table tbody, #clean_table tbody').empty();
                     alert(r.message);
                     return;
                 } else {
-                    const result = drawBoxplot(r.data, trait_selected, outlierMultiplier, isFixedMinMax, minVal, maxVal );
+                    traitData = r.data || [];
+                    const result = drawBoxplot(traitData, trait_selected, outlierMultiplier, isFixedMinMax, minVal, maxVal );
                     outliers = result.outliers;  // Extract the outliers
                     globalOutliers = outliers;
-                    allData = r.data;
-                    populateOutlierTable(r.data, trait_selected);
-                    populateCleanTable(r.data, outliers, trait_selected);
+                    allData = traitData;
+                    populateOutlierTable(traitData, trait_selected);
+                    populateCleanTable(traitData, outliers, trait_selected);
                 }
-                
+
             },
             error: function (e) {
                 alert('Error during AJAX request!');
@@ -148,22 +154,22 @@ export function init(main_div) {
         }
     });
     
-    const checkedTraits = [];
     $('#select_traits_button').on('click', function () {
         populateOtherTraits(all_traits, trait_selected);
-        $(document).on('change', 'input[name="new_trait_options"]', function() {
-            $('input[name="new_trait_options"]:checked').each(function() {
-                checkedTraits.push($(this).val());  // Get the value of each checked checkbox
-            });
-        });
     });
 
-        
+
     $('#store_outliers_button').click(function () {
+        // The other traits ticked now (an unticked box is not sent), and every trial
+        // checked for this trait, with or without an outlier.
+        const checkedTraits = $('input[name="new_trait_options"]:checked').map(function () {
+            return $(this).val();
+        }).get();
         $.ajax({
-            url: '/ajax/qualitycontrol/storeoutliers',  
-            method: "POST",  
-            data: {"outliers": JSON.stringify(globalOutliers), "trait":trait_selected, "othertraits": JSON.stringify(checkedTraits)
+            url: '/ajax/qualitycontrol/storeoutliers',
+            method: "POST",
+            data: {"outliers": JSON.stringify(globalOutliers), "trait":trait_selected, "othertraits": JSON.stringify(checkedTraits),
+                   "trials": JSON.stringify(trialNames(traitData))
             },
             success: function(response) {
                 if(response.is_curator === 1) {
@@ -248,35 +254,61 @@ function populateOtherTraits(traitsHTML, traitSelected) {
 }
 
 var globalOutliers = [];
+// The rows of the selected trait, as /ajax/qualitycontrol/grabdata returned them
+// (trials already validated for the trait are left out by the server).
+var traitData = [];
 
-function updateBoxplot(isFixed, minValue, maxValue) {
-    // Fetch the selected trait and tempfile
+// A phenotype value as a number; a decimal comma is read as a decimal point.
+export function toNumber(value) {
+    if (value === null || value === undefined) { return NaN; }
+    const text = String(value).trim();
+    if (text === '') { return NaN; }
+    return parseFloat(text.replace(',', '.'));
+}
+
+// The slider's multiplier; 0 is a valid value (fences at Q1 and Q3).
+export function multiplierOr15(value) {
+    const m = (typeof value === 'number') ? value : parseFloat(value);
+    return isNaN(m) ? 1.5 : m;
+}
+
+// The distinct trial names of the rows, in first-seen order.
+export function trialNames(data) {
+    const names = [];
+    (data || []).forEach(row => {
+        if (row.studyName && !names.includes(row.studyName)) { names.push(row.studyName); }
+    });
+    return names;
+}
+
+function showValidatedTrials(trials, trait) {
+    let $note = $('#qc_validated_note');
+    if (!$note.length) {
+        $note = $('<div id="qc_validated_note" class="alert alert-info"></div>');
+        $('#trait_boxplot').before($note);
+    }
+    if (trials && trials.length) {
+        $note.text('Already validated for ' + trait + ', left out of this check: ' + trials.join(', ')).show();
+    } else {
+        $note.empty().hide();
+    }
+}
+
+// Redraw from the rows already loaded; the multiplier is passed by the slider
+// while it moves, otherwise read from it.
+function updateBoxplot(isFixed, minValue, maxValue, multiplier) {
     var trait_selected = $('#trait_select').val();
-    var tempfile = $('#tempfile').html();
 
-    if (!trait_selected || !tempfile || tempfile.trim() === '') {
+    if (!trait_selected || !traitData.length) {
         return;
     }
 
-    const outlierMultiplier = $("#outliers_range").slider("value") || 1.5;
+    const outlierMultiplier = multiplierOr15(multiplier === undefined ? $("#outliers_range").slider("value") : multiplier);
 
-    // Perform an AJAX call to fetch the actual data
-    $.ajax({
-        url: '/ajax/qualitycontrol/grabdata',  // Adjust this URL if needed
-        data: { 'file': tempfile, 'trait': trait_selected },  // Send both tempfile and trait
-        success: function (response) {
-            const boxplotData = response.data || [];  // Adjust based on the actual response structure
-            const result = drawBoxplot(boxplotData, trait_selected, outlierMultiplier, isFixed, minValue, maxValue);
-            const outliers = result.outliers || [];
-            populateCleanTable(boxplotData, outliers, trait_selected);
-            globalOutliers = outliers;
-        },
-
-        error: function (jqXHR, textStatus, errorThrown) {
-            console.error('AJAX request failed: ', textStatus, errorThrown);
-            alert('Error fetching data for boxplot: ' + errorThrown);
-        }
-    });
+    const result = drawBoxplot(traitData, trait_selected, outlierMultiplier, isFixed, minValue, maxValue);
+    const outliers = result.outliers || [];
+    populateCleanTable(traitData, outliers, trait_selected);
+    globalOutliers = outliers;
 }
 
 function calculateStatistics(values) {
@@ -299,8 +331,7 @@ function populateOutlierTable(data, trait) {
     const groupedData = {};
 
     data.forEach(item => {
-        const valueStr = item[trait] || '';
-        const value = parseFloat(valueStr.replace(',', '.'));
+        const value = toNumber(item[trait]);
 
 
         if (item.locationDbId && item.studyName && !isNaN(value)) {
@@ -359,8 +390,7 @@ function populateCleanTable(data, outliers, trait) {
         }
 
         // Extract the value from the specified trait
-        const valueStr = item[trait] || ''; 
-        const value = parseFloat(valueStr.replace(',', '.')); 
+        const value = toNumber(item[trait]);
 
         if (item.locationDbId && item.studyName) {
             const identifier = `${item.locationDbId}-${item.studyName}`;
@@ -403,21 +433,31 @@ function populateCleanTable(data, outliers, trait) {
 
 
 
-function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, minVal, maxVal) {
-  const groupedData = d3.nest()
-    .key(d => d.locationDbId)
-    .entries(data);
-  if (outlierMultiplier === null) { outlierMultiplier = 1.5; }
+// Fences per trial: values of one trial are never pooled with another trial at the
+// same location. Returns the boxes and the outlier rows (an empty list if none).
+export function computeBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, minVal, maxVal) {
+  outlierMultiplier = multiplierOr15(outlierMultiplier);
+
+  const groups = new Map();
+  (data || []).forEach(row => {
+    const key = row.studyName || 'N/A';
+    if (!groups.has(key)) { groups.set(key, []); }
+    groups.get(key).push(row);
+  });
 
   let allOutliers = [];
 
-  const boxplotData = groupedData.map(group => {
-    const values = group.values.map(d => parseFloat(d[selected_trait])).filter(d => d != null && !isNaN(d));
+  const boxplotData = Array.from(groups, ([trialName, rows]) => {
+    const points = rows
+      .map(row => ({ row: row, value: toNumber(row[selected_trait]), plotName: row.observationUnitName }))
+      .filter(p => !isNaN(p.value));
+    const values = points.map(p => p.value);
 
     if (values.length < 4) {
       return {
-        locationDbId: group.key,
+        trialName: trialName,
         values: [],
+        points: [],
         outliers: [],
         q1: null,
         q3: null,
@@ -438,38 +478,33 @@ function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, min
     // Calculate lower and upper bounds based on isFixedMinMax
     let lowerBound, upperBound;
     if (isFixedMinMax) {
-      // Use the provided minVal and maxVal for all locations
+      // Use the provided minVal and maxVal for all trials
       lowerBound = minVal;
       upperBound = maxVal;
     } else {
       lowerBound = q1 - outlierMultiplier * iqr;
       upperBound = q3 + outlierMultiplier * iqr;
     }
-    
 
     const median = d3.quantile(values, 0.5);
 
-    const outliers = values.filter(v => v < lowerBound || v > upperBound);
+    points.forEach(p => { p.isOutlier = p.value < lowerBound || p.value > upperBound; });
+    const outlierPoints = points.filter(p => p.isOutlier);
 
-    const groupOutliers = outliers.flatMap(value => {
-      return group.values
-        .filter(v => parseFloat(v[selected_trait]) === value)
-        .map(match => ({
-          locationDbId: group.key,
-          studyName: match.studyName,
-          locationName: match.locationName,
-          plotName: match.observationUnitName,
-          trait: selected_trait,
-          value: value
-        }));
-    });
-
-    allOutliers = allOutliers.concat(groupOutliers);
+    allOutliers = allOutliers.concat(outlierPoints.map(p => ({
+      locationDbId: p.row.locationDbId,
+      studyName: p.row.studyName,
+      locationName: p.row.locationName,
+      plotName: p.plotName,
+      trait: selected_trait,
+      value: p.value
+    })));
 
     return {
-      locationDbId: group.key,
+      trialName: trialName,
       values,
-      outliers,
+      points,
+      outliers: outlierPoints.map(p => p.value),
       q1,
       q3,
       iqr,
@@ -481,9 +516,18 @@ function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, min
     };
   });
 
+  return { boxplotData: boxplotData, outliers: allOutliers };
+}
+
+function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, minVal, maxVal) {
+  const computed = computeBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, minVal, maxVal);
+  const boxplotData = computed.boxplotData;
+  const allOutliers = computed.outliers;
 
     // Drawing the boxplot
-    const margin = {top: 10, right: 30, bottom: 50, left: 40},
+    // Room on the left for the trial names
+    const longestName = d3.max(boxplotData, d => String(d.trialName).length) || 0;
+    const margin = {top: 10, right: 30, bottom: 50, left: Math.min(240, Math.max(40, 20 + 7 * longestName))},
           width = 800 - margin.left - margin.right,
           height = 400 - margin.top - margin.bottom;
 
@@ -501,7 +545,7 @@ function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, min
     .range([0, width]);
 
     const y = d3.scaleBand()
-        .domain(boxplotData.map(d => d.locationDbId))
+        .domain(boxplotData.map(d => d.trialName))
         .range([0, height])
         .padding(0.1);
 
@@ -511,7 +555,7 @@ function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, min
         .data(boxplotData.filter(d => d.values.length > 0)) // Skip empty groups
         .enter().append("g")
         .attr("class", "boxplot")
-        .attr("transform", d => "translate(0," + (y(d.locationDbId) + y.bandwidth() / 2) + ")");
+        .attr("transform", d => "translate(0," + (y(d.trialName) + y.bandwidth() / 2) + ")");
 
     // Draw boxes
     boxplotGroup.append("rect")
@@ -565,7 +609,7 @@ function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, min
         .attr("x", -height / 2) // Position in the center of the Y-axis
         .attr("y", -margin.left + 10) // Ensure it's within margins
         .attr("transform", "rotate(-90)") // Rotate to match Y-axis orientation
-        .text("Location ID");
+        .text("Trial");
 
 
     // Draw individual points with jitter
@@ -573,11 +617,12 @@ function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, min
         .data(boxplotData.filter(d => d.values.length > 0)) // Skip empty groups
         .enter().append("g")
         .attr("class", "point")
-        .attr("transform", d => "translate(0," + y(d.locationDbId) + ")");
+        .attr("transform", d => "translate(0," + y(d.trialName) + ")");
 
-    // Create a tooltip div
+    // Create a tooltip div (one at a time: drop the one of the previous drawing)
+    d3.select("body").selectAll("div.qc-tooltip").remove();
     const tooltip = d3.select("body").append("div")
-        .attr("class", "tooltip")
+        .attr("class", "tooltip qc-tooltip")
         .style("opacity", 0)
         .style("position", "absolute") // Ensure it's positioned relative to the cursor
         .style("background", "#fff") // Tooltip background color
@@ -588,17 +633,14 @@ function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, min
 
     // Draw circles for all points (including outliers)
     pointGroup.selectAll("circle")
-        .data(d => d.values.map((value, index) => ({
-            value: value,
-            isOutlier: value < d.lowerBound || value > d.upperBound, // Check for outliers
-            plotName: d.plotName // Ensure this is correct
-        })))
+        .data(d => d.points)
         .enter().append("circle")
         .attr("cx", d => x(d.value))
         .attr("cy", d => (Math.random() - 0.5) * boxWidth + boxWidth / 2) // Center and add jitter
         .attr("r", 3) // Set a fixed radius for points
         .attr("fill", d => d.isOutlier ? "#d9534f" : "#5cb85c") // Outliers are red, non-outliers are green
-        .on("mouseover", function(event, d) {
+        .on("mouseover", function(d) {  // d3 v4: (datum, index), the event is d3.event
+            const event = d3.event;
             tooltip.transition()
                 .duration(200)
                 .style("opacity", .9); // Fade in the tooltip
@@ -617,17 +659,11 @@ function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, min
 
 
 
-    // Return both the boxplot data and the outliers
+    // Return both the boxplot data and the outliers (an empty list when there is none;
+    // the trials to validate are sent separately)
     return {
         boxplotData: boxplotData,
-        outliers: allOutliers.length > 0 ? allOutliers : [{
-            studyName: data.length > 0 ? data[0].studyName : null, // Preserve study name if data exists
-            trait: selected_trait,
-            locationDbId: null,
-            locationName: null,
-            plotName: null,
-            value: null
-        }]
+        outliers: allOutliers
     };
 
 }
