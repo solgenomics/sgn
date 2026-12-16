@@ -280,19 +280,22 @@ function updateBoxplot(isFixed, minValue, maxValue) {
 }
 
 function calculateStatistics(values) {
-    if (values.length === 0) return { min: null, max: null, sd: null, cv: null };
+    if (values.length === 0) return { min: null, max: null, mean: null, sd: null, cv: null };
 
     const min = Math.min(...values);
     const max = Math.max(...values);
     const mean = values.reduce((acc, val) => acc + val, 0) / values.length;
-    const sd = Math.sqrt(values.reduce((acc, val) => acc + Math.pow(val - mean, 2), 0) / values.length);
-    const cv = (sd / mean) * 100;
+    // Sample standard deviation (n - 1); undefined for a single value
+    const sd = values.length > 1
+        ? Math.sqrt(values.reduce((acc, val) => acc + Math.pow(val - mean, 2), 0) / (values.length - 1))
+        : null;
+    const cv = sd !== null ? (sd / mean) * 100 : null;
 
     return { min, max, mean, sd, cv };
 }
 
 
-function populateOutlierTable(data, trait) {
+export function populateOutlierTable(data, trait) {
     const tableBody = document.querySelector("#outlier_table tbody"); 
 
     tableBody.innerHTML = ''; // Clear existing table content
@@ -403,7 +406,7 @@ function populateCleanTable(data, outliers, trait) {
 
 
 
-function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, minVal, maxVal) {
+export function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, minVal, maxVal) {
   const groupedData = d3.nest()
     .key(d => d.locationDbId)
     .entries(data);
@@ -412,12 +415,17 @@ function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, min
   let allOutliers = [];
 
   const boxplotData = groupedData.map(group => {
-    const values = group.values.map(d => parseFloat(d[selected_trait])).filter(d => d != null && !isNaN(d));
+    // Keep each value with its plot name, for the point tooltips
+    const points = group.values
+      .map(d => ({ value: parseFloat(d[selected_trait]), plotName: d.observationUnitName }))
+      .filter(p => !isNaN(p.value));
+    const values = points.map(p => p.value);
 
     if (values.length < 4) {
       return {
         locationDbId: group.key,
         values: [],
+        points: [],
         outliers: [],
         q1: null,
         q3: null,
@@ -469,6 +477,7 @@ function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, min
     return {
       locationDbId: group.key,
       values,
+      points,
       outliers,
       q1,
       q3,
@@ -575,9 +584,11 @@ function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, min
         .attr("class", "point")
         .attr("transform", d => "translate(0," + y(d.locationDbId) + ")");
 
-    // Create a tooltip div
+    // Create a tooltip div (one at a time: drop the one from the previous redraw)
+    d3.selectAll(".qc-tooltip").remove();
     const tooltip = d3.select("body").append("div")
-        .attr("class", "tooltip")
+        .attr("class", "qc-tooltip")
+        .style("z-index", 1070)
         .style("opacity", 0)
         .style("position", "absolute") // Ensure it's positioned relative to the cursor
         .style("background", "#fff") // Tooltip background color
@@ -588,23 +599,31 @@ function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, min
 
     // Draw circles for all points (including outliers)
     pointGroup.selectAll("circle")
-        .data(d => d.values.map((value, index) => ({
-            value: value,
-            isOutlier: value < d.lowerBound || value > d.upperBound, // Check for outliers
-            plotName: d.plotName // Ensure this is correct
+        .data(d => d.points.map(p => ({
+            value: p.value,
+            isOutlier: p.value < d.lowerBound || p.value > d.upperBound, // Check for outliers
+            plotName: p.plotName
         })))
         .enter().append("circle")
         .attr("cx", d => x(d.value))
         .attr("cy", d => (Math.random() - 0.5) * boxWidth + boxWidth / 2) // Center and add jitter
         .attr("r", 3) // Set a fixed radius for points
         .attr("fill", d => d.isOutlier ? "#d9534f" : "#5cb85c") // Outliers are red, non-outliers are green
-        .on("mouseover", function(event, d) {
+        .on("mouseover", function(d) {
+            // d3 v4: the datum is the first argument, the mouse event is d3.event
+            const event = d3.event;
             tooltip.transition()
                 .duration(200)
                 .style("opacity", .9); // Fade in the tooltip
 
             // Add plotName and value to the tooltip content
-            tooltip.html(`<strong>Plot:</strong> ${d.plotName}<br><strong>Value:</strong> ${d.value}`)
+            tooltip.html('');
+            tooltip.append("strong").text("Plot: ");
+            tooltip.append("span").text(d.plotName || 'N/A');
+            tooltip.append("br");
+            tooltip.append("strong").text("Value: ");
+            tooltip.append("span").text(d.value);
+            tooltip
                 .style("left", (event.pageX + 10) + "px") // Position tooltip near the cursor
                 .style("top", (event.pageY - 28) + "px");
         })
