@@ -218,4 +218,22 @@ foreach my $case ([5, 1, 10], [10, 101, 100], [100, 1001, 1000], [1000, 10001, 1
     is($numbers->[-1], $expected_starts[-1] + $plots_per_rep - 1, "Block based numbering with $plots_per_rep plots per rep: last plot number is consecutive within the last rep");
 }
 
+# plot names from a plot name template
+{
+    my %values = (breedingProgram => 'BP', trialName => 'T1', accessionName => 'acc', plotNumber => 7, blockNumber => 2, rangeNumber => 3, repNumber => 1, rowNumber => 4, colNumber => 5);
+    is(CXGN::Trial::TrialDesign->plot_name_from_template([ qw(breedingProgram trialName accessionName plotNumber blockNumber rangeNumber repNumber rowNumber colNumber) ], \%values), 'BP_T1_acc_7_2_3_1_4_5', 'template: every attribute');
+    is(CXGN::Trial::TrialDesign->plot_name_from_template([ 'trialName', { text => 'X' }, 'plotNumber' ], \%values), 'T1_X_7', 'template: a text part is used as written');
+    is(CXGN::Trial::TrialDesign->plot_name_from_template([ 'trialName', 'notAnAttribute', 'plotNumber' ], \%values), 'T1__7', 'template: an unknown attribute gives an empty part');
+    is(CXGN::Trial::TrialDesign->plot_name_from_template([ 'trialName', 'rowNumber', 'plotNumber' ], { trialName => 'T1', rowNumber => undef, plotNumber => 0 }), 'T1__0', 'template: a missing value gives an empty part, 0 is kept');
+    is(CXGN::Trial::TrialDesign->plot_name_from_template([], \%values), '', 'template: no attributes gives an empty name');
+    is(CXGN::Trial::TrialDesign->plot_name_from_template(undef, \%values), '', 'template: no template gives an empty name');
+
+    my $td = CXGN::Trial::TrialDesign->new();
+    $td->set_trial_name('TT');
+    $td->set_breeding_program_name('BP');
+    $td->set_plot_name_template('{"fmt":{"name_attributes":["trialName",{"text":"P"},"plotNumber","accessionName"]}}');
+    my $named = $td->_build_plot_names({ 1 => { stock_name => 'A', rep_number => 1 }, 2 => { stock_name => 'B', rep_number => 1 } });
+    is_deeply([ map { $named->{$_}->{plot_name} } (1, 2) ], [ 'TT_P_1_A', 'TT_P_2_B' ], 'a design named after a template');
+}
+
 done_testing();

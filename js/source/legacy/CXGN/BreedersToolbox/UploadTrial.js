@@ -88,7 +88,7 @@ jQuery(document).ready(function ($) {
                         if (tmpl.name_type !== 'plot') { return; }
 
                         var preview = format_plot_name_template_preview(tmpl.name_attributes || []);
-                        var $option = jQuery('<option>').val(JSON.stringify(template_obj)).text(format_name + ': ' + preview);
+                        var $option = jQuery('<option>').val(format_name).text(format_name + ': ' + preview);
                         $select.append($option);
                     });
                 }
