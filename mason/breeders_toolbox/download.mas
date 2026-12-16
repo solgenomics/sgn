@@ -94,6 +94,12 @@ Choose a list for each parameter and click "Download".
         <option value="0">No</option>
         <option value="1">Yes</option>
     </select>
+    <br/>
+    <b>Separate Composed Traits:</b> <span class="glyphicon glyphicon-info-sign" title="No: one column per composed trait, e.g. 'Brix|Plant Cane|Early Season'. Yes: one column per component type (e.g. attribute, time) and one column per base trait (e.g. Brix), with one row per plot and combination of components. Traits that are not composed keep their own column."></span><br/>
+    <select class="form-control" id="separate_composed_traits" name="separate_composed_traits">
+        <option value="0">No</option>
+        <option value="1">Yes</option>
+    </select>
     </td>
     <td>
       <button class="btn btn-primary" type="button" id="phenotype">Download</button>

@@ -5,7 +5,7 @@ import "../legacy/CXGN/Dataset.js";
  * WizardDownloads - Creates a new WizardDownloads object.
  *
  * @class
- * @classdesc links to a wizard and manages showing relavant related data
+ * @classdesc links to a wizard and manages showing relevant related data
  * @param  {type} main_id div to draw within
  * @param  {type} wizard wizard to link to
  * @returns {Object}
@@ -198,6 +198,7 @@ export function WizardDownloads(main_id,wizard){
         var intercrop = d3.selectAll('.wizard-download-phenotypes-intercrop').property('checked')?1:0;
         var pedigree_parents = d3.selectAll('.wizard-download-phenotypes-pedigree_parents').property('checked')?1:0;
         var outliers = d3.selectAll('.wizard-download-phenotypes-outliers').property('checked')?1:0;
+        var separate_composed = d3.selectAll('.wizard-download-phenotypes-separate-composed').property('checked')?1:0;
         var names = JSON.stringify(d3.select(".wizard-download-phenotypes-name").node().value.split(","));
         var min = d3.select(".wizard-download-phenotypes-min").node().value;
 	      var max = d3.select(".wizard-download-phenotypes-max").node().value;
@@ -231,6 +232,7 @@ export function WizardDownloads(main_id,wizard){
             include_row_and_column_numbers: 1,
             exclude_phenotype_outlier: outliers,
             include_pedigree_parents: pedigree_parents,
+            separate_composed_traits: separate_composed,
 	          repetitive_measurements: repetitive_measurements,
 	          phenotype_start_date: phenotype_start_date,
 	          phenotype_end_date: phenotype_end_date
