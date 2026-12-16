@@ -1154,11 +1154,11 @@ sub remove_owner {
 
 =head2 associate_uploaded_file()
 
- Usage: $self->associate_uploaded_file($owner_sp_person_id, $archived_filename_with_path, $md5checksum, $stock_id )
- Desc:  Associate files with metadata and stock
- Ret:   a database id
- Args:  owner_id, archived_filename_with_path, md5checksum, stock_id
- Side Effects:  store a metadata row
+ Usage: $self->associate_uploaded_file($archived_file_id, $stock_id)
+ Desc:  Associate an already archived file (see CXGN::UploadFile) with a stock
+ Ret:   a hashref with the file_id
+ Args:  archived_file_id, stock_id
+ Side Effects:  store a stock_file row
  Example:
 
 =cut
@@ -1166,27 +1166,8 @@ sub remove_owner {
 sub associate_uploaded_file {
 
     my $self = shift;
-    my $user_id = shift;
-    my $archived_filename_with_path = shift;
-    my $md5checksum = shift;
+    my $file_id = shift;
     my $stock_id = shift;
-
-    my $metadata_id = $self->_new_metadata_id($user_id);
-
-    my $metadata_schema = CXGN::Metadata::Schema->connect(
-        sub { $self->schema()->storage()->dbh() },
-        { on_connect_do => [ 'SET search_path TO metadata'], limit_dialect => 'LimitOffset' }
-        );
-
-    my $file_row = $metadata_schema->resultset("MdFiles")
-        ->create({
-            basename => basename($archived_filename_with_path),
-            dirname  => dirname($archived_filename_with_path),
-            filetype => 'accession_additional_file_upload',
-            md5checksum => $md5checksum,
-            metadata_id => $metadata_id,
-        });
-    my $file_id = $file_row->file_id();
 
     my $phenome_schema = CXGN::Phenome::Schema->connect(
 	sub { $self->schema()->storage()->dbh() }, { on_connect_do => [ 'SET search_path TO phenome, public, sgn'], limit_dialect => 'LimitOffset' }
@@ -1935,13 +1916,15 @@ sub get_direct_parents {
 sub get_pedigree_string {
     my ($self, $level) = @_;
 
+    if ($level eq "Parents") {
+        my $parents = $self->get_parents();
+        return join '/', ($parents->{'mother'} || 'NA'), ($parents->{'father'} || 'NA');
+    }
+
     my $pedigree_hashref = $self->get_ancestor_hash();
 
     #print STDERR "Getting string of level $level from pedigree hashref ".Dumper($pedigree_hashref)."\n";
-    if ($level eq "Parents") {
-        return $self->_get_parent_string($pedigree_hashref);
-    }
-    elsif ($level eq "Grandparents") {
+    if ($level eq "Grandparents") {
         my $maternal_parent_string = $self->_get_parent_string($pedigree_hashref->{'female_parent'});
         my $paternal_parent_string = $self->_get_parent_string($pedigree_hashref->{'male_parent'});
         return "$maternal_parent_string//$paternal_parent_string";
@@ -1964,14 +1947,31 @@ sub _get_parent_string {
 }
 
 sub get_parents {
-    my $self =  shift;
-    my $pedigree_hashref = $self->get_ancestor_hash();
-    my %parents;
-    $parents{'mother'} = $pedigree_hashref->{'female_parent'}->{'name'};
-    $parents{'mother_id'} = $pedigree_hashref->{'female_parent'}->{'id'};
-    $parents{'father'} = $pedigree_hashref->{'male_parent'}->{'name'};
-    $parents{'father_id'} = $pedigree_hashref->{'male_parent'}->{'id'};
-    $parents{'cross_type'} = $pedigree_hashref->{'female_parent'}->{'cross_type'};
+    my $self = shift;
+    my $schema = $self->schema();
+    my $stock_id = $self->stock_id();
+    my %role_for = (female_parent => 'mother', scion_of => 'mother',
+                    male_parent => 'father', rootstock_of => 'father');
+    my %role_by_type;
+    for my $term (keys %role_for) {
+        my $type = SGN::Model::Cvterm->get_cvterm_row($schema, $term, 'stock_relationship');
+        $role_by_type{$type->cvterm_id()} = $role_for{$term};
+    }
+
+    my $relationships = $schema->resultset('Stock::StockRelationship')->search({
+        'me.object_id' => $stock_id,
+        'me.subject_id' => { '!=' => $stock_id },
+        'me.type_id' => { -in => [keys %role_by_type] },
+    }, { prefetch => 'subject', order_by => ['me.rank', 'me.stock_relationship_id'] });
+
+    my %parents = map { $_ => undef } qw(mother mother_id father father_id cross_type);
+    while (my $relationship = $relationships->next()) {
+        my $role = $role_by_type{$relationship->type_id()};
+        next if defined $parents{"${role}_id"};
+        $parents{"${role}_id"} = $relationship->subject_id();
+        $parents{$role} = $relationship->subject()->uniquename();
+        $parents{'cross_type'} = $relationship->value() if $role eq 'mother';
+    }
     return \%parents;
 }
 
