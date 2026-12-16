@@ -60,7 +60,16 @@ export function init(datasetId) {
         if (!trait || !rows) return;
         const data = rows.filter(row => row[trait] !== '');
         results.show();
-        drawBoxplot(data, trait, 1.5, false);
+        // One box per trial, like the rows of the table: a location observed in
+        // several years (or trials) must not be pooled into a single box.
+        const trialNames = {};
+        data.forEach(row => { trialNames[row.studyDbId] = row.studyName; });
+        drawBoxplot(data, trait, 1.5, false, undefined, undefined, {
+            groupBy: row => row.studyDbId,
+            groupLabel: id => trialNames[id] || id,
+            yLabel: 'Trial',
+            rowHeight: 45
+        });
         populateOutlierTable(data, trait);
     });
 

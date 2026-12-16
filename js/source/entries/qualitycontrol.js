@@ -406,9 +406,17 @@ function populateCleanTable(data, outliers, trait) {
 
 
 
-export function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, minVal, maxVal) {
+// options (all optional; the defaults draw one box per location, as the QC tool does):
+//   groupBy:    row => key of the box the row belongs to
+//   groupLabel: key => text of that box on the y axis
+//   yLabel:     title of the y axis
+//   rowHeight:  minimum height in pixels of each box row
+export function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinMax, minVal, maxVal, options = {}) {
+  const groupBy = options.groupBy || (d => d.locationDbId);
+  const groupLabel = options.groupLabel || (key => key);
+  const yLabel = options.yLabel || "Location ID";
   const groupedData = d3.nest()
-    .key(d => d.locationDbId)
+    .key(groupBy)
     .entries(data);
   if (outlierMultiplier === null) { outlierMultiplier = 1.5; }
 
@@ -423,7 +431,8 @@ export function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinM
 
     if (values.length < 4) {
       return {
-        locationDbId: group.key,
+        groupKey: group.key,
+        locationDbId: group.values[0].locationDbId,
         values: [],
         points: [],
         outliers: [],
@@ -463,7 +472,7 @@ export function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinM
       return group.values
         .filter(v => parseFloat(v[selected_trait]) === value)
         .map(match => ({
-          locationDbId: group.key,
+          locationDbId: match.locationDbId,
           studyName: match.studyName,
           locationName: match.locationName,
           plotName: match.observationUnitName,
@@ -475,7 +484,8 @@ export function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinM
     allOutliers = allOutliers.concat(groupOutliers);
 
     return {
-      locationDbId: group.key,
+      groupKey: group.key,
+      locationDbId: group.values[0].locationDbId,
       values,
       points,
       outliers,
@@ -492,9 +502,12 @@ export function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinM
 
 
     // Drawing the boxplot
-    const margin = {top: 10, right: 30, bottom: 50, left: 40},
+    // Room on the left for the longest y-axis label (the default location ids fit in 40px)
+    const labels = boxplotData.map(d => String(groupLabel(d.groupKey)));
+    const longestLabel = labels.reduce((n, l) => Math.max(n, l.length), 0);
+    const margin = {top: 10, right: 30, bottom: 50, left: Math.min(260, Math.max(40, 30 + 6 * longestLabel))},
           width = 800 - margin.left - margin.right,
-          height = 400 - margin.top - margin.bottom;
+          height = Math.max(400 - margin.top - margin.bottom, boxplotData.length * (options.rowHeight || 0));
 
     d3.select("#trait_boxplot").select("svg").remove();
     
@@ -510,7 +523,7 @@ export function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinM
     .range([0, width]);
 
     const y = d3.scaleBand()
-        .domain(boxplotData.map(d => d.locationDbId))
+        .domain(boxplotData.map(d => d.groupKey))
         .range([0, height])
         .padding(0.1);
 
@@ -520,7 +533,7 @@ export function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinM
         .data(boxplotData.filter(d => d.values.length > 0)) // Skip empty groups
         .enter().append("g")
         .attr("class", "boxplot")
-        .attr("transform", d => "translate(0," + (y(d.locationDbId) + y.bandwidth() / 2) + ")");
+        .attr("transform", d => "translate(0," + (y(d.groupKey) + y.bandwidth() / 2) + ")");
 
     // Draw boxes
     boxplotGroup.append("rect")
@@ -565,7 +578,7 @@ export function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinM
 
     // Y-axis
     svg.append("g")
-        .call(d3.axisLeft(y));
+        .call(d3.axisLeft(y).tickFormat(key => groupLabel(key)));
 
     // Y-axis label
     svg.append("text")
@@ -574,7 +587,7 @@ export function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinM
         .attr("x", -height / 2) // Position in the center of the Y-axis
         .attr("y", -margin.left + 10) // Ensure it's within margins
         .attr("transform", "rotate(-90)") // Rotate to match Y-axis orientation
-        .text("Location ID");
+        .text(yLabel);
 
 
     // Draw individual points with jitter
@@ -582,7 +595,7 @@ export function drawBoxplot(data, selected_trait, outlierMultiplier, isFixedMinM
         .data(boxplotData.filter(d => d.values.length > 0)) // Skip empty groups
         .enter().append("g")
         .attr("class", "point")
-        .attr("transform", d => "translate(0," + y(d.locationDbId) + ")");
+        .attr("transform", d => "translate(0," + y(d.groupKey) + ")");
 
     // Create a tooltip div (one at a time: drop the one from the previous redraw)
     d3.selectAll(".qc-tooltip").remove();
