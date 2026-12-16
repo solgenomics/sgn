@@ -30,6 +30,8 @@ use CXGN::Stock;
 use CXGN::Transformation::ParseUpload;
 use CXGN::Transformation::StoreTransgeneExpressionData;
 use Time::Piece;
+use CXGN::UploadFile;
+use CXGN::Job;
 
 BEGIN { extends 'Catalyst::Controller::REST' }
 
@@ -184,7 +186,9 @@ sub add_transformation_identifier_POST :Args(0){
     my %has_roles = ();
     map { $has_roles{$_} = 1; } @user_roles;
 
-    if (! ( (exists($has_roles{$program_name}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
+    my $authz_program = $self->_program_name_for_project($c, $transformation_project_id);
+    if (!defined($authz_program)) { $c->stash->{rest} = { error => "Could not determine the breeding program for this request." }; return; }
+    if (! ( (exists($has_roles{$authz_program}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
         $c->stash->{rest} = { error => "You need to be either a curator, or a submitter associated with breeding program $program_name to add transformation identifiers." };
         return;
     }
@@ -349,17 +353,35 @@ sub upload_transformation_identifiers_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'transformation_identifiers',
+        metadata_schema => $metadata_schema
     });
 
         ## Store uploaded temporary file in archive
-    $archived_filename_with_path = $uploader->archive();
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
         return;
     }
     unlink $upload_tempfile;
+
+    my $upload_job = CXGN::Job->new({
+        schema => $schema,
+        people_schema => $c->dbic_schema("CXGN::People::Schema"),
+        sp_person_id => $user_id,
+        name => $upload_original_name." transformation identifiers upload",
+        job_type => 'upload',
+        submit_page => ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => {
+            file_type => 'transformation_identifiers',
+            user_name => $user_name,
+            file_id => $archived_file_id
+        }
+    });
+
+    $upload_job->update_status("submitted");
 
     #parse uploaded file with appropriate plugin
     my @stock_props = ('transformation_notes');
@@ -372,7 +394,7 @@ sub upload_transformation_identifiers_POST : Args(0) {
         my $return_error = '';
         my $parse_errors;
         if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error_string => "Could not get parsing errors"};
+            $return_error = "Could not get parsing errors";
         } else {
             $parse_errors = $parser->get_parse_errors();
             #print STDERR Dumper $parse_errors;
@@ -380,6 +402,8 @@ sub upload_transformation_identifiers_POST : Args(0) {
                 $return_error .= $error_string."<br>";
             }
         }
+        $upload_job->additional_args->{error_messages} = $parse_errors ? $parse_errors->{'error_messages'} : $return_error;
+        $upload_job->update_status("failed");
         $c->stash->{rest} = {error_string => $return_error};
         $c->detach();
     }
@@ -412,13 +436,16 @@ sub upload_transformation_identifiers_POST : Args(0) {
         };
 
         if ($@) {
+            $upload_job->additional_args->{error_messages} = "An error occurred creating transformation IDs: $@";
+            $upload_job->update_status("failed");
             $c->stash->{rest} = { success => 0, error => $@ };
             print STDERR "An error condition occurred, was not able to create transformation ID. ($@).\n";
             return;
         }
     }
 
-
+    $upload_job->additional_args->{success_messages} = "Transformation identifiers uploaded successfully.";
+    $upload_job->update_status("finished");
     $c->stash->{rest} = {success => "1",};
 }
 
@@ -519,6 +546,13 @@ sub add_transformants_POST :Args(0){
     my $program_id = $c->req->param('program_id');
     my $program_name = $c->req->param('program_name');
     my $source_info = $c->req->param('source_info');
+    my $breeding_program_serial_numbers = $c->config->{breeding_program_serial_numbers};
+    my $serial_number_type;
+    if ($breeding_program_serial_numbers) {
+        $serial_number_type = 'breeding_program';
+    } else {
+        $serial_number_type = 'transformation_id';
+    }
 
     if (!$c->user()) {
         $c->res->redirect( uri( path => '/user/login', query => { goto_url => $c->req->uri->path_query } ) );
@@ -534,7 +568,9 @@ sub add_transformants_POST :Args(0){
     my %has_roles = ();
     map { $has_roles{$_} = 1; } @user_roles;
 
-    if (! ( (exists($has_roles{$program_name}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
+    my $authz_program = $self->_program_name_for_program_id($c, $program_id);
+    if (!defined($authz_program)) { $c->stash->{rest} = { error => "Could not determine the breeding program for this request." }; return; }
+    if (! ( (exists($has_roles{$authz_program}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
         $c->stash->{rest} = { error => "You need to be either a curator, or a submitter associated with breeding program $program_name to add new transformants." };
         return;
     }
@@ -542,7 +578,7 @@ sub add_transformants_POST :Args(0){
     my $user_id = $c->user()->get_object()->get_sp_person_id();
     my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado', $user_id);
 
-    my $autogenerated_names = CXGN::Transformation::CreateTransformantAutogeneratedNames->new({schema => $schema, dbh => $dbh, breeding_program_id => $program_id, name_format => $name_format, number_of_names => $new_name_count, source_info => $source_info });
+    my $autogenerated_names = CXGN::Transformation::CreateTransformantAutogeneratedNames->new({schema => $schema, dbh => $dbh, breeding_program_id => $program_id, name_format => $name_format, number_of_names => $new_name_count, source_info => $source_info, serial_number_type => $serial_number_type, transformation_stock_id => $transformation_stock_id });
     my $return = $autogenerated_names->create_names();
     if (!$return){
         $c->stash->{rest} = {error => "Error generating transformant names"};
@@ -575,15 +611,17 @@ sub add_transformants_POST :Args(0){
         return;
     }
 
-    my $name_metadata_cvterm = SGN::Model::Cvterm->get_cvterm_row($schema, 'transformant_autogenerated_name_metadata', 'project_property');
-    my $program = $schema->resultset('Project::Project')->find({ project_id => $program_id});
-    my $metadata_projectprop_rs = $program->projectprops({type_id => $name_metadata_cvterm->cvterm_id});
-    if ($metadata_projectprop_rs->count == 1){
-        my $stored_name_metadata_string = $metadata_projectprop_rs->first->value();
-        my $name_metadata_hash = decode_json $stored_name_metadata_string;
-        $name_metadata_hash->{$name_format}->{'last_serial_number'} = $new_last_serial_number;
-        my $new_name_metadata_string = encode_json $name_metadata_hash;
-        $metadata_projectprop_rs->first->update({value=>$new_name_metadata_string});
+    if ($serial_number_type eq 'breeding_program') {
+        my $name_metadata_cvterm = SGN::Model::Cvterm->get_cvterm_row($schema, 'transformant_autogenerated_name_metadata', 'project_property');
+        my $program = $schema->resultset('Project::Project')->find({ project_id => $program_id});
+        my $metadata_projectprop_rs = $program->projectprops({type_id => $name_metadata_cvterm->cvterm_id});
+        if ($metadata_projectprop_rs->count == 1){
+            my $stored_name_metadata_string = $metadata_projectprop_rs->first->value();
+            my $name_metadata_hash = decode_json $stored_name_metadata_string;
+            $name_metadata_hash->{$name_format}->{'last_serial_number'} = $new_last_serial_number;
+            my $new_name_metadata_string = encode_json $name_metadata_hash;
+            $metadata_projectprop_rs->first->update({value=>$new_name_metadata_string});
+        }
     }
 
     my $tracking_transformation = $c->config->{tracking_transformation};
@@ -663,6 +701,14 @@ sub add_transformants_using_list_POST : Args(0) {
         return;
     } else {
         $transformation_stock_id = $transformation_identifier_rs->stock_id();
+    }
+
+    # Authorize against the transformation's real breeding program, not the
+    # program name sent by the client.
+    my $authz_program = $self->_program_name_for_transformation($c, $transformation_stock_id);
+    if (!defined($authz_program) || ! ( (exists($has_roles{$authz_program}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
+        $c->stash->{rest} = { error => "You do not have privileges on the breeding program of transformation $transformation_name." };
+        return;
     }
 
     my $list = CXGN::List->new( { dbh=>$dbh, list_id=>$list_id });
@@ -796,7 +842,9 @@ sub set_autogenerated_name_format_POST :Args(0){
     my %has_roles = ();
     map { $has_roles{$_} = 1; } @user_roles;
 
-    if (! ( (exists($has_roles{$program_name}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
+    my $authz_program = $self->_program_name_for_project($c, $project_id);
+    if (!defined($authz_program)) { $c->stash->{rest} = { error => "Could not determine the breeding program for this request." }; return; }
+    if (! ( (exists($has_roles{$authz_program}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
         $c->stash->{rest} = { error => "You need to be either a curator, or a submitter associated with breeding program $program_name to set autogenerated name format for new transformants." };
         return;
     }
@@ -849,7 +897,9 @@ sub set_default_plant_material_POST :Args(0){
     my %has_roles = ();
     map { $has_roles{$_} = 1; } @user_roles;
 
-    if (! ( (exists($has_roles{$program_name}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
+    my $authz_program = $self->_program_name_for_project($c, $project_id);
+    if (!defined($authz_program)) { $c->stash->{rest} = { error => "Could not determine the breeding program for this request." }; return; }
+    if (! ( (exists($has_roles{$authz_program}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
         $c->stash->{rest} = { error => "You need to be either a curator, or a submitter associated with breeding program $program_name to set default plant material for transformation." };
         return;
     }
@@ -999,7 +1049,9 @@ sub set_transformation_control_POST :Args(0){
     my %has_roles = ();
     map { $has_roles{$_} = 1; } @user_roles;
 
-    if (! ( (exists($has_roles{$program_name}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
+    my $authz_program = $self->_program_name_for_transformation($c, $transformation_stock_id);
+    if (!defined($authz_program)) { $c->stash->{rest} = { error => "Could not determine the breeding program for this request." }; return; }
+    if (! ( (exists($has_roles{$authz_program}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
         $c->stash->{rest} = { error => "You need to be either a curator, or a submitter associated with breeding program $program_name to set a control for this transformation ID." };
         return;
     }
@@ -1049,7 +1101,9 @@ sub set_as_control_POST :Args(0){
     my %has_roles = ();
     map { $has_roles{$_} = 1; } @user_roles;
 
-    if (! ( (exists($has_roles{$program_name}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
+    my $authz_program = $self->_program_name_for_transformation($c, $transformation_stock_id);
+    if (!defined($authz_program)) { $c->stash->{rest} = { error => "Could not determine the breeding program for this request." }; return; }
+    if (! ( (exists($has_roles{$authz_program}) && exists($has_roles{submitter})) || exists($has_roles{curator}))) {
         $c->stash->{rest} = { error => "You need to be either a curator, or a submitter associated with breeding program $program_name to set this transformation ID as a control." };
         return;
     }
@@ -1289,17 +1343,35 @@ sub upload_transgenic_historical_data_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'transgenic_historical_data',
+        metadata_schema => $metadata_schema
     });
 
         ## Store uploaded temporary file in archive
-    $archived_filename_with_path = $uploader->archive();
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
         return;
     }
     unlink $upload_tempfile;
+
+    my $upload_job = CXGN::Job->new({
+        schema => $schema,
+        people_schema => $c->dbic_schema("CXGN::People::Schema"),
+        sp_person_id => $user_id,
+        name => $upload_original_name." transgenic historical data upload",
+        job_type => 'upload',
+        submit_page => ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => {
+            file_type => 'transgenic_historical_data',
+            user_name => $user_name,
+            file_id => $archived_file_id
+        }
+    });
+
+    $upload_job->update_status("submitted");
 
     #parse uploaded file with appropriate plugin
     my @stock_props = ('transformation_notes');
@@ -1312,7 +1384,7 @@ sub upload_transgenic_historical_data_POST : Args(0) {
         my $return_error = '';
         my $parse_errors;
         if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error => "Could not get parsing errors"};
+            $return_error = "Could not get parsing errors";
         } else {
             $parse_errors = $parser->get_parse_errors();
             #print STDERR Dumper $parse_errors;
@@ -1320,6 +1392,8 @@ sub upload_transgenic_historical_data_POST : Args(0) {
                 $return_error .= $error_string."<br>";
             }
         }
+        $upload_job->additional_args->{error_messages} = $parse_errors ? $parse_errors->{'error_messages'} : $return_error;
+        $upload_job->update_status("failed");
         $c->stash->{rest} = {error => $return_error};
         $c->detach();
     }
@@ -1339,7 +1413,10 @@ sub upload_transgenic_historical_data_POST : Args(0) {
 
                 my @check_type = keys %$vector_type_info;
                 if (scalar(@check_type) > 1) {
-                    $c->stash->{rest} = { error => "Error! Vector construct: $vector_construct in batch: $batch_number is assigned as both a control and a construct. Please check is_a_control column."};
+                    my $error_message = "Error! Vector construct: $vector_construct in batch: $batch_number is assigned as both a control and a construct. Please check is_a_control column.";
+                    $upload_job->additional_args->{error_messages} = $error_message;
+                    $upload_job->update_status("failed");
+                    $c->stash->{rest} = { error => $error_message};
                     return;
                 }
 
@@ -1353,7 +1430,10 @@ sub upload_transgenic_historical_data_POST : Args(0) {
                 my $transformant_info = $vector_type_info->{$type};
                 my @check_accession_type = keys %$transformant_info;
                 if (scalar(@check_accession_type) > 1) {
-                    $c->stash->{rest} = { error => "Error! All accessions in the same file should have the same accession type (either an existing accession in the database or new accession)."};
+                    my $error_message = "Error! All accessions in the same file should have the same accession type (either an existing accession in the database or new accession).";
+                    $upload_job->additional_args->{error_messages} = $error_message;
+                    $upload_job->update_status("failed");
+                    $c->stash->{rest} = { error => $error_message};
                     return;
                 }
 
@@ -1380,13 +1460,19 @@ sub upload_transgenic_historical_data_POST : Args(0) {
                 my $add = $add_transformation->add_transformation_identifier();
                 my $add_transformation_id_error = $add->{error};
                 if ($add_transformation_id_error) {
-                    $c->stash->{rest} = { error => "Error! Cannot generate transformation identifier for vector construct: $vector_construct in batch: $batch_number. $add_transformation_id_error."};
+                    my $error_message = "Error! Cannot generate transformation identifier for vector construct: $vector_construct in batch: $batch_number. $add_transformation_id_error.";
+                    $upload_job->additional_args->{error_messages} = $error_message;
+                    $upload_job->update_status("failed");
+                    $c->stash->{rest} = { error => $error_message};
                     return;
                 }
 
                 my $transformation_stock_id = $add->{transformation_id};
                 if (!$transformation_stock_id) {
-                    $c->stash->{rest} = { error => "Error! Cannot generate transformation identifier for vector construct: $vector_construct in batch: $batch_number."};
+                    my $error_message = "Error! Cannot generate transformation identifier for vector construct: $vector_construct in batch: $batch_number.";
+                    $upload_job->additional_args->{error_messages} = $error_message;
+                    $upload_job->update_status("failed");
+                    $c->stash->{rest} = { error => $error_message};
                     return;
                 }
 
@@ -1405,7 +1491,10 @@ sub upload_transgenic_historical_data_POST : Args(0) {
                         my $response = $add_transformants->add_transformant();
                         my $add_transformant_error = $response->{error};
                         if ($add_transformant_error){
-                            $c->stash->{rest} = {error => "Error adding new accessions for vector construct: $vector_construct in batch $batch_number."};
+                            my $error_message = "Error adding new accessions for vector construct: $vector_construct in batch $batch_number.";
+                            $upload_job->additional_args->{error_messages} = $error_message;
+                            $upload_job->update_status("failed");
+                            $c->stash->{rest} = {error => $error_message};
                             return;
                         }
                     } elsif ($accession_type eq 'existing_accession') {
@@ -1419,7 +1508,10 @@ sub upload_transgenic_historical_data_POST : Args(0) {
                         my $response = $add_transformants->link_info();
                         my $add_transformant_error = $response->{error};
                         if ($add_transformant_error){
-                            $c->stash->{rest} = {error => "Error linking accession names with transformation info for vector construct: $vector_construct in batch $batch_number."};
+                            my $error_message = "Error linking accession names with transformation info for vector construct: $vector_construct in batch $batch_number.";
+                            $upload_job->additional_args->{error_messages} = $error_message;
+                            $upload_job->update_status("failed");
+                            $c->stash->{rest} = {error => $error_message};
                             return;
                         }
                     }
@@ -1440,7 +1532,10 @@ sub upload_transgenic_historical_data_POST : Args(0) {
                         my $transformation_obj = CXGN::Transformation::Transformation->new({schema=>$schema, dbh=>$dbh, transformation_stock_id=>$id, transformation_control_stock_id=>$control_id});
                         my $error = $transformation_obj->set_transformation_control();
                         if ($error) {
-                            $c->stash->{rest} = { error => "An error occurred attempting to set transformation control for batch: $batch_number. ($@)" };
+                            my $error_message = "An error occurred attempting to set transformation control for batch: $batch_number. ($error)";
+                            $upload_job->additional_args->{error_messages} = $error_message;
+                            $upload_job->update_status("failed");
+                            $c->stash->{rest} = { error => $error_message };
                             return;
                         }
                     }
@@ -1449,6 +1544,8 @@ sub upload_transgenic_historical_data_POST : Args(0) {
         }
     }
 
+    $upload_job->additional_args->{success_messages} = "Transgenic historical data uploaded successfully.";
+    $upload_job->update_status("finished");
     $c->stash->{rest} = {success => "1",};
 
 }
@@ -1612,11 +1709,13 @@ sub upload_qPCR_data_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'qPCR_data',
+        metadata_schema => $metadata_schema
     });
 
         ## Store uploaded temporary file in archive
-    $archived_filename_with_path = $uploader->archive();
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -1624,7 +1723,23 @@ sub upload_qPCR_data_POST : Args(0) {
     }
     unlink $upload_tempfile;
 
-    my $gene_type_id  =  SGN::Model::Cvterm->get_cvterm_row($schema, 'Gene', 'stock_property')->cvterm_id;
+    my $upload_job = CXGN::Job->new({
+        schema => $schema,
+        people_schema => $c->dbic_schema("CXGN::People::Schema"),
+        sp_person_id => $user_id,
+        name => $upload_original_name." qPCR data upload",
+        job_type => 'upload',
+        submit_page => ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => {
+            file_type => 'qPCR_data',
+            user_name => $user_name,
+            file_id => $archived_file_id
+        }
+    });
+
+    $upload_job->update_status("submitted");
+
+    my $gene_type_id =  SGN::Model::Cvterm->get_cvterm_row($schema, 'Gene', 'stock_property')->cvterm_id;
     my $gene_stockprop_rs = $schema->resultset("Stock::Stockprop")->find({stock_id => $vector_id, type_id => $gene_type_id});
     my $gene_info;
     if ($gene_stockprop_rs) {
@@ -1650,7 +1765,7 @@ sub upload_qPCR_data_POST : Args(0) {
         my $return_error = '';
         my $parse_errors;
         if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error_string => "Could not get parsing errors"};
+            $return_error = "Could not get parsing errors";
         } else {
             $parse_errors = $parser->get_parse_errors();
             #print STDERR Dumper $parse_errors;
@@ -1658,6 +1773,8 @@ sub upload_qPCR_data_POST : Args(0) {
                 $return_error .= $error_string."<br>";
             }
         }
+        $upload_job->additional_args->{error_messages} = $parse_errors ? $parse_errors->{'error_messages'} : $return_error;
+        $upload_job->update_status("failed");
         $c->stash->{rest} = {error_string => $return_error};
         $c->detach();
     }
@@ -1706,12 +1823,16 @@ sub upload_qPCR_data_POST : Args(0) {
                 $error = $return->{error};
             }
             if ($error) {
+                $upload_job->additional_args->{error_messages} = $error;
+                $upload_job->update_status("failed");
                 $c->stash->{rest} = { error => $error};
                 return;
             }
         }
     };
 
+    $upload_job->additional_args->{success_messages} = "qPCR data uploaded successfully.";
+    $upload_job->update_status("finished");
     $c->stash->{rest} = {success => "1"};
 }
 
@@ -1960,6 +2081,7 @@ sub upload_transgenic_lines : Path('/ajax/transformation/upload_transgenic_lines
 sub upload_transgenic_lines_POST : Args(0) {
     my $self = shift;
     my $c = shift;
+    my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
     my $phenome_schema = $c->dbic_schema("CXGN::Phenome::Schema");
     my $dbh = $c->dbc->dbh;
     my $breeding_program_name = $c->req->param('project_breeding_program_name');
@@ -2030,17 +2152,35 @@ sub upload_transgenic_lines_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'transgenic_lines',
+        metadata_schema => $metadata_schema
     });
 
         ## Store uploaded temporary file in archive
-    $archived_filename_with_path = $uploader->archive();
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
         return;
     }
     unlink $upload_tempfile;
+
+    my $upload_job = CXGN::Job->new({
+        schema => $schema,
+        people_schema => $c->dbic_schema("CXGN::People::Schema"),
+        sp_person_id => $user_id,
+        name => $upload_original_name." transgenic lines upload",
+        job_type => 'upload',
+        submit_page => ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => {
+            file_type => 'transgenic_lines',
+            user_name => $user_name,
+            file_id => $archived_file_id
+        }
+    });
+
+    $upload_job->update_status("submitted");
 
     $parser = CXGN::Transformation::ParseUpload->new(chado_schema => $schema, filename => $archived_filename_with_path);
 
@@ -2050,7 +2190,7 @@ sub upload_transgenic_lines_POST : Args(0) {
         my $return_error = '';
         my $parse_errors;
         if (!$parser->has_parse_errors() ){
-            $c->stash->{rest} = {error_string => "Could not get parsing errors"};
+            $return_error = "Could not get parsing errors";
         } else {
             $parse_errors = $parser->get_parse_errors();
             #print STDERR Dumper $parse_errors;
@@ -2058,6 +2198,8 @@ sub upload_transgenic_lines_POST : Args(0) {
                 $return_error .= $error_string."<br>";
             }
         }
+        $upload_job->additional_args->{error_messages} = $parse_errors ? $parse_errors->{'error_messages'} : $return_error;
+        $upload_job->update_status("failed");
         $c->stash->{rest} = {error_string => $return_error};
         $c->detach();
     }
@@ -2065,8 +2207,14 @@ sub upload_transgenic_lines_POST : Args(0) {
     if ($parsed_data){
         foreach my $transformation_identifier (keys %$parsed_data) {
             my $transformation_type_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'transformation', 'stock_type')->cvterm_id();
-            my $transformation_stock_id;
             my $transformation_identifier_rs = $schema->resultset("Stock::Stock")->find( { uniquename => $transformation_identifier, type_id => $transformation_type_id });
+            if (!$transformation_identifier_rs) {
+                my $error_message = "Transformation identifier $transformation_identifier was not found in the database.";
+                $upload_job->additional_args->{error_messages} = $error_message;
+                $upload_job->update_status("failed");
+                $c->stash->{rest} = { error => $error_message };
+                return;
+            }
             my $transformation_stock_id = $transformation_identifier_rs->stock_id();
             my $new_transformant_names = $parsed_data->{$transformation_identifier};
             my @new_names = keys %$new_transformant_names;
@@ -2085,6 +2233,8 @@ sub upload_transgenic_lines_POST : Args(0) {
             };
 
             if ($@) {
+                $upload_job->additional_args->{error_messages} = "An error occurred creating new transformants: $@";
+                $upload_job->update_status("failed");
                 $c->stash->{rest} = { success => 0, error => $@ };
                 print STDERR "An error condition occurred, was not able to create new transformants. ($@).\n";
                 return;
@@ -2092,11 +2242,42 @@ sub upload_transgenic_lines_POST : Args(0) {
         }
     };
 
+    $upload_job->additional_args->{success_messages} = "Transgenic lines uploaded successfully.";
+    $upload_job->update_status("finished");
     $c->stash->{rest} = {success => "1",};
 
 }
 
 
 ###
+# --- Security helpers: resolve the breeding program from the object being
+# changed, so authorization cannot be based on a program name sent by the client.
+sub _program_name_for_project {
+    my ($self, $c, $project_id) = @_;
+    return unless defined($project_id) && $project_id =~ /\A[0-9]+\z/;
+    my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
+    my $ref = CXGN::BreedersToolbox::Projects->new({ schema => $schema })->get_breeding_programs_by_trial($project_id);
+    return unless $ref && scalar(@$ref);
+    return $ref->[0][1];
+}
+
+sub _program_name_for_program_id {
+    my ($self, $c, $program_id) = @_;
+    return unless defined($program_id) && $program_id =~ /\A[0-9]+\z/;
+    my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
+    my $p = $schema->resultset('Project::Project')->find({ project_id => $program_id });
+    return $p ? $p->name() : undef;
+}
+
+sub _program_name_for_transformation {
+    my ($self, $c, $transformation_stock_id) = @_;
+    return unless defined($transformation_stock_id) && $transformation_stock_id =~ /\A[0-9]+\z/;
+    my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
+    my $t = CXGN::Transformation::Transformation->new({ schema => $schema, dbh => $schema->storage->dbh(), transformation_stock_id => $transformation_stock_id });
+    my $ap = $t->get_associated_projects();
+    return unless $ap && scalar(@$ap);
+    return $ap->[0][3];
+}
+
 1;#
 ###

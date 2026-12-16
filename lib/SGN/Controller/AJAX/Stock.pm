@@ -70,7 +70,7 @@ sub add_stockprop_POST {
     my $response;
     my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
     if (!$c->user()) {
-	    $c->stash->{rest} = { error => "Log in required for adding stock properties." }; 
+	    $c->stash->{rest} = { error => "Log in required for adding stock properties." };
         return;
     }
 
@@ -952,14 +952,20 @@ sub stock_autocomplete_GET :Args(0) {
     $term =~ s/\s+/ /g;
 
     my $stock_type_where = '';
+    my @bind = ('%'.$term.'%');
     if ($stock_type_id){
-        $stock_type_where = " AND type_id = $stock_type_id ";
+        if ($stock_type_id !~ /^\d+$/) {
+            $c->stash->{rest} = { error => 'stock_type_id must be a number.' };
+            $c->detach();
+        }
+        $stock_type_where = " AND type_id = ? ";
+        push @bind, $stock_type_id;
     }
 
     my @response_list;
     my $q = "select distinct(uniquename) from stock where uniquename ilike ? $stock_type_where ORDER BY stock.uniquename LIMIT 100";
     my $sth = $c->dbc->dbh->prepare($q);
-    $sth->execute('%'.$term.'%');
+    $sth->execute(@bind);
     while (my ($stock_name) = $sth->fetchrow_array) {
 	push @response_list, $stock_name;
     }
@@ -969,7 +975,7 @@ sub stock_autocomplete_GET :Args(0) {
     $c->stash->{rest} = \@response_list;
 }
 
-=head2 accession_autocomplete
+=head2 accession_vector_construct_autocomplete
 
  Usage:
  Desc:
@@ -980,9 +986,9 @@ sub stock_autocomplete_GET :Args(0) {
 
 =cut
 
-sub accession_autocomplete : Local : ActionClass('REST') { }
+sub accession_vector_construct_autocomplete : Local : ActionClass('REST') { }
 
-sub accession_autocomplete_GET :Args(0) {
+sub accession_vector_construct_autocomplete_GET :Args(0) {
     my ($self, $c) = @_;
 
     my $term = $c->req->param('term');
@@ -1326,7 +1332,7 @@ sub cross_male_parent_autocomplete_GET : Args(0){
 }
 
 
-=head2 only_accession_autocomplete
+=head2 accession_autocomplete
 
  Usage:
  Desc:
@@ -1337,9 +1343,9 @@ sub cross_male_parent_autocomplete_GET : Args(0){
 
 =cut
 
-sub only_accession_autocomplete : Local : ActionClass('REST') { }
+sub accession_autocomplete : Local : ActionClass('REST') { }
 
-sub only_accession_autocomplete_GET :Args(0) {
+sub accession_autocomplete_GET :Args(0) {
     my ($self, $c) = @_;
 
     my $term = $c->req->param('term');
@@ -1410,19 +1416,23 @@ sub parents_GET : Path('/ajax/stock/parents') Args(0) {
     $parent_types{$female_parent_type_id} = "female";
     $parent_types{$male_parent_type_id} = "male";
 
-    my $parent_rs = $schema->resultset("Stock::StockRelationship")->search( { 'me.type_id' => { -in => [ $female_parent_type_id, $male_parent_type_id] }, object_id => $stock_id })->search_related("subject");
+    my $parent_rs = $schema->resultset("Stock::StockRelationship")->search( { 'me.type_id' => { -in => [ $female_parent_type_id, $male_parent_type_id] }, object_id => $stock_id }, { prefetch => 'subject' });
 
     my @parents;
-    while (my $p = $parent_rs->next()) {
+    my @relationships;
+    while (my $relationship = $parent_rs->next()) {
+	my $p = $relationship->subject;
 	push @parents, [
 	    $p->get_column("stock_id"),
 	    $p->get_column("uniquename"),
 	];
+	push @relationships, { parent_id => $p->stock_id, parent_name => $p->uniquename, parent_type => $parent_types{$relationship->type_id} };
 
     }
     $c->stash->{rest} = {
 	stock_id => $stock_id,
 	parents => \@parents,
+	relationships => \@relationships,
     };
 }
 
@@ -1430,6 +1440,13 @@ sub remove_stock_parent : Local : ActionClass('REST') { }
 
 sub remove_parent_GET : Path('/ajax/stock/parent/remove') Args(0) {
     my ($self, $c) = @_;
+
+    # A state change must not happen on a GET (it can be triggered from another
+    # site through a logged-in user's browser); require POST.
+    if ($c->req->method ne 'POST') {
+        $c->stash->{rest} = { error => "This action requires a POST request." };
+        return;
+    }
 
     my $stock_id = $c->req->param("stock_id");
     my $parent_id = $c->req->param("parent_id");
@@ -1444,13 +1461,28 @@ sub remove_parent_GET : Path('/ajax/stock/parent/remove') Args(0) {
 	return;
     }
 
-    my $q = $c->dbic_schema("Bio::Chado::Schema")->resultset("Stock::StockRelationship")->find( { object_id => $stock_id, subject_id=> $parent_id });
+    my $schema = $c->dbic_schema("Bio::Chado::Schema");
+    my $parent_type = $c->req->param('parent_type');
+    if (defined($parent_type) && $parent_type ne 'female' && $parent_type ne 'male') {
+	$c->stash->{rest} = { error => 'Parent type must be female or male.' };
+	return;
+    }
+    my @roles = defined($parent_type) ? ($parent_type) : qw(female male);
+    my @type_ids = map { SGN::Model::Cvterm->get_cvterm_row($schema, $_.'_parent', 'stock_relationship')->cvterm_id } @roles;
+    my @relationships = $schema->resultset('Stock::StockRelationship')->search({
+	object_id => $stock_id, subject_id => $parent_id, type_id => { -in => \@type_ids },
+    })->all;
+    if (@relationships != 1) {
+	$c->stash->{rest} = { error => @relationships ? 'This parent has more than one role. Select a role to remove.' : 'The parent relationship was not found.' };
+	return;
+    }
 
     eval {
-	$q->delete();
+	$relationships[0]->delete();
     };
     if ($@) {
-	$c->stash->{rest} = { error => $@ };
+	print STDERR $@;
+	$c->stash->{rest} = { error => 'An error occurred while removing the parent.' };
 	return;
     }
 
@@ -1472,7 +1504,7 @@ sub remove_parent_GET : Path('/ajax/stock/parent/remove') Args(0) {
 
 sub add_stock_parent : Local : ActionClass('REST') { }
 
-sub add_stock_parent_GET :Args(0) {
+sub add_stock_parent_POST :Args(0) {
     my ($self, $c) = @_;
     if (!$c->user()) {
 	print STDERR "User not logged in... not associating stocks.\n";
@@ -2490,19 +2522,19 @@ sub stock_additional_file_upload :Chained('/stock/get_stock') PathPart('upload_a
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema"),
+        file_type => 'accession_additional_file_upload'
     });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
+    my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
         $c->detach();
     }
     unlink $upload_tempfile;
-    my $md5checksum = $md5->hexdigest();
 
     my $stock = CXGN::Stock->new({schema=>$schema,stock_id=>$stock_id});
-    my $result = $stock->associate_uploaded_file($user_id, $archived_filename_with_path, $md5checksum, $stock_id );
+    my $result = $stock->associate_uploaded_file($archived_file_id, $stock_id);
     if ($result->{error}){
         $c->stash->{rest} = {error=>$result->{error}};
         $c->detach();
@@ -2632,6 +2664,15 @@ sub set_display_image : Path('/ajax/stock/set_display_image') : ActionClass('RES
 
 sub set_display_image_POST : Args(0) {
     my ($self, $c) = @_;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error_string => 'You must be logged in to set the display image.' };
+        return;
+    }
+    if (!$c->user()->check_roles('curator') && !$c->user()->check_roles('submitter')) {
+        $c->stash->{rest} = { error_string => 'You must be a curator or submitter to set the display image.' };
+        return;
+    }
 
     my $stock_id = $c->req->param('stock_id');
     my $image_id = $c->req->param('image_id');
@@ -2920,11 +2961,12 @@ sub upload_derived_accessions_file_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        metadata_schema => $metadata_schema
     });
 
     ## Store uploaded temporary file in archive
-    $archived_filename_with_path = $uploader->archive();
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};

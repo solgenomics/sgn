@@ -58,14 +58,17 @@ sub send_email {
 
     $body .= $request_info;
 
-    # Encode any decoded/wide-character text (e.g. non-ASCII web form input)
+    # Encode any decoded/wide-character body (e.g. non-ASCII web form input)
     # to UTF-8 bytes so it can't crash the send with "Wide character in print".
-    # Strings that are already bytes are left alone.
-    $subject = Encode::encode( 'UTF-8', $subject, Encode::FB_DEFAULT ) if utf8::is_utf8($subject);
+    # A body that is already bytes is left alone.
+    # The subject stays text: the SMTP sender MIME-encodes it itself, and the
+    # sendmail path encodes it below. Encoding it to bytes here made the SMTP
+    # sender encode it twice, so non-ASCII subjects arrived garbled.
+    $subject = Encode::decode( 'UTF-8', $subject, Encode::FB_DEFAULT ) if !utf8::is_utf8($subject);
     $body    = Encode::encode( 'UTF-8', $body,    Encode::FB_DEFAULT ) if utf8::is_utf8($body);
     $subject =~ tr/\r\n//d;    # keep a bad value from breaking the headers
 
-    print STDERR "$subject\n\n$body";
+    print STDERR Encode::encode( 'UTF-8', $subject ) . "\n\n$body";
 
     if ( $vhost_conf->get_conf('disable_emails') ) {
         print STDERR "CXGN::Contact: Email disabled in config; no email sent from $mailfrom to $mailto.\n";
@@ -116,7 +119,7 @@ sub send_email {
         my %mail = (
             To      => $mailto,
             From    => $mailfrom,
-            Subject => $subject,
+            Subject => Encode::encode( 'MIME-Header', $subject ),
             Body    => $body,
         );
 

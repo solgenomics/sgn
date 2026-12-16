@@ -129,6 +129,12 @@ sub list_seedlots :Path('/ajax/breeders/seedlots') :Args(0) {
 sub seedlot_base : Chained('/') PathPart('ajax/breeders/seedlot') CaptureArgs(1) {
     my $self = shift;
     my $c = shift;
+
+    if ($c->action->name eq 'seedlot_maintenance_event' && $c->req->method eq 'DELETE' && !$c->user()) {
+        $c->stash->{rest} = { error => 'You must be logged in to delete seedlot maintenance events.' };
+        $c->detach();
+    }
+
     my $seedlot_id = shift;
 
     $c->stash->{schema} = $c->dbic_schema("Bio::Chado::Schema");
@@ -648,9 +654,11 @@ sub upload_seedlots_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'seedlots',
+        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
     });
-    my $archived_filename_with_path = $uploader->archive();
+    my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
     my $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -879,9 +887,11 @@ sub upload_seedlots_inventory_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'seedlot_inventory',
+        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
     });
-    my $archived_filename_with_path = $uploader->archive();
+    my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
     my $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -1673,6 +1683,16 @@ sub seedlot_maintenance_event_GET {
 sub seedlot_maintenance_event_DELETE {
     my $self = shift;
     my $c = shift;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error => 'You must be logged in to delete seedlot maintenance events.' };
+        return;
+    }
+    if (!$c->user()->check_roles('curator') && !$c->user()->check_roles('submitter')) {
+        $c->stash->{rest} = { error => 'You must be a curator or submitter to delete seedlot maintenance events.' };
+        return;
+    }
+
     my $event_id = shift;
     my $seedlot = $c->stash->{seedlot};
 
@@ -1740,9 +1760,10 @@ sub seedlot_maintenance_event_upload_POST : Args(0) {
             archive_filename => $upload_original_name,
             timestamp => $timestamp,
             user_id => $user_id,
-            user_role => $user_role
+            user_role => $user_role,
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
         });
-        my $archived_filepath = $uploader->archive();
+        my ($archived_file_id, $archived_filepath) = $uploader->archive();
         if (!$archived_filepath) {
             $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
             $c->detach();
@@ -2008,9 +2029,11 @@ sub upload_transactions_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'seedlot_transaction',
+        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
     });
-    my $archived_filename_with_path = $uploader->archive();
+    my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
     my $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
