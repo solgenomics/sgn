@@ -149,7 +149,7 @@ knitr::include_graphics('assets/images/pedigree_upload_format.png')
 
 On an accession detail page, open **Pedigree** and click **Edit parents**.
 Choose a **Female Parent**, a **Male Parent**, and a **Cross Type**.
-Select each parent from the suggestions. If names coincide, use the stock type, species, and ID to identify the record.
+Type at least two characters and select each parent from the suggestions. If names coincide, use the stock type, species, and ID to identify the record.
 Leave the male field blank for a new open-pollinated pedigree if the male is unknown.
 For self pollination, select the same accession in both fields.
 To replace a saved parent, select the new parent and confirm the replacement before clicking **Save**.

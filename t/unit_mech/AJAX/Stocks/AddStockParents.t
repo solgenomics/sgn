@@ -31,6 +31,17 @@ my @params = (
 );
 my $mech = Test::WWW::Mechanize->new(autocheck => 0);
 
+for my $role (qw(female male)) {
+    my $lookup = "http://localhost:3010/ajax/stock/pedigree_parent_autocomplete?parent_type=$role&term=";
+    for my $short ('t', '+t+', '++') {
+        $mech->get_ok($lookup . $short);
+        is_deeply(decode_json($mech->content()), [], "$role lookup ignores '$short'");
+    }
+    $mech->get_ok($lookup . 'te');
+    my $matches = decode_json($mech->content());
+    ok(@$matches && @$matches <= 20, "$role lookup returns bounded suggestions for two letters");
+}
+
 $mech->post($url, \@params);
 my $response = eval { decode_json($mech->content()) } || {};
 is($response->{error}, 'Log in as a curator or submitter to save parents.', 'anonymous POST is refused');
