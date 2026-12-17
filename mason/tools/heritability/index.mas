@@ -333,7 +333,8 @@ jQuery(document).ready(function() {
 				}
 				$('#heritability_output').append(table);
                 
-                $('#download-button').click(function() {
+                // One handler at a time: each result replaces the previous one's.
+                $('#download-button').off('click').on('click', function() {
 					var csvContent = "data:text/csv;charset=utf-8,";
 
 					// Add table headers to CSV content

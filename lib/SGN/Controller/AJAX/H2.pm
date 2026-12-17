@@ -132,13 +132,9 @@ sub create_heritability_phenodata_file {
     }
 
 
-    my $h2_cache_dir = $self->heritability_cache_dir($c);
-
-    copy($phenotype_file, $h2_cache_dir)
-    or die "could not copy $phenotype_file to $h2_cache_dir";
-
-    my $file = basename($phenotype_file);
-    $c->stash->{phenotype_file_name} = File::Spec->catfile($h2_cache_dir, $file);
+    # The analysis reads the phenotype file where the query wrote it
+    # (temp_pheno_h2_input_file): no copy into the cache directory.
+    $c->stash->{phenotype_file_name} = $phenotype_file;
 
 }
 
@@ -440,6 +436,11 @@ sub heritability_cache_dir {
     my $trial_id = $c->stash->{trial_id} || $c->stash->{pop_id};
     print STDERR "heritability trial id: $trial_id\n";
     my $heritability_cache_dir = File::Spec->catdir($c->stash->{heritability_dir}, $trial_id, 'cache');
+
+    # An earlier version copied the phenotype file onto this path before the
+    # directory existed, leaving a plain file named 'cache': replace it.
+    unlink($heritability_cache_dir) if -f $heritability_cache_dir;
+    mkpath($heritability_cache_dir, 0, oct('0755')) unless -d $heritability_cache_dir;
 
     return $heritability_cache_dir;
 

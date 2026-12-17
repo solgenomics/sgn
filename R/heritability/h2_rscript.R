@@ -15,7 +15,6 @@ library(data.table)
 library(phenoAnalysis)
 library(dplyr)
 library(methods)
-library(na.tools)
 
 allArgs <- commandArgs()
 outputFiles <- scan(grep("output_files", allArgs, value = TRUE),
@@ -79,13 +78,9 @@ replicateData <- tibble::rownames_to_column(replicateData, "germplasmName")
 
 
 
-#Removing non numeric data
-for( traits in rangeTraits){
-  if(is.numeric(phenoData[,traits]) == 'FALSE'){
-    phenoData <- phenoData[,-traits]
-    allTraitNames <- allTraitNames[-which(allTraitNames == colnames(phenoData)[traits])]
-  }
-}
+#Keeping the numeric traits only (by name: removing columns while walking over
+#their positions would skip or drop the wrong ones)
+allTraitNames <- allTraitNames[vapply(allTraitNames, function(trait) is.numeric(phenoData[[trait]]), logical(1))]
 
 #Range after filtering
 rangeTraits <- which(names(phenoData)%in%allTraitNames)
