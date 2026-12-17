@@ -107,11 +107,13 @@ sub upload_target_numbers_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'target_numbers_upload',
+        metadata_schema => $metadata_schema
     });
 
-        ## Store uploaded temporary file in arhive
-    $archived_filename_with_path = $uploader->archive();
+        ## Store uploaded temporary file in archive
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -142,19 +144,7 @@ sub upload_target_numbers_POST : Args(0) {
 
     if ($parsed_data){
 
-        my $md_row = $metadata_schema->resultset("MdMetadata")->create({create_person_id => $user_id});
-        $md_row->insert();
-        my $upload_file = CXGN::UploadFile->new();
-        my $md5 = $upload_file->get_md5($archived_filename_with_path);
-        my $md5checksum = $md5->hexdigest();
-        my $file_row = $metadata_schema->resultset("MdFiles")->create({
-            basename => basename($archived_filename_with_path),
-            dirname => dirname($archived_filename_with_path),
-            filetype => 'target_numbers_upload',
-            md5checksum => $md5checksum,
-            metadata_id => $md_row->metadata_id(),
-        });
-        my $file_id = $file_row->file_id();
+        my $file_id = $archived_file_id;
         my %target_numbers = %{$parsed_data};
 
 #        print STDERR "UPLOAD TARGET NUMBERS=".Dumper(\%target_numbers)."\n";
@@ -172,6 +162,16 @@ sub record_target_numbers_using_lists : Path('/ajax/crossing_experiment/record_t
 sub record_target_numbers_using_lists_POST : Args(0) {
     my $self = shift;
     my $c = shift;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error => 'You must be logged in to record target numbers.' };
+        return;
+    }
+    if (!$c->user()->check_roles('curator') && !$c->user()->check_roles('submitter')) {
+        $c->stash->{rest} = { error => 'You must be a curator or submitter to record target numbers.' };
+        return;
+    }
+
     my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
     my $crossing_experiment_id = $c->req->param('crossing_experiment_id');
     my $number_of_seeds = decode_json $c->req->param('number_of_seeds');

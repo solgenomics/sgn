@@ -295,6 +295,7 @@ sub _authenticate_user {
     #$user_id = $c->stash->{user_id};
 
     my %server_permission;
+
     my $rc = eval{
 	my $server_permission = $c->config->{"brapi_" . $c->request->method};
 	my @server_permission  = split ',', $server_permission;
@@ -339,6 +340,7 @@ sub _authenticate_user {
 	else {
 	    print STDERR "GET USER ID FROM LOGIN...\n";
 	    if ($c->user) {
+
 		$user_id = $c->stash->{user_id};
 		#($user_type) = $c->user->get_object->get_user_type();
 
@@ -395,7 +397,7 @@ sub _standard_response_construction {
 
 =head2 /brapi/v1/token
 
- Usage: For logging a user in and loggin a user out through the API
+ Usage: For logging a user in and logging a user out through the API
  Desc:
 
 For Logging In
@@ -743,7 +745,7 @@ sub season_search_retrieve : Chained('brapi') PathPart('search/seasons') Args(1)
 
 =head2 brapi/v1/studyTypes
 
- Usage: To retrieve a list of programs being worked onthe various study types
+ Usage: To retrieve a list of programs being worked on the various study types
  Desc:
  Return JSON example:
         {
@@ -2771,7 +2773,7 @@ sub studies_observations_granular_GET {
 
              "result" : {
                  "observationUnitDbId": 20,
-                 "observationUnitPUI": "http://phenome-fppn.fr/maugio/bloc/12/2345",
+                 "observationUnitPUI": "http://phenome-fppn.fr/maugio/block/12/2345",
                  "studyId": "RIGW1",
                  "studyDbId": 25,
                  "studyLocation": "Bergheim",
@@ -2779,7 +2781,7 @@ sub studies_observations_granular_GET {
                  "studyProject": "Inovine",
                  "studySet": ["National Network", "Frost suceptibility network"],
                  "studyPlatform": "Phenome",
-                 "observationUnitLevelTypes" : [ "plant","plot", "bloc"],
+                 "observationUnitLevelTypes" : [ "plant","plot", "block"],
                  "observationUnitLevelLabels": [ "1","26123", "1"],
                  "germplasmPUI": "http://inra.fr/vassal/41207Col0001E",
                  "germplasmDbId": 3425,
@@ -2947,14 +2949,16 @@ sub observation_unit_single_PUT {
     my $c = shift;
     my $observation_unit_db_id = shift;
     my $clean_inputs = $c->stash->{clean_inputs};
+
     my ($auth) = _authenticate_user($c, "stocks", "write");
+
     my $observationUnits = $clean_inputs;
     $observationUnits->{observationUnitDbId} = $observation_unit_db_id;
     my @all_observations_units;
     push @all_observations_units, $observationUnits;
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('ObservationUnits');
-    my $brapi_package_result = $brapi_module->observationunits_update(\@all_observations_units, $c);
+    my $brapi_package_result = $brapi_module->observationunits_update(\@all_observations_units, $c, $c->{stash}->{user_id});
 
     _standard_response_construction($c, $brapi_package_result);
 }
@@ -3577,13 +3581,17 @@ sub observationvariable_ontologies_GET {
 	$n =~ s/\s*(\w+)\s*\(.*\)/$1/g;
     }
 
+
     my $clean_inputs = $c->stash->{clean_inputs};
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('ObservationVariables');
-    my $brapi_package_result = $brapi_module->observation_variable_ontologies({
-	name_spaces => \@namespaces,
-	ontologyDbId => $clean_inputs->{ontologyDbId}
-									      });
+    my $brapi_package_result = $brapi_module->observation_variable_ontologies(
+	{
+	    name_spaces => \@namespaces,
+	    ontologyDbId => $clean_inputs->{ontologyDbId},
+	    include_tagged_ontologies => 1, # v2 only; v1 always does this
+	});
+
     _standard_response_construction($c, $brapi_package_result);
 }
 
@@ -4120,10 +4128,12 @@ sub observations_PUT {
 }
 
 sub observations_GET {
+
     my $self = shift;
     my $c = shift;
     print STDERR "OBSERVATIONS_GET!\n";
     my ($auth) = _authenticate_user($c, "phenotyping", "read");
+
     my $clean_inputs = $c->stash->{clean_inputs};
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('Observations');
@@ -4364,7 +4374,9 @@ sub variants_detail :  Chained('variants_single') PathPart('') Args(0) ActionCla
 sub variants_detail_GET {
     my $self = shift;
     my $c = shift;
+
     my ($auth) = _authenticate_user($c, "genotyping", "read");
+
     my $clean_inputs = $c->stash->{clean_inputs};
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('Variants');
@@ -4691,7 +4703,7 @@ sub images_POST {
 
     # Check user auth. This matches observations PUT observations endpoint authorization.
     # No specific roles are check, just that the user has an account.
-    #    my $force_authenticate = $c->config->{brapi_images_require_login};
+
     my ($auth_success, $user_id, $user_type, $user_pref, $expired) = _authenticate_user($c,  "images", "write");
 
     my $clean_inputs = $c->stash->{clean_inputs};
@@ -4765,6 +4777,7 @@ sub image_content_store_PUT {
 
     # Check user auth. This matches observations PUT observations endpoint authorization.
     # No specific roles are check, just that the user has an account.
+
     #my $force_authenticate = $c->config->{brapi_images_require_login};
     my ($auth_success, $user_id, $user_type, $user_pref, $expired) = _authenticate_user($c, "images", "write");
 

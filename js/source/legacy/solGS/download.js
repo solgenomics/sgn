@@ -58,16 +58,18 @@ solGS.download = {
     createTrainingPopDownloadLinks: function (res) {
         var genoFiles = res.training_pop_raw_geno_file;
         var phenoFiles = res.training_pop_raw_pheno_file;
+        var dataSetType = solGS.getTrainingPopArgs().data_set_type || '';
+        var isCombined = dataSetType.match(/combined/);
         var genoFileLink = '';
         var cnt = 1;
 
         genoFiles.forEach(function (genoFile) {
             var genoFileName = genoFile.split("/").pop();
-            var popIdMatch = genoFileName.match(/genotype_data_(\d+)-GP-1/);
+            var popIdMatch = genoFileName.match(/genotype_data_(\d+)-GP-\d+/);
             var popId = popIdMatch ? popIdMatch[1] : '';
             var genoLinkName = "Genotype data";
 
-            if (genoFiles.length > 1) { genoLinkName = genoLinkName + "-" + popId; }
+            if (isCombined) { genoLinkName = genoLinkName + "-" + popId; }
             if (cnt > 1) { genoFileLink += ' | '; }
 
             genoFileLink +=
@@ -84,7 +86,7 @@ solGS.download = {
             var phenoLinkName = "Phenotype data";
             var popIdMatch = phenoFileName.match(/phenotype_data_(\d+)/);
             var popId = popIdMatch ? popIdMatch[1] : '';
-            if (phenoFiles.length > 1) { phenoLinkName = phenoLinkName + "-" + popId; }
+            if (isCombined) { phenoLinkName = phenoLinkName + "-" + popId; }
             if (cnt > 1) { phenoFileLink += ' | '; }
 
             phenoFileLink +=
@@ -95,11 +97,12 @@ solGS.download = {
 
         var traitsAcronymLink = this.createTraitsAcronymLinks(res);
 
+        var links = [genoFileLink, phenoFileLink, traitsAcronymLink].filter(function (link) {
+            return link;
+        });
+
         var downloadLinks =
-            " <strong>Download training population</strong>: " +
-            genoFileLink +
-            " | " +
-            phenoFileLink + " | " + traitsAcronymLink;
+            " <strong>Download training population</strong>: " + links.join(" | ");
 
         jQuery("#training_pop_download").prepend(
             '<p style="margin-top: 20px">' + downloadLinks + "</p>"
@@ -255,12 +258,12 @@ jQuery(document).ready(function () {
             });
 
             solGS.download.getTrainingPopRawDataFiles().fail(function (res) {
-                var errorMsg = "Error occured getting training pop raw data files.";
+                var errorMsg = "Error occurred getting training pop raw data files.";
                 solGS.showMessage(downloadMsgDiv, errorMsg)
             });
 
             solGS.download.getTrainingPopRawDataFiles().fail(function (res) {
-                var errorMsg = "Error occured getting training pop raw data files.";
+                var errorMsg = "Error occurred getting training pop raw data files.";
                 solGS.showMessage(downloadMsgDiv, errorMsg)
             });
 
@@ -270,7 +273,7 @@ jQuery(document).ready(function () {
             });
 
             solGS.download.getModelInputDataFiles().fail(function (res) {
-                var errorMsg = "Error occured getting model input data files.";
+                var errorMsg = "Error occurred getting model input data files.";
                 solGS.showMessage(downloadMsgDiv, errorMsg)
             });
 
@@ -279,7 +282,7 @@ jQuery(document).ready(function () {
             });
 
             solGS.download.getValidationFile().fail(function (res) {
-                var errorMsg = "Error occured getting model validation file.";
+                var errorMsg = "Error occurred getting model validation file.";
                 solGS.showMessage("#validation_download_message", errorMsg);
             });
 
@@ -288,7 +291,7 @@ jQuery(document).ready(function () {
             });
 
             solGS.download.getMarkerEffectsFile().fail(function (res) {
-                var errorMsg = "Error occured getting marker effects file.";
+                var errorMsg = "Error occurred getting marker effects file.";
                 solGS.showMessage("#marker_effects_download_message", errorMsg);
 
             });
@@ -298,14 +301,14 @@ jQuery(document).ready(function () {
             });
 
             solGS.download.getSelectionPopRawDataFiles().fail(function (res) {
-                var errorMsg = "Error occured getting selection population genotype data files.";
+                var errorMsg = "Error occurred getting selection population genotype data files.";
                 solGS.showMessage(downloadMsgDiv, errorMsg);
             });
         }
     });
 
     solGS.checkPageType().fail(function (res) {
-        var errorMsg = "Error occured checking for page type.";
+        var errorMsg = "Error occurred checking for page type.";
         solGS.showMessage(downloadMsgDiv, errorMsg)
     });
 });

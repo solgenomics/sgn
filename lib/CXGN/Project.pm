@@ -48,6 +48,7 @@ use CXGN::Genotype::Protocol;
 use CXGN::Phenotypes::StorePhenotypes;
 use CXGN::Phenotypes::SearchFactory;
 use CXGN::People::Person;
+use CXGN::Onto;
 
 =head2 accessor bcs_schema()
 
@@ -1281,6 +1282,38 @@ sub remove_harvest_date {
 }
 
 
+=head2 accessors get_second_harvest_date(), set_second_harvest_date(), remove_second_harvest_date()
+
+Store a second harvest date independently of the primary harvest date, using
+the same calendar format.
+
+=cut
+
+sub get_second_harvest_date {
+    my $self = shift;
+    my $value = $self->_get_projectprop('project_second_harvest_date');
+    return unless $value;
+    return CXGN::Calendar->new({})->display_start_date($value);
+}
+
+sub set_second_harvest_date {
+    my ($self, $date) = @_;
+    my $event = CXGN::Calendar->new({})->check_value_format($date);
+    die "Invalid second harvest date: $date\n" unless $event;
+    $self->_set_projectprop('project_second_harvest_date', $event);
+}
+
+sub remove_second_harvest_date {
+    my $self = shift;
+    my $cvterm = SGN::Model::Cvterm->get_cvterm_row(
+        $self->bcs_schema, 'project_second_harvest_date', 'project_property'
+    );
+    $self->bcs_schema->resultset('Project::Projectprop')->search({
+        project_id => $self->get_trial_id(),
+        type_id => $cvterm->cvterm_id(),
+    })->delete();
+}
+
 =head2 accessors get_planting_date(), set_planting_date()
 
  Usage:
@@ -2006,6 +2039,22 @@ sub set_field_size {
     $self->_set_projectprop('field_size', $value);
 }
 
+=head2 accessors get_field_number(), set_field_number()
+
+Store the trial's field identifier as text, preserving leading zeroes and letters.
+
+=cut
+
+sub get_field_number {
+    my $self = shift;
+    return $self->_get_projectprop('field_number');
+}
+
+sub set_field_number {
+    my ($self, $value) = @_;
+    $self->_set_projectprop('field_number', $value);
+}
+
 =head2 accessors get_additional_info(), set_additional_info()
 
  Usage: For field trials, this stores brapi additional information
@@ -2317,7 +2366,17 @@ sub get_phenotype_metadata {
 	my $trial_id = $self->get_trial_id();
 	my @file_array;
 	my %file_info;
-	my $q = "SELECT file_id, m.create_date, p.sp_person_id, p.username, basename, dirname, filetype FROM nd_experiment_project JOIN nd_experiment_phenotype USING(nd_experiment_id) JOIN phenome.nd_experiment_md_files ON (nd_experiment_phenotype.nd_experiment_id=nd_experiment_md_files.nd_experiment_id) LEFT JOIN metadata.md_files using(file_id) LEFT JOIN metadata.md_metadata as m using(metadata_id) LEFT JOIN sgn_people.sp_person as p ON (p.sp_person_id=m.create_person_id) WHERE project_id=? and m.obsolete = 0 and NOT (metadata.md_files.filetype='generated from plot from plant phenotypes') and NOT (metadata.md_files.filetype='direct phenotyping') ORDER BY file_id ASC";
+	my $q = "SELECT file_id, m.create_date, p.sp_person_id, p.username, basename, dirname, filetype FROM nd_experiment_project 
+    JOIN nd_experiment_phenotype USING(nd_experiment_id) 
+    JOIN phenome.nd_experiment_md_files ON (nd_experiment_phenotype.nd_experiment_id=nd_experiment_md_files.nd_experiment_id) 
+    LEFT JOIN metadata.md_files using(file_id) 
+    LEFT JOIN metadata.md_metadata as m using(metadata_id) 
+    LEFT JOIN sgn_people.sp_person as p ON (p.sp_person_id=m.create_person_id) 
+    WHERE project_id=? 
+    and m.obsolete = 0 
+    and NOT (metadata.md_files.filetype='generated from plot from plant phenotypes') 
+    and NOT (metadata.md_files.filetype='direct phenotyping') 
+    ORDER BY file_id ASC";
 	my $h = $self->bcs_schema->storage()->dbh()->prepare($q);
 	$h->execute($trial_id);
 
@@ -2589,7 +2648,7 @@ sub add_management_factor {
     });
 
     if ($mf_rs) {
-        my $management_regime = decode_json($mf_rs->value());
+        my $management_regime = decode_stored_json($mf_rs->value());
         push @{$management_regime}, $management_factor;
         $management_regime = encode_json($management_regime);
         $mf_rs->update({
@@ -2614,7 +2673,7 @@ sub get_management_regime {
     });
 
     if ($mf_rs) {
-        my $management_regime = decode_json($mf_rs->value());
+        my $management_regime = decode_stored_json($mf_rs->value());
         return $management_regime;
     } else {
         return "";
@@ -2632,13 +2691,13 @@ sub remove_management_factor {
     });
 
     if ($mf_rs) {
-        my $management_regime = decode_json($mf_rs->value());
+        my $management_regime = decode_stored_json($mf_rs->value());
         $management_regime = [grep {
-            !($_->{type} eq $management_factor->{type} &&
-            $_->{schedule} eq $management_factor->{schedule} && 
-            $_->{description} eq $management_factor->{description} && 
-            encode_json($_->{completions}) eq encode_json($management_factor->{completions}) &&
-            $_->{start_date} eq $management_factor->{start_date} && 
+            !($_->{type} eq $management_factor->{type}                                          &&
+            $_->{schedule} eq $management_factor->{schedule}                                    && 
+            $_->{description} eq $management_factor->{description}                              && 
+            encode_json($_->{completions}) eq encode_json($management_factor->{completions})    &&
+            $_->{start_date} eq $management_factor->{start_date}                                && 
             $_->{end_date} eq $management_factor->{end_date})
         } @{$management_regime}]; 
         $management_regime = encode_json($management_regime);
@@ -2758,33 +2817,20 @@ sub total_phenotypes {
 
 sub add_additional_uploaded_file {
     my $self = shift;
-    my $user_id = shift;
-    my $archived_filename_with_path = shift;
-    my $md5checksum = shift;
+    my $file_id = shift;
     my $result = $self->get_nd_experiment_id();
     if ($result->{error}){
         return {error => $result->{error} };
     }
+
     my $nd_experiment_id = $result->{nd_experiment_id};
 
-    my $md_row = $self->metadata_schema->resultset("MdMetadata")->create({create_person_id => $user_id});
-    $md_row->insert();
-    my $file_row = $self->metadata_schema->resultset("MdFiles")
-        ->create({
-            basename => basename($archived_filename_with_path),
-            dirname => dirname($archived_filename_with_path),
-            filetype => 'trial_additional_file_upload',
-            md5checksum => $md5checksum,
-            metadata_id => $md_row->metadata_id(),
-        });
-    my $file_id = $file_row->file_id();
-    my $experiment_file = $self->phenome_schema->resultset("NdExperimentMdFiles")
-        ->create({
-            nd_experiment_id => $nd_experiment_id,
-            file_id => $file_id,
-        });
+    my $experiment_file = $self->phenome_schema->resultset("NdExperimentMdFiles")->create({
+        nd_experiment_id => $nd_experiment_id,
+        file_id => $file_id,
+    });
 
-    return {success => 1, file_id=>$file_id};
+    return {success => 1};
 }
 
 =head2 function get_additional_uploaded_files()
@@ -2802,8 +2848,14 @@ sub get_additional_uploaded_files {
     my $self = shift;
     my $trial_id = $self->get_trial_id();
     my @file_array;
-    my %file_info;
-    my $q = "SELECT file_id, m.create_date, p.sp_person_id, p.username, basename, dirname, filetype FROM project JOIN nd_experiment_project USING(project_id) JOIN phenome.nd_experiment_md_files ON (nd_experiment_project.nd_experiment_id=nd_experiment_md_files.nd_experiment_id) LEFT JOIN metadata.md_files using(file_id) LEFT JOIN metadata.md_metadata as m using(metadata_id) LEFT JOIN sgn_people.sp_person as p ON (p.sp_person_id=m.create_person_id) WHERE project_id=? and m.obsolete = 0 and metadata.md_files.filetype='trial_additional_file_upload' ORDER BY file_id ASC";
+    my %file_info; # 'trial_additional_file_upload' is the old type of additional files, kept for backwards compatibility. 'change_accessions' files are kept with the trial once applied.
+    my $q = "SELECT file_id, m.create_date, p.sp_person_id, p.username, basename, dirname, filetype FROM project 
+        JOIN nd_experiment_project USING(project_id) 
+        JOIN phenome.nd_experiment_md_files ON (nd_experiment_project.nd_experiment_id=nd_experiment_md_files.nd_experiment_id) 
+        LEFT JOIN metadata.md_files using(file_id) 
+        LEFT JOIN metadata.md_metadata as m using(metadata_id) 
+        LEFT JOIN sgn_people.sp_person as p ON (p.sp_person_id=m.create_person_id) 
+        WHERE project_id=? and m.obsolete = 0 and metadata.md_files.filetype IN ('trial_additional_file','trial_additional_file_upload','change_accessions') ORDER BY file_id ASC";
     my $h = $self->bcs_schema->storage()->dbh()->prepare($q);
     $h->execute($trial_id);
 
@@ -3655,7 +3707,8 @@ sub save_plant_entries {
     eval {
         $self->bcs_schema()->txn_do($create_plant_entities_txn);
 
-        if ($inherits_plot_treatments && $treatments) {
+        # Skip storing when no plot has a treatment value to inherit; StorePhenotypes fails on an empty stock list
+        if ($inherits_plot_treatments && $treatments && %phenostore_stocks) {
             my @treatment_names = map {$_->{trait_name}} @{$treatments};
 
             my $store_phenotypes = CXGN::Phenotypes::StorePhenotypes->new({
@@ -4567,6 +4620,252 @@ sub create_tissue_samples {
 
     print STDERR "Tissue sample entities created.\n";
     return 1;
+}
+
+=head2 function save_tissue_sample_entries()
+
+ Usage:        my $result = $trial->save_tissue_sample_entries(\%data, $inherits_parent_treatments, $owner_id, $owner_username, $phenotype_store_config);
+ Desc:         Saves individually named tissue samples under explicit parent observation units
+               (plot, subplot or plant) that already exist in this trial. Unlike create_tissue_samples,
+               which generates samples for every plant in the trial, this creates exactly the samples given.
+               If $inherits_parent_treatments is set, each sample receives the treatment values of its parent.
+ Ret:          { success => 1 } or { error => $message }
+ Args:         \%data is a hashref keyed by tissue sample name:
+                 { 'sample_name' => {
+                       parent_stock_id     => 123,          # required; plot, subplot or plant in this trial
+                       tissue_type         => 'leaf',       # optional
+                       tissue_index_number => 1,            # optional; defaults to the next index for the parent
+                       additional_info     => { ... },      # optional; stored as stock_additional_info
+                 }, ... }
+               $phenotype_store_config is the same hashref used by save_plant_entries.
+ Side Effects: creates stocks, stockprops, stock_relationships and nd_experiment_stocks; stores inherited treatment phenotypes
+ Example:
+
+=cut
+
+sub save_tissue_sample_entries {
+    my $self = shift;
+    my $parsed_data = shift;
+    my $inherits_parent_treatments = shift;
+    my $owner_id = shift;
+    my $owner_username = shift;
+    my $phenotype_store_config = shift;
+
+    my $chado_schema = $self->bcs_schema();
+
+    my %phenostore_stocks = ();
+    my $phenostore_data_hash = {};
+    my $treatments = $self->get_treatments();
+    my %treatment_name_by_id = map { $_->{trait_id} => $_->{trait_name} } @{$treatments};
+
+    my $create_tissue_sample_entries_txn = sub {
+        my $accession_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'accession', 'stock_type')->cvterm_id();
+        my $cross_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'cross', 'stock_type')->cvterm_id();
+        my $family_name_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'family_name', 'stock_type')->cvterm_id();
+        my $plot_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'plot', 'stock_type')->cvterm_id();
+        my $subplot_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'subplot', 'stock_type')->cvterm_id();
+        my $plant_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'plant', 'stock_type')->cvterm_id();
+        my $tissue_sample_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'tissue_sample', 'stock_type')->cvterm_id();
+        my $plot_relationship_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'plot_of', 'stock_relationship')->cvterm_id();
+        my $subplot_relationship_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'subplot_of', 'stock_relationship')->cvterm_id();
+        my $plant_relationship_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'plant_of', 'stock_relationship')->cvterm_id();
+        my $plant_subplot_relationship_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'plant_of_subplot', 'stock_relationship')->cvterm_id();
+        my $tissue_relationship_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'tissue_sample_of', 'stock_relationship')->cvterm_id();
+        my $tissue_index_number_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'tissue_sample_index_number', 'stock_property')->cvterm_id();
+        my $tissue_type_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'tissue_type', 'stock_property')->cvterm_id();
+        my $block_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'block', 'stock_property')->cvterm_id();
+        my $plot_number_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'plot number', 'stock_property')->cvterm_id();
+        my $replicate_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'replicate', 'stock_property')->cvterm_id();
+        my $additional_info_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'stock_additional_info', 'stock_property')->cvterm_id();
+        my $has_tissues_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'project_has_tissue_sample_entries', 'project_property')->cvterm_id();
+        my $field_layout_cvterm = SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'field_layout', 'experiment_type')->cvterm_id();
+
+        my $field_layout_experiment = $chado_schema->resultset("Project::Project")->search( { 'me.project_id' => $self->get_trial_id() }, {select=>['nd_experiment.nd_experiment_id']})->search_related('nd_experiment_projects')->search_related('nd_experiment', { 'nd_experiment.type_id' => $field_layout_cvterm })->single();
+        if (!$field_layout_experiment) {
+            die "Trial ".$self->get_trial_id()." does not have a field layout experiment. Cannot create tissue samples.\n";
+        }
+        my $field_layout_experiment_id = $field_layout_experiment->nd_experiment_id();
+
+        my %parent_type_name = ($plot_cvterm => 'plot', $subplot_cvterm => 'subplot', $plant_cvterm => 'plant');
+        my %next_index_by_parent;
+        my %parent_names_by_id;
+
+        foreach my $tissue_sample_name (sort keys %$parsed_data) {
+            my $val = $parsed_data->{$tissue_sample_name};
+            my $parent_id = $val->{parent_stock_id};
+
+            if ($chado_schema->resultset("Stock::Stock")->search({ uniquename => $tissue_sample_name })->count() > 0) {
+                die "A stock named $tissue_sample_name already exists.\n";
+            }
+
+            my $parent_row = $parent_id ? $chado_schema->resultset("Stock::Stock")->find({ stock_id => $parent_id }) : undef;
+            if (!$parent_row) {
+                die "The parent observation unit for tissue sample $tissue_sample_name does not exist.\n";
+            }
+            my $parent_name = $parent_row->uniquename();
+            my $parent_type = $parent_type_name{$parent_row->type_id()};
+            if (!$parent_type) {
+                die "The parent of tissue sample $tissue_sample_name must be a plot, subplot or plant; $parent_name is not.\n";
+            }
+            my $parent_in_trial = $chado_schema->resultset("NaturalDiversity::NdExperimentStock")->search({
+                stock_id => $parent_id,
+                nd_experiment_id => $field_layout_experiment_id
+            })->count();
+            if (!$parent_in_trial) {
+                die "The parent $parent_name of tissue sample $tissue_sample_name is not part of this trial.\n";
+            }
+            $parent_names_by_id{$parent_id} = $parent_name;
+
+            # All tissue samples link to their parent, the plot (and subplot) the parent sits in, and the accession
+            my @linked_stock_ids = ($parent_id);
+
+            my $accession_rs = $chado_schema->resultset("Stock::StockRelationship")->search({
+                'me.subject_id' => $parent_id,
+                'me.type_id' => [$plot_relationship_cvterm, $subplot_relationship_cvterm, $plant_relationship_cvterm],
+                'object.type_id' => [$accession_cvterm, $cross_cvterm, $family_name_cvterm]
+            }, { join => 'object' });
+            if ($accession_rs->count != 1) {
+                die "The parent $parent_name is not linked to exactly one accession, cross or family_name.\n";
+            }
+            my $accession_id = $accession_rs->first->object_id();
+
+            if ($parent_type ne 'plot') {
+                # plots are the subject of plant_of/subplot_of relationships to their plants/subplots
+                my $plot_rs = $chado_schema->resultset("Stock::StockRelationship")->search({
+                    'me.object_id' => $parent_id,
+                    'me.type_id' => [$plant_relationship_cvterm, $subplot_relationship_cvterm],
+                    'subject.type_id' => $plot_cvterm
+                }, { join => 'subject' });
+                if ($plot_rs->count > 1) {
+                    die "The parent $parent_name is linked to more than one plot.\n";
+                }
+                push @linked_stock_ids, $plot_rs->first->subject_id() if $plot_rs->count == 1;
+            }
+            if ($parent_type eq 'plant') {
+                my $subplot_rs = $chado_schema->resultset("Stock::StockRelationship")->search({
+                    'me.subject_id' => $parent_id,
+                    'me.type_id' => $plant_subplot_relationship_cvterm
+                });
+                push @linked_stock_ids, $subplot_rs->first->object_id() if $subplot_rs->count == 1;
+            }
+            push @linked_stock_ids, $accession_id;
+
+            # Index numbers default to the next free index among the parent's existing tissue samples
+            if (!exists $next_index_by_parent{$parent_id}) {
+                $next_index_by_parent{$parent_id} = $chado_schema->resultset("Stock::StockRelationship")->search({
+                    'me.object_id' => $parent_id,
+                    'me.type_id' => $tissue_relationship_cvterm,
+                    'subject.type_id' => $tissue_sample_cvterm
+                }, { join => 'subject' })->count() + 1;
+            }
+            my $tissue_index_number = $val->{tissue_index_number} || $next_index_by_parent{$parent_id};
+            $next_index_by_parent{$parent_id}++;
+
+            my @tissue_stockprops = ( { type_id => $tissue_index_number_cvterm, value => $tissue_index_number } );
+            push @tissue_stockprops, { type_id => $tissue_type_cvterm, value => $val->{tissue_type} } if $val->{tissue_type};
+            if ($val->{additional_info} && ref($val->{additional_info}) eq 'HASH' && %{$val->{additional_info}}) {
+                push @tissue_stockprops, { type_id => $additional_info_cvterm, value => encode_json($val->{additional_info}) };
+            }
+            # The tissue sample inherits the block, plot number and replicate of its parent
+            my $parent_props = $chado_schema->resultset("Stock::Stockprop")->search({ stock_id => $parent_id, type_id => [$block_cvterm, $plot_number_cvterm, $replicate_cvterm] });
+            while (my $prop = $parent_props->next()) {
+                push @tissue_stockprops, { type_id => $prop->type_id(), value => $prop->value() };
+            }
+
+            my $tissue = $chado_schema->resultset("Stock::Stock")->create({
+                organism_id => $parent_row->organism_id(),
+                name => $tissue_sample_name,
+                uniquename => $tissue_sample_name,
+                type_id => $tissue_sample_cvterm,
+                stockprops => \@tissue_stockprops,
+                stock_relationship_subjects => [ map { { type_id => $tissue_relationship_cvterm, object_id => $_ } } @linked_stock_ids ],
+                nd_experiment_stocks => [ { nd_experiment_id => $field_layout_experiment_id, type_id => $field_layout_cvterm } ],
+            });
+
+            if ($owner_id) {
+                my $stock = CXGN::Stock->new({ schema => $chado_schema, stock_id => $tissue->stock_id() });
+                $stock->associate_owner($owner_id, $owner_id, $owner_username, "");
+            }
+        }
+
+        if (scalar(keys %$parsed_data) > 0) {
+            my $has_tissues = $chado_schema->resultset("Project::Projectprop")->search({ type_id => $has_tissues_cvterm, project_id => $self->get_trial_id() });
+            if ($has_tissues->count == 0) {
+                $chado_schema->resultset("Project::Projectprop")->create({ type_id => $has_tissues_cvterm, project_id => $self->get_trial_id(), value => 1 });
+            }
+        }
+
+        # Collect the parents' treatment values so each new sample can inherit them.
+        # Ordered by phenotype_id so that the most recent value wins if a parent has several.
+        if ($inherits_parent_treatments && %treatment_name_by_id && %parent_names_by_id) {
+            my $q = "SELECT nd_experiment_stock.stock_id, phenotype.cvalue_id, phenotype.value
+                FROM phenotype
+                JOIN nd_experiment_phenotype USING(phenotype_id)
+                JOIN nd_experiment_stock USING(nd_experiment_id)
+                WHERE nd_experiment_stock.stock_id = ANY(?) AND phenotype.cvalue_id = ANY(?)
+                ORDER BY phenotype.phenotype_id";
+            my $h = $chado_schema->storage->dbh()->prepare($q);
+            $h->execute([keys %parent_names_by_id], [keys %treatment_name_by_id]);
+            my %parent_treatment_values;
+            while (my ($stock_id, $cvterm_id, $value) = $h->fetchrow_array()) {
+                $parent_treatment_values{$stock_id}->{$treatment_name_by_id{$cvterm_id}} = $value;
+            }
+
+            foreach my $tissue_sample_name (keys %$parsed_data) {
+                my $parent_values = $parent_treatment_values{$parsed_data->{$tissue_sample_name}->{parent_stock_id}} || {};
+                foreach my $treatment_name (keys %$parent_values) {
+                    $phenostore_data_hash->{$tissue_sample_name}->{$treatment_name} = [
+                        $parent_values->{$treatment_name},
+                        $phenotype_store_config->{metadata_hash}->{date},
+                        $phenotype_store_config->{metadata_hash}->{operator},
+                        '',
+                        ''
+                    ];
+                    $phenostore_stocks{$tissue_sample_name} = 1;
+                }
+            }
+        }
+
+        my $layout = CXGN::Trial::TrialLayout->new({ schema => $chado_schema, trial_id => $self->get_trial_id(), experiment_type => 'field_layout' });
+        $layout->generate_and_cache_layout();
+    };
+
+    eval {
+        $chado_schema->txn_do($create_tissue_sample_entries_txn);
+
+        if ($inherits_parent_treatments && %phenostore_stocks) {
+            my $store_phenotypes = CXGN::Phenotypes::StorePhenotypes->new({
+                basepath => $phenotype_store_config->{basepath},
+                dbhost => $phenotype_store_config->{dbhost},
+                dbname => $phenotype_store_config->{dbname},
+                dbuser => $phenotype_store_config->{dbuser},
+                dbpass => $phenotype_store_config->{dbpass},
+                temp_file_nd_experiment_id => $phenotype_store_config->{temp_file_nd_experiment_id},
+                bcs_schema => $chado_schema,
+                metadata_schema => $self->metadata_schema,
+                phenome_schema => $self->phenome_schema,
+                user_id => $phenotype_store_config->{user_id},
+                stock_list => [keys(%phenostore_stocks)],
+                trait_list => [ map { $_->{trait_name} } @{$treatments} ],
+                values_hash => $phenostore_data_hash,
+                metadata_hash => $phenotype_store_config->{metadata_hash}
+            });
+
+            my ($verified_warning, $verified_error) = $store_phenotypes->verify();
+            warn $verified_warning if $verified_warning;
+            die "$verified_error\n" if $verified_error;
+
+            my ($stored_phenotype_error, $stored_phenotype_success) = $store_phenotypes->store();
+            die "An error occurred inheriting treatments: $stored_phenotype_error\n" if $stored_phenotype_error;
+        }
+    };
+    if ($@) {
+        print STDERR "An error occurred creating the tissue sample entries. $@\n";
+        return { error => "An error occurred creating the tissue sample entries: $@" };
+    }
+
+    print STDERR "Tissue sample entries created.\n";
+    return { success => 1 };
 }
 
 =head2 function has_col_and_row_numbers()
@@ -5655,7 +5954,19 @@ sub get_treatments {
 
     my $all_traits = $self->get_traits_assayed(); #[$trait_id, $trait_name, $component_terms, $count, $imaging_project_id, $imaging_project_name];
 
-    my @treatment_traits = grep {$_->[1] =~ /_TREATMENT:/} @{$all_traits};
+    # Treatment db names come from the root nodes of the treatment ontologies, e.g. "EXPERIMENT_TREATMENT:0000000 experiment_treatment"
+    my @root_nodes = CXGN::Onto->new({ schema => $self->bcs_schema })->get_root_nodes(['experiment_treatment_ontology', 'composed_experiment_treatment_ontology']);
+    my %treatment_db_names;
+    foreach my $node (@root_nodes) {
+        my ($db_name) = split /:/, $node->[1];
+        $treatment_db_names{$db_name} = 1 if $db_name;
+    }
+
+    # Trait names are formatted as "name|DB:accession"
+    my @treatment_traits = grep {
+        my ($db_name) = $_->[1] =~ /\|([^|:]+):[^|]*$/;
+        defined($db_name) && $treatment_db_names{$db_name};
+    } @{$all_traits};
 
     my @return_data;
 
@@ -6449,6 +6760,13 @@ sub update_metadata {
             if ($details->{harvest_date} eq 'remove') { $self->remove_harvest_date($self->get_harvest_date()); }
             else { $self->set_harvest_date($details->{harvest_date}); }
         }
+        if (exists $details->{second_harvest_date}) {
+            if (!defined $details->{second_harvest_date} || $details->{second_harvest_date} eq '' || $details->{second_harvest_date} eq 'remove') {
+                $self->remove_second_harvest_date();
+            }
+            else { $self->set_second_harvest_date($details->{second_harvest_date}); }
+        }
+        if (exists $details->{field_number}) { $self->set_field_number($details->{field_number}); }
         if ($details->{description}) { $self->set_description($details->{description}); }
         if ($details->{field_size}) { $self->set_field_size($details->{field_size}); }
         if ($details->{plot_width}) { $self->set_plot_width($details->{plot_width}); }

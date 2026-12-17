@@ -69,7 +69,7 @@ sub get_breeding_program : Chained('/') PathPart('breeders/program') CaptureArgs
 	    }
 	}
     }
-    
+
     my $program;
     eval {
 	$program = CXGN::BreedingProgram->new( { schema=> $schema , program_id => $program_id } );
@@ -80,8 +80,12 @@ sub get_breeding_program : Chained('/') PathPart('breeders/program') CaptureArgs
 	return;
     }
 
+    my $breeding_program_serial_numbers = $c->config->{breeding_program_serial_numbers};
+
     $c->stash->{user} = $c->user();
     $c->stash->{program} = $program;
+    $c->stash->{breeding_program_serial_numbers} = $breeding_program_serial_numbers;
+
 }
 
 

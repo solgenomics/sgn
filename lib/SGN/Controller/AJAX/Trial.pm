@@ -56,6 +56,8 @@ use CXGN::File::Parse;
 use CXGN::People::Person;
 use CXGN::Tools::Run;
 use CXGN::Job;
+use CXGN::Tools::ShellQuote qw(shell_quote);
+use CXGN::File;
 use Cwd;
 use CXGN::Phenotypes::StorePhenotypes;
 
@@ -523,9 +525,9 @@ sub generate_experimental_design_POST : Args(0) {
         my $total_area = $plot_width * $plot_length * $num_plots; #sq meters. 1 ha = 10000m2
         my $field_size_m = $field_size * 10000;
         if ($field_size_m < $total_area){
-            $warning_message = "The generated design would require atleast $total_area square meters, which is larger than the $field_size hectare ($field_size_m square meters) field size you indicated.";
+            $warning_message = "The generated design would require at least $total_area square meters, which is larger than the $field_size hectare ($field_size_m square meters) field size you indicated.";
         } else {
-            $warning_message = "The generated design would require atleast $total_area square meters and your field size is $field_size hectare ($field_size_m square meters).";
+            $warning_message = "The generated design would require at least $total_area square meters and your field size is $field_size hectare ($field_size_m square meters).";
         }
     }
 
@@ -890,7 +892,7 @@ sub verify_trial_name_GET : Args(0) {
     my $project_rs = $schema->resultset('Project::Project')->find({name=>$trial_name});
 
     if ($project_rs){
-        my $error = 'The following trial name has aready been used. Please use a unique name';
+        my $error = 'The following trial name has already been used. Please use a unique name';
         $c->stash->{rest} = {error => $error};
     } else {
         $c->stash->{rest} = {
@@ -1157,7 +1159,7 @@ sub upload_trial_file_POST : Args(0) {
     if (! $c->stash->{access}->grant( $c->stash->{user_id}, "write", "trials")) {
 	$c->stash->{rest} = {error =>  "Access Control: You have insufficient privileges to upload a trial." };
 	return;
-    }	
+    }
 
     $user_id = $c->user()->get_object()->get_sp_person_id();
     $user_name = $c->user()->get_object()->get_username();
@@ -1170,9 +1172,11 @@ sub upload_trial_file_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $c->user->get_object->get_user_type()
+        user_role => $c->user->get_object->get_user_type(),
+        file_type => 'trials',
+        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
     });
-    $archived_filename_with_path = $uploader->archive();
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -1223,6 +1227,12 @@ sub upload_trial_file_POST : Args(0) {
     print STDERR "Check 4: ".localtime()."\n";
 
     #print STDERR Dumper $parsed_data;
+
+    # Trait and treatment values are verified inside the trial transaction, so a bad value refuses the whole upload.
+    # They are stored after it commits: StorePhenotypes links the new values to the upload record through the metadata
+    # and phenome schemas, whose separate database connections cannot see rows from the uncommitted chado transaction.
+    my $store_phenotypes;
+    my $value_error;
 
     my $coderef = sub {
 
@@ -1299,13 +1309,79 @@ sub upload_trial_file_POST : Args(0) {
             my $trial = CXGN::Trial->new({ bcs_schema => $chado_schema, trial_id => $save->{'trial_id'} });
             $trial->set_entry_numbers(\%entry_numbers_prop);
         }
+
+        # verify trait and treatment values, if any, against the new plots
+        if ($parsed_data->{'treatment_design'} && $save->{'trial_id'}) {
+            my $temp_basedir = $c->config->{tempfiles_subdir};
+            my $site_basedir = getcwd();
+            if (! -d "$site_basedir/$temp_basedir/delete_nd_experiment_ids/"){
+                mkdir("$site_basedir/$temp_basedir/delete_nd_experiment_ids/");
+            }
+            my (undef, $tempfile) = tempfile("$site_basedir/$temp_basedir/delete_nd_experiment_ids/fileXXXX");
+
+            my $phenostore_data_hash = {};
+            my %phenostore_stocks = ();
+            my %phenostore_traits = ();
+
+            my $time = DateTime->now();
+            my $pheno_timestamp = $time->ymd()."_".$time->hms();
+
+            my $treatment_design = $parsed_data->{'treatment_design'};
+            foreach my $plot (keys(%{$treatment_design})) {
+                $phenostore_stocks{$plot} = 1;
+                foreach my $trait (keys(%{$treatment_design->{$plot}})) {
+                    $phenostore_traits{$trait} = 1;
+                    # The collection date is the timestamp given in the cell, if any; it is not the upload time
+                    my ($value, $collect_timestamp) = @{$treatment_design->{$plot}->{$trait}};
+                    $phenostore_data_hash->{$plot}->{$trait} = [
+                        $value,
+                        $collect_timestamp,
+                        $user_name,
+                        '',''
+                    ];
+                }
+            }
+
+            $store_phenotypes = CXGN::Phenotypes::StorePhenotypes->new({
+                basepath => $temp_basedir,
+                dbhost => $c->config->{dbhost},
+                dbuser => $c->config->{dbuser},
+                dbname => $c->config->{dbname},
+                dbpass => $c->config->{dbpass},
+                temp_file_nd_experiment_id => $tempfile,
+                bcs_schema => $chado_schema,
+                metadata_schema => $metadata_schema,
+                phenome_schema => $phenome_schema,
+                user_id => $user_id,
+                stock_list => [keys(%phenostore_stocks)],
+                trait_list => [keys(%phenostore_traits)],
+                values_hash => $phenostore_data_hash,
+                metadata_hash =>{
+                    archived_file => 'none',
+                    archived_file_type => 'new trial upload with treatments',
+                    operator => $user_name,
+                    date => $pheno_timestamp
+                }
+            });
+
+            my ($verified_warning, $verified_error) = $store_phenotypes->verify();
+            if ($verified_warning) {
+                warn $verified_warning;
+            }
+            if ($verified_error) {
+                $value_error = $verified_error;
+                die "Invalid trait/treatment values: $verified_error\n";
+            }
+        }
     };
 
     try {
         $chado_schema->txn_do($coderef);
     } catch {
         print STDERR "Transaction Error: $_\n";
-        $save->{'error'} = $_;
+        $save->{'error'} = $value_error ? "The trial was not saved because some trait/treatment values are invalid: $value_error" : $_;
+        # The transaction was rolled back, so the trial no longer exists
+        delete $save->{'trial_id'};
     };
 
     if ($save->{'trial_id'}) {
@@ -1324,74 +1400,13 @@ sub upload_trial_file_POST : Args(0) {
         $trial_activity_obj->parent_id($trial_id);
         my $activity_prop_id = $trial_activity_obj->store();
 
-        # save treatments if any
-        if ($parsed_data->{'treatment_design'}) {
-            my $temp_basedir = $c->config->{tempfiles_subdir};
-            my $site_basedir = getcwd();
-            if (! -d "$site_basedir/$temp_basedir/delete_nd_experiment_ids/"){
-                mkdir("$site_basedir/$temp_basedir/delete_nd_experiment_ids/");
-            }
-            my (undef, $tempfile) = tempfile("$site_basedir/$temp_basedir/delete_nd_experiment_ids/fileXXXX");
-
-            my $phenostore_data_hash = {};
-            my %phenostore_stocks = ();
-            my %phenostore_treatments = ();
-
-            my $time = DateTime->now();
-            my $pheno_timestamp = $time->ymd()."_".$time->hms();
-
-            my $treatment_design = $parsed_data->{'treatment_design'};
-            foreach my $plot (keys(%{$treatment_design})) {
-                $phenostore_stocks{$plot} = 1;
-                foreach my $treatment (keys(%{$treatment_design->{$plot}})) {
-                    $phenostore_treatments{$treatment} = 1;
-                    $phenostore_data_hash->{$plot}->{$treatment} = [
-                        $treatment_design->{$plot}->{$treatment},
-                        $pheno_timestamp,
-                        $user_name,
-                        '',''
-                    ];
-                }
-            }
-
-            my $store_phenotypes = CXGN::Phenotypes::StorePhenotypes->new({
-                basepath => $temp_basedir,
-                dbhost => $c->config->{dbhost},
-                dbuser => $c->config->{dbuser},
-                dbname => $c->config->{dbname},
-                dbpass => $c->config->{dbpass},
-                temp_file_nd_experiment_id => $tempfile,
-                bcs_schema => $chado_schema,
-                metadata_schema => $metadata_schema,
-                phenome_schema => $phenome_schema,
-                user_id => $user_id,
-                stock_list => [keys(%phenostore_stocks)],
-                trait_list => [keys(%phenostore_treatments)],
-                values_hash => $phenostore_data_hash,
-                metadata_hash =>{
-                    archived_file => 'none',
-                    archived_file_type => 'new trial upload with treatments',
-                    operator => $user_name,
-                    date => $pheno_timestamp
-                }
-            });
-
-            my ($verified_warning, $verified_error) = $store_phenotypes->verify();
-
-            if ($verified_warning) {
-                warn $verified_warning;
-            }
-            if ($verified_error) {
-                print STDERR "$verified_error\n";
-                $c->stash->{rest} = {error => "The trial was saved, but there was an issue applying treatments: $verified_error\n" };
-                return;
-            }
-
+        # store the trait and treatment values verified in the transaction
+        if ($store_phenotypes) {
             my ($stored_phenotype_error, $stored_phenotype_success) = $store_phenotypes->store();
 
             if ($stored_phenotype_error) {
                 print STDERR "$stored_phenotype_error\n";
-                $c->stash->{rest} = {error => "The trial was saved, but there was an issue applying treatments: $stored_phenotype_error\n" };
+                $c->stash->{rest} = {error => "The trial was saved, but there was an issue storing its trait/treatment values: $stored_phenotype_error\n" };
                 return;
             }
         }
@@ -1419,9 +1434,12 @@ sub upload_multiple_trial_designs_file : Path('/ajax/trial/upload_multiple_trial
 sub upload_multiple_trial_designs_file_POST : Args(0) {
     my ($self, $c) = @_;
     my $upload                     = $c->req->upload('multiple_trial_designs_upload_file');
-    my $ignore_warnings            = $c->req->param('upload_multiple_trials_ignore_warnings') eq 'on';
+    # The trial upload form's checkbox sends 'on', and the upload manager sends 1 or 0.
+    my $ignore_warnings_param      = $c->req->param('upload_multiple_trials_ignore_warnings') // '';
+    my $ignore_warnings            = $ignore_warnings_param eq 'on' || $ignore_warnings_param eq '1';
     my $email_address              = $c->req->param('trial_email_address_upload');
     my $email_option_enabled       = $c->req->param('email_option_to_recieve_trial_upload_status') eq 'on';
+    my $archived_file_id           = $c->req->param('archived_file_id') || undef;
 
     my $dbhost                     = $c->config->{dbhost};
     my $dbname                     = $c->config->{dbname};
@@ -1430,8 +1448,8 @@ sub upload_multiple_trial_designs_file_POST : Args(0) {
     my $dbuser                     = $c->config->{dbuser};
     my $time                       = DateTime->now();
     my $timestamp                  = $time->ymd()."_".$time->hms();
-    my $upload_original_name       = $upload->filename();
-    my $upload_tempfile            = $upload->tempname;
+    my $upload_original_name       = $upload ? $upload->filename() : "";
+    my $upload_tempfile            = $upload ? $upload->tempname : "";
     my $subdirectory               = "trial_upload";
     my $archive_filename           = $timestamp . "_" . $upload_original_name;
 
@@ -1442,12 +1460,14 @@ sub upload_multiple_trial_designs_file_POST : Args(0) {
         return;
     }
     #    if (!any { $_ eq "curator" || $_ eq "submitter" } ($c->user()->roles)) {
-    if (! $c->stash->{access}->grant( $c->stash->{user_id}, "write", "trials")) { 
+    if (! $c->stash->{access}->grant( $c->stash->{user_id}, "write", "trials")) {
         $c->stash->{rest} = {errors =>  "You have insufficient privileges to upload a trial." };
         return;
     }
     my $user_id = $c->user()->get_object()->get_sp_person_id();
     my $username = $c->user()->get_object()->get_username();
+    my $user_first_name = $c->user()->get_object()->get_first_name();
+    my $user_last_name = $c->user()->get_object()->get_last_name();
 
     # Check filename for spaces and/or slashes
     if ($upload_original_name =~ /\s/ || $upload_original_name =~ /\// || $upload_original_name =~ /\\/ ) {
@@ -1456,25 +1476,51 @@ sub upload_multiple_trial_designs_file_POST : Args(0) {
         return;
     }
 
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $c->user->get_object->get_user_type()
-    });
-    my $archived_filename_with_path = $uploader->archive();
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {errors => "Could not save file $archive_filename in archive",};
-        return;
+    my $archived_filename_with_path;
+    my $archive_path = $c->config->{archive_path};
+
+    if ($archived_file_id) {
+        print STDERR "Skipping archive step, already have a file with ID $archived_file_id\n";
     }
-    unlink $upload_tempfile;
+
+    if (! $archived_file_id) {
+        ## Store uploaded temporary file in archive
+        my $uploader = CXGN::UploadFile->new({
+            tempfile => $upload_tempfile,
+            subdirectory => $subdirectory,
+            archive_path => $archive_path,
+            archive_filename => $upload_original_name,
+            timestamp => $timestamp,
+            user_id => $user_id,
+            user_role => $c->user->get_object->get_user_type(),
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema"),
+            file_type => 'trials'
+        });
+        ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
+        if (!$archived_filename_with_path) {
+            $c->stash->{rest} = {errors => "Could not save file $archive_filename in archive",};
+            return;
+        }
+        unlink $upload_tempfile;
+    } else {
+        my $archived_file = CXGN::File->new({
+            file_id => $archived_file_id,
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema"),
+            archive_path => $c->config->{archive_path}
+        });
+        $archived_filename_with_path = $archived_file->get_path();
+    }
+
+    my @split_path = split("/", $archived_filename_with_path);
+    my $clean_file_name = $split_path[-1];
+    $clean_file_name =~ s/\d+-\d+-\d+_\d+:\d+:\d+_//;
+
+    my $temp_basedir = $c->config->{tempfiles_subdir};
 
     # Build the backend script command to parse, validate, and upload the trials
-    my $cmd = "perl \"$basepath/bin/upload_multiple_trial_design.pl\" -H \"$dbhost\" -D \"$dbname\" -U \"$dbuser\" -P \"$dbpass\" -w \"$basepath\" -i \"$archived_filename_with_path\" -un \"$username\"";
+    # __SP_JOB_ID__ is filled in by CXGN::Job when the job is submitted, so that the script can
+    # report its messages back to this job.
+    my $cmd = join(" ", "perl", shell_quote("__BASEPATH__/bin/upload_multiple_trial_design.pl"), "-H", shell_quote("__DBHOST__"), "-D", shell_quote("__DBNAME__"), "-U", shell_quote("__DBUSER__"), "-P", shell_quote("__DBPASS__"), "-w", shell_quote("__BASEPATH__"), "-ap", shell_quote("__ARCHIVE_PATH__"), "-i", shell_quote($archived_file_id), "-t", shell_quote($temp_basedir), "-un", shell_quote($username), "-j", "__SP_JOB_ID__");
     $cmd .= " -e \"$email_address\"" if $email_option_enabled && $email_address;
     $cmd .= " -iw" if $ignore_warnings;
 
@@ -1490,11 +1536,19 @@ sub upload_multiple_trial_designs_file_POST : Args(0) {
         basepath => $basepath,
         people_schema => $c->dbic_schema("CXGN::People::Schema"),
         cmd => $cmd,
-        name => "$upload_original_name multiple trial designs upload",
+        cmd_placeholders => { ARCHIVE_PATH => $archive_path },
+        name => "$clean_file_name multiple trial designs upload",
         results_page => '/breeders/trials',
-        job_type => 'upload'
+        job_type => 'upload',
+        submit_page => ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => {
+            final_upload => 1,
+            file_type => "trials",
+            user_name => "$user_first_name $user_last_name",
+            file_id => $archived_file_id
+        }
     });
-    if ( $email_option_enabled && $email_address ) {
+    if ( ($email_option_enabled && $email_address)) {
         #$runner->run_async($cmd);
         $job->submit();
         #my $err = $runner->err();
@@ -1558,11 +1612,15 @@ sub upload_multiple_trial_designs_file_POST : Args(0) {
 
         if ( scalar(@errors) > 0 ) {
             $c->stash->{rest} = {errors => \@errors};
+            print STDERR @errors;
+            $job->additional_args->{error_messages} = \@errors;
             $job->update_status("failed");
             return;
         }
         if ( scalar(@warnings) > 0 ) {
             $c->stash->{rest} = {warnings => \@warnings};
+            print STDERR @warnings;
+            $job->additional_args->{warning_messages} = \@warnings;
             $job->update_status("failed");
             return;
         }
@@ -1570,6 +1628,8 @@ sub upload_multiple_trial_designs_file_POST : Args(0) {
 
 
     # Return success
+    $job->additional_args->{success_messages} = "Trial uploaded successfully.";
+    $job->update_status("finished");
     $c->stash->{rest} = {success => "1"};
     return;
 
@@ -1582,6 +1642,7 @@ sub upload_trial_metadata_file_POST : Args(0) {
     my ($self, $c)                 = @_;
     my $upload                     = $c->req->upload('trial_metadata_upload_file');
     my $ignore_warnings            = $c->req->param('trial_metadata_upload_ignore_warnings');
+    my $archived_file_id           = $c->req->param('archived_file_id') || undef;
 
     my $chado_schema               = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
     my $dbhost                     = $c->config->{dbhost};
@@ -1591,10 +1652,7 @@ sub upload_trial_metadata_file_POST : Args(0) {
     my $dbuser                     = $c->config->{dbuser};
     my $time                       = DateTime->now();
     my $timestamp                  = $time->ymd()."_".$time->hms();
-    my $upload_original_name       = $upload->filename();
-    my $upload_tempfile            = $upload->tempname;
     my $subdirectory               = "trial_metadata";
-    my $archive_filename           = $timestamp . "_" . $upload_original_name;
 
     # Check if user is logged in and has curator or submitter privileges
     if (!$c->user()) {
@@ -1602,51 +1660,89 @@ sub upload_trial_metadata_file_POST : Args(0) {
         return;
     }
     my $user_id = $c->user()->get_object()->get_sp_person_id();
+    my $user_role = $c->user->get_object->get_user_type();
+    my $user_first_name = $c->user()->get_object()->get_first_name();
+    my $user_last_name = $c->user()->get_object()->get_last_name();
     my $username = $c->user()->get_object()->get_username();
     my @user_roles = $c->user()->roles();
     my %has_roles = ();
     map { $has_roles{$_} = 1; } @user_roles;
-    
+
     # User must be a curator or submitter
     #if ( !(exists($has_roles{'submitter'}) || exists($has_roles{'curator'}) ) ) {
-    if (! $c->stash->{access}->grant( $c->stash->{user_id}, "write", "trials")) { 
+    if (! $c->stash->{access}->grant( $c->stash->{user_id}, "write", "trials")) {
         $c->stash->{rest} = {errors =>  "You must be a curator or submitter to update a trial." };
         return;
     }
-    
+
     # Check filename for spaces and/or slashes
-    if ($upload_original_name =~ /\s/ || $upload_original_name =~ /\// || $upload_original_name =~ /\\/ ) {
-        print STDERR "File name must not have spaces or slashes.\n";
-        $c->stash->{rest} = {errors => "Uploaded file name must not contain spaces or slashes." };
-        return;
+    #if ($upload_original_name =~ /\s/ || $upload_original_name =~ /\// || $upload_original_name =~ /\\/ ) {
+    #    print STDERR "File name must not have spaces or slashes.\n";
+    #    $c->stash->{rest} = {errors => "Uploaded file name must not contain spaces or slashes." };
+    #    return;
+    #}
+    my $archived_filename_with_path;
+    my $upload_original_name;
+
+    if (!$archived_file_id) {
+        $upload_original_name = $upload->filename();
+        my $upload_tempfile = $upload->tempname;
+
+        ## Store uploaded temporary file in archive
+        my $uploader = CXGN::UploadFile->new({
+            tempfile => $upload_tempfile,
+            subdirectory => $subdirectory,
+            archive_path => $c->config->{archive_path},
+            archive_filename => $upload_original_name,
+            timestamp => $timestamp,
+            user_id => $user_id,
+            user_role => $user_role,
+            file_type => 'trial_metadata',
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
+        });
+        ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
+        if ( !$archived_filename_with_path ) {
+            $c->stash->{rest} = { filename => $upload_original_name, error => "Could not save file $upload_original_name in archive" };
+            return;
+        }
+        unlink $upload_tempfile;
+    } else {
+        my $archived_file = CXGN::File->new({
+            file_id => $archived_file_id,
+            metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema"),
+            archive_path => $c->config->{archive_path}
+        });
+        $archived_filename_with_path = $archived_file->get_path();
+        $upload_original_name = basename($archived_filename_with_path);
     }
 
-    ## Store uploaded temporary file in archive
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $c->user->get_object->get_user_type()
+    my $upload_job = CXGN::Job->new({
+        schema => $chado_schema,
+        people_schema => $c->dbic_schema("CXGN::People::Schema"),
+        sp_person_id => $user_id,
+        name => $upload_original_name." trial metadata upload",
+        job_type => 'upload',
+        submit_page => ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => {
+            file_type => 'trial_metadata',
+            user_name => "$user_first_name $user_last_name",
+            file_id => $archived_file_id
+        }
     });
-    my $archived_filename_with_path = $uploader->archive();
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {errors => "Could not save file $archive_filename in archive",};
-        return;
-    }
-    unlink $upload_tempfile;
+
+    $upload_job->update_status("submitted");
 
     # parse uploaded file with trial metadata plugin
     my $parser = CXGN::Trial::ParseUpload->new(chado_schema => $chado_schema, filename => $archived_filename_with_path);
     $parser->load_plugin('TrialMetadataGeneric');
     my $parsed_data = $parser->parse();
-    
+
     my @errors;
     my @warnings;
     if (!$parsed_data) {
         my $parse_errors = $parser->get_parse_errors();
+        $upload_job->additional_args->{error_messages} = $parse_errors ? $parse_errors->{'error_messages'} : "Data could not be parsed.";
+        $upload_job->update_status("failed");
         $c->stash->{rest} = { errors => $parse_errors ? $parse_errors->{'error_messages'} : ['No data returned'] };
         return;
     }
@@ -1654,6 +1750,8 @@ sub upload_trial_metadata_file_POST : Args(0) {
     if ($parser->has_parse_warnings()) {
         unless ($ignore_warnings) {
             my $warnings = $parser->get_parse_warnings();
+            $upload_job->additional_args->{warning_messages} = $warnings->{'warning_messages'};
+            $upload_job->update_status("failed");
             $c->stash->{rest} = { warnings => $warnings->{'warning_messages'} };
             return;
         }
@@ -1662,26 +1760,13 @@ sub upload_trial_metadata_file_POST : Args(0) {
 
 
     # Check breeding program permissions, if not a curator
-    # if ( ! exists($has_roles{'curator'}) ) {
-    #     my $breeding_programs = $parsed_data->{'breeding_programs'};
-    #     my @missing_breeding_programs;
-    #     foreach my $breeding_program (@$breeding_programs) {
-    #         if ( ! exists($has_roles{$breeding_program}) ) {
-    #             push @missing_breeding_programs, $breeding_program;
-    #         }
-    #     }
-    #     if ( scalar(@missing_breeding_programs) > 0 ) {
-    #         $c->stash->{rest} = { errors => "You need to be either a curator, or a submitter associated with the breeding program(s) " . join(', ', @missing_breeding_programs) . " to change the details of trial(s) associated with these program(s)." };
-    #         return;
-    #     }
-    # }
 
     my $breeding_programs = $parsed_data->{breeding_programs};
     if (! $c->stash->{access}->grant( $c->stash->{user_id}, "write", "trials", undef, $breeding_programs)) {
 	$c->stash->{rest} = { errors => "Access Control: You do not have the required privileges to add data to the following breeding programs: ".join(", ", @$breeding_programs)  };
 	return;
     }
-    
+
 
     # Create missing folders
     my %created_folders;
@@ -1723,9 +1808,14 @@ sub upload_trial_metadata_file_POST : Args(0) {
         }
     };
     if ($@) {
+        $upload_job->additional_args->{error_messages} = "There was an error updating one or more trials: $@";
+        $upload_job->update_status("failed");
         $c->stash->{rest} = { errors => "There was an error updating one or more trials: $@" };
         return;
     };
+
+    $upload_job->additional_args->{success_messages} = "Trial metadata uploaded successfully.";
+    $upload_job->update_status("finished");
 
     # All Done
     $c->stash->{rest} = { success => 1 };
@@ -1797,13 +1887,13 @@ sub upload_soil_data_POST : Args(0) {
 
     my $trial = CXGN::Trial->new( { bcs_schema => $chado_schema, trial_id => $trial_id });
     my $breeding_programs = $trial->get_breeding_programs();
-    
+
     my @breeding_program_ids = map { $_->[0] } @$breeding_programs;
-    
+
     #    if (($user_role ne 'curator') && ($user_role ne 'submitter')) {
     if ($c->stash->{access}->denied( $user_id, "write", "trials", undef, \@breeding_program_ids)) {
 	print STDERR "USER ".$c->stash->{user_id}." DOES NOT HAVE THE PRIVILEGES TO WRITE SOIL DATA\n";
-	
+
         $c->stash->{rest} = { error => 'Access Control: You do not have the necessary privileges to upload soil data for this trial' };
         $c->detach();
     }
@@ -1816,9 +1906,11 @@ sub upload_soil_data_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'soil_data',
+        metadata_schema => $metadata_schema
     });
-    $archived_filename_with_path = $uploader->archive();
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {errors => "Could not save file $upload_original_name in archive",};

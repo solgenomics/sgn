@@ -3,6 +3,7 @@ package SGN::Controller::AJAX::User;
 
 use Moose;
 use JSON;
+use URI;
 use URI::FromHash 'uri';
 use IO::File;
 use Data::Dumper;
@@ -29,7 +30,11 @@ sub login : Path('/ajax/user/login') Args(0) {
     my $password = $c->req->param("password");
     my $goto_url = $c->req->param("goto_url");
 
-    $goto_url = $c->req->referer if $goto_url eq '/';
+    # Without a target, go back to the page the login came from; only to a path on this site.
+    if ((!defined($goto_url) || $goto_url eq '/') && $c->req->referer) {
+        $goto_url = URI->new($c->req->referer)->path_query;
+    }
+    $goto_url = CXGN::Login->local_redirect_path($goto_url);
     print STDERR "Goto URL = $goto_url\n";
 
     my $login = CXGN::Login->new($c->dbc->dbh());
@@ -697,9 +702,8 @@ sub quick_create_user :Path('/ajax/user/quick_create_account') Args(0) {
     my $logged_in_user_type=$logged_in_user->get_user_type();
 
     my ($username, $password, $confirm_password, $email_address, $new_user_type, $first_name, $last_name) =
-	map { print STDERR $_." ".$c->req->param($_)."\n"; $c->req->param($_) } qw | username password confirm_password confirm_email user_type first_name last_name |;
+	map { $c->req->param($_) } qw | username password confirm_password confirm_email user_type first_name last_name |;
 
-    print STDERR "$username, $password, $confirm_password, $email_address, $new_user_type, $first_name, $last_name\n";
 
     my $new_user_login=CXGN::People::Login->new($c->dbc->dbh);
 

@@ -101,12 +101,13 @@ sub upload_grafts_verify : Path('/ajax/grafts/upload_verify') Args(0)  {
 	timestamp => $timestamp,
 	user_id => $user_id,
 	user_role => $user_role,
+	metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema"),
     };
-    
+
     my $uploader = CXGN::UploadFile->new( $params );
-    
+
     my %upload_metadata;
-    my $archived_filename_with_path = $uploader->archive();
+    my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
     
     if (!$archived_filename_with_path) {
 	$c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -198,8 +199,8 @@ sub upload_grafts_store : Path('/ajax/grafts/upload_store') Args(0)  {
 
 	print STDERR "Added grafts info: ".Dumper($info);
 	
-	if (exists($info->{errors}) && defined($info->{error}) && $info->{error} ne ''){
-	    push @error_grafts, $info->{error};
+	if (ref($info->{errors}) eq 'HASH' && $info->{errors}{error}) {
+	    push @error_grafts, $info->{errors}{error};
 	}
 	else {
 	    push @added_grafts, $info->{graft};

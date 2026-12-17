@@ -214,11 +214,12 @@ sub upload_catalog_items_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema")
     });
 
-    ## Store uploaded temporary file in arhive
-    $archived_filename_with_path = $uploader->archive();
+    ## Store uploaded temporary file in archive
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -551,6 +552,16 @@ sub delete_catalog_item : Path('/ajax/catalog/delete') : ActionClass('REST'){ }
 sub delete_catalog_item_POST : Args(0) {
     my $self = shift;
     my $c = shift;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error_string => 'You must be logged in to delete catalog items.' };
+        return;
+    }
+    if (!$c->user()->check_roles('curator') && !$c->user()->check_roles('submitter')) {
+        $c->stash->{rest} = { error_string => 'You must be a curator or submitter to delete catalog items.' };
+        return;
+    }
+
     my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
 
     if (my $message = $c->stash->{access}->denied( $c->stash->{user_id}, "write", "catalog")) {

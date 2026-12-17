@@ -139,7 +139,7 @@ jQuery(document).ready(function () {
             });
 
             solGS.gebvs.getGebvsFiles().fail(function (res) {
-                var errorMsg = "Error occured getting training gebvs files.";
+                var errorMsg = "Error occurred getting training gebvs files.";
                 jQuery("#gebvs_output_message").html(errorMsg);
             });
         }
