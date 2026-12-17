@@ -158,6 +158,40 @@ has 'submit_host' => (isa => "Str", is => 'rw', required => 0);
 
 has 'temp_base' => (isa => "Str", is => 'rw', required => 0);
 
+=head2 class method plot_name_from_template()
+
+ Usage:        my $name = CXGN::Trial::TrialDesign->plot_name_from_template($name_attributes, \%values);
+ Desc:         Builds a plot name from a plot name template. Every place that
+               names plots after a template uses this, so the names are the
+               same everywhere.
+ Ret:          The name: the template's parts joined with '_'. A part that is
+               a hashref { text => ... } is used as written; an attribute name
+               is replaced by its value in %values ('' if it has none); any
+               other attribute name gives ''. Returns '' if $name_attributes
+               is not a non-empty arrayref.
+ Args:         the template's name_attributes (see
+               CXGN::Trial->get_plot_name_template), and a hashref of the
+               plot's values by attribute name: breedingProgram, trialName,
+               accessionName, plotNumber, blockNumber, rangeNumber,
+               repNumber, rowNumber, colNumber
+ Side Effects: none
+ Example:      CXGN::Trial::TrialDesign->plot_name_from_template([ 'trialName', { text => 'P' }, 'plotNumber' ], { trialName => 'T1', plotNumber => 7 }); # 'T1_P_7'
+
+=cut
+
+my %PLOT_NAME_TEMPLATE_ATTRIBUTES = map { $_ => 1 } qw(breedingProgram trialName accessionName plotNumber blockNumber rangeNumber repNumber rowNumber colNumber);
+
+sub plot_name_from_template {
+    my $class = shift;
+    my $name_attributes = shift;
+    my $values = shift || {};
+    return '' if ref($name_attributes) ne 'ARRAY' || !@$name_attributes;
+    return join('_', map {
+        ref($_) eq 'HASH' ? ($_->{'text'} // '') :
+        $PLOT_NAME_TEMPLATE_ATTRIBUTES{$_} ? ($values->{$_} // '') : ''
+    } @$name_attributes);
+}
+
 sub get_design {
     my $self = shift;
     #print STDERR Dumper $self->{design};
@@ -283,26 +317,20 @@ sub _build_plot_names {
         my $name_attributes = $template_json->{$format_name}->{'name_attributes'} || [];
         my $trial_name = $self->get_trial_name() || '';
         my $bp_name    = $self->has_breeding_program_name() ? $self->get_breeding_program_name() : '';
-        my %valid_attrs = map { $_ => 1 } qw(breedingProgram trialName accessionName plotNumber blockNumber rangeNumber repNumber rowNumber colNumber);
 
         foreach my $key (sort { $a <=> $b } keys %design) {
             $design{$key}->{plot_number} = $key;
-            my %source_info = (
+            $design{$key}->{plot_name} = $self->plot_name_from_template($name_attributes, {
                 breedingProgram => $bp_name,
                 trialName       => $trial_name,
-                accessionName   => $design{$key}->{stock_name}   || '',
+                accessionName   => $design{$key}->{stock_name},
                 plotNumber      => $key,
-                blockNumber     => $design{$key}->{block_number}  // '',
-                repNumber       => $design{$key}->{rep_number}    // '',
-                rangeNumber     => $design{$key}->{range_number}  // '',
-                rowNumber       => $design{$key}->{row_number}    // '',
-                colNumber       => $design{$key}->{col_number}    // '',
-            );
-            my @components = map {
-                ref $_ eq 'HASH' ? ($_->{'text'} // '') :
-                $valid_attrs{$_} ? ($source_info{$_} // '') : ''
-            } @$name_attributes;
-            $design{$key}->{plot_name} = join('_', @components);
+                blockNumber     => $design{$key}->{block_number},
+                repNumber       => $design{$key}->{rep_number},
+                rangeNumber     => $design{$key}->{range_number},
+                rowNumber       => $design{$key}->{row_number},
+                colNumber       => $design{$key}->{col_number},
+            });
 
             if($design{$key}->{subplots_names}){
                 my $nums = $design{$key}->{subplots_names};
