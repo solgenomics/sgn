@@ -153,6 +153,7 @@ sub get_trials_with_folders : Path('/ajax/breeders/get_trials_with_folders') Arg
     # my $html = _write_cached_folder_tree($schema, $tree_type, \@breeding_programs, $filename);
 
     # $c->stash->{rest} = { html => $html,  status => 1 };
+    }
 }
 
 sub _get_trial_designs_by_ids {
@@ -413,14 +414,14 @@ sub get_recently_created_accessions : Path('/ajax/breeders/recently_added_access
     my $self = shift;
     my $c = shift;
     my $interval = shift;
-
+    
     my $s = CXGN::Stock->new( { schema => $c->dbic_schema('Bio::Chado::Schema') } );
-
+    
     my $accession_table = CXGN::Project::get_recently_added_accessions($c->dbic_schema('Bio::Chado::Schema'), $interval);
-
+    
     $c->stash->{rest} =  { data => $accession_table };
 }
-
+    
 
 =head2 get_recently_modified_projects()
 
@@ -432,7 +433,7 @@ sub get_recently_created_accessions : Path('/ajax/breeders/recently_added_access
 
 =cut
 
-sub get_recently_modified_projects : Path('/ajax/breeders/recently_modified_projects') Args(0) {
+    sub get_recently_modified_projects : Path('/ajax/breeders/recently_modified_projects') Args(0) {
     my $self = shift;
     my $c = shift;
     my $since_date = $c->req->param('since_date');
@@ -441,6 +442,7 @@ sub get_recently_modified_projects : Path('/ajax/breeders/recently_modified_proj
 
     print STDERR "AJAX: get_recently_modified_projects... ($type)\n";
     my $trial_table = CXGN::Project::get_recently_modified_projects($c->dbic_schema('Bio::Chado::Schema'), $c->dbic_schema("CXGN::Phenome::Schema"), $c->dbic_schema("CXGN::People::Schema"), $c->dbic_schema("CXGN::Metadata::Schema"), $since_date, $type, $hard_refresh);
-
+    
     $c->stash->{rest} =  { data => $trial_table };
-}
+    }
+    
