@@ -312,7 +312,6 @@ sub parse_genotype_trial_file_POST : Args(0) {
             genotyping_plate_sample_type => $genotyping_plate_sample_type,
             genotyping_plate_description => $genotyping_plate_description
         }
->>>>>>> master
     });
 
     my $submit_error;

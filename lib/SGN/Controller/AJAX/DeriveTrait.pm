@@ -40,7 +40,7 @@ sub get_all_derived_trait : Path('/ajax/breeders/trial/trait_formula') Args(0) {
     my (@cvterm_ids, @derived_traits, @formulas, @derived_traits_array, @trait_ids, @trait_db_ids, @formulas_array, @formulas_array_msg, $formula_json_array);
 
     my $h = $dbh->prepare("select cvterm.name, cvterm.cvterm_id, a.value, dbxref.accession, db.name from cvterm join cvtermprop as a using(cvterm_id) join dbxref using(dbxref_id) join db using(db_id) join cvterm as b on (a.type_id=b.cvterm_id) where b.name='formula';");
-
+    
     $h->execute();
     while (my ($cvterm_id, $derived_trait, $derived_trait_formula, $trait_id, $trait_db_id) = $h->fetchrow_array()) {
 	push @cvterm_ids, $cvterm_id;
@@ -61,7 +61,7 @@ sub get_all_derived_trait : Path('/ajax/breeders/trial/trait_formula') Args(0) {
 
 
 sub compute_derive_traits : Path('/ajax/phenotype/create_derived_trait') Args(0) {
-
+    
     my $self = shift;
     my $c = shift;
     my $trial_id = $c->req->param('trial_id');
@@ -86,10 +86,10 @@ sub compute_derive_traits : Path('/ajax/phenotype/create_derived_trait') Args(0)
 	$c->stash->{rest} = {error => "Select a trait to compute." };
 	return;
     }
-
+    
     my $selected_trait_cvterm_id = $selected_trait_cvterm->cvterm_id();
     print "Selected Trait Cvterm_id: $selected_trait_cvterm_id\n";
-
+    
     if (!$c->user()) {
 	print STDERR "User not logged in... not computing trait.\n";
 	$c->stash->{rest} = {error => "You need to be logged in to compute trait." };
@@ -109,7 +109,7 @@ sub compute_derive_traits : Path('/ajax/phenotype/create_derived_trait') Args(0)
 	    bcs_schema => $schema,
 	    trial_id => $trial_id
 	});
-
+    
     my $trait_name = $trial->get_traits_assayed();
 
     if (scalar(@{$trait_name}) == 0)  {
@@ -128,13 +128,13 @@ sub compute_derive_traits : Path('/ajax/phenotype/create_derived_trait') Args(0)
 	    $c->stash->{rest} = {error => "Select trait to compute." };
 	    return;
 	}
-
+    }
     # Overwriting stored values is for curators, as it is when plot values are generated from plants.
     if ($overwrite && $c->user()->get_object->get_user_type() ne 'curator') {
 	$c->stash->{rest} = {error => "Must be a curator to overwrite values." };
 	return;
     }
-
+    
     # StorePhenotypes matches a stored value by its timestamp for any repeat type other than single (multiple,
     # time_series or anything else written there), and a computed value carries the current time, so computing
     # such a trait when it already has values in this trial would add values instead of replacing them, with or
@@ -144,7 +144,7 @@ sub compute_derive_traits : Path('/ajax/phenotype/create_derived_trait') Args(0)
 	"SELECT cvtermprop.value FROM cvtermprop JOIN cvterm AS proptype ON (cvtermprop.type_id = proptype.cvterm_id) WHERE proptype.name = 'trait_repeat_type' AND cvtermprop.cvterm_id = ?",
 	undef, $selected_trait_cvterm_id);
     my ($repeat_type) = grep { defined($_) && $_ ne '' && $_ ne 'single' } @{$repeat_types};
-    if (defined($repeat_type) && any { $_->[0] eq $selected_trait_cvterm_id && $_->[3] } @{$triat_name}) {
+    if (defined($repeat_type) && any { $_->[0] eq $selected_trait_cvterm_id && $_->[3] } @{$trait_name}) {
 	$c->stash->{rest} = {error => "$selected_trait already has values in this trial, and it keeps every value (repeat type $repeat_type), so computing it would add values instead of replacing them." };
 	return;
     }
