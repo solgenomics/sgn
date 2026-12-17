@@ -103,6 +103,15 @@ my $male_link = $relationships->find({object_id => $child->stock_id, type_id => 
 is($female_link && $female_link->subject_id, $new_female->stock_id, 'PUT replaces the female parent');
 is($male_link && $male_link->subject_id, $new_male->stock_id, 'PUT replaces the male parent');
 
+# GET returns "NA" for a missing parent; sending it back must not be refused or change the links.
+my $after_valid = parent_snapshot();
+for my $pedigree ('NA/NA', $new_female->uniquename . '/NA') {
+    $payload{pedigree} = $pedigree;
+    $response = $ua->put($url . '/' . $child->stock_id, Content => encode_json(\%payload));
+    ok($response->is_success, "PUT with pedigree $pedigree succeeds") or diag($response->status_line . ' ' . $response->decoded_content);
+    is_deeply(parent_snapshot(), $after_valid, "PUT with pedigree $pedigree keeps the saved parents");
+}
+
 my @ids = map { $_->stock_id } @created;
 $fixture->phenome_schema->resultset('StockOwner')->search({stock_id => {-in => \@ids}})->delete;
 $relationships->search({-or => [object_id => {-in => \@ids}, subject_id => {-in => \@ids}]})->delete;
