@@ -16,6 +16,10 @@ concurrency:
   group: test-breedbase-${{ github.event_name == 'push' && github.ref || github.run_id }}
   cancel-in-progress: false
 
+# The tests only read the repository; master runs get a read-only token.
+permissions:
+  contents: read
+
 env:
   # A folder can run in parts: each part runs the folder's test files whose
   # path sorts (LC_ALL=C) from one split point to the next, so every file,
