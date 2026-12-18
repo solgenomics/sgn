@@ -146,6 +146,10 @@ for (trait in traits) {
                 meansTable$SE   <- signif(meansTable$SE, 4)
                 names(meansTable)[names(meansTable) == 'mean'] <- paste0(trait, '_mean')
 
+                if (all(is.na(meansTable$group))) {
+                    meansTable$group <- NULL
+                }
+
                 fwrite(meansTable,
                        file  = meansComparisonFile,
                        sep   = "\t",
@@ -154,14 +158,21 @@ for (trait in traits) {
 
                 lsd <- comparison$lsd
                 lsdText <- signif(lsd[['mean']], 4)
-                if (signif(lsd[['min']], 4) != signif(lsd[['max']], 4)) {
+                if (!is.na(lsd[['min']]) && !is.na(lsd[['max']]) &&
+                    signif(lsd[['min']], 4) != signif(lsd[['max']], 4)) {
                     lsdText <- paste0(lsdText, ' on average, ', signif(lsd[['min']], 4),
                                       ' to ', signif(lsd[['max']], 4), ' by pair')
                 }
 
+                pText <- if (!is.na(comparison$pValue) && comparison$pValue < 0.001) {
+                    'p < 0.001'
+                } else {
+                    paste0('p = ', format.pval(comparison$pValue, digits = 3))
+                }
+
                 meansSummary <- paste0("Fisher's LSD (", comparison$alpha, "): ", lsdText,
                                        ", df = ", signif(comparison$df, 4),
-                                       ", F test p = ", format.pval(comparison$pValue, digits = 3), ".")
+                                       ", F test ", pText, ".")
                 if (!is.null(comparison$note)) {
                     meansSummary <- paste(meansSummary, comparison$note)
                 }
