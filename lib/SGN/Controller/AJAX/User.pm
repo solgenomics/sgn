@@ -20,7 +20,10 @@ __PACKAGE__->config(
    );
 
 
-sub login : Path('/ajax/user/login') Args(0) {
+sub login : Path('/ajax/user/login') Args(0) ActionClass('REST') { }
+
+
+sub login_POST {
     my $self = shift;
     my $c = shift;
 
@@ -80,7 +83,9 @@ sub logout_externally :Path('/ajax/user/logout_externally') QueryParam('redirect
     $c->stash->{rest} = { message => "User successfully logged out." };
 }
 
-sub new_account :Path('/ajax/user/new') Args(0) {
+sub new_account : Path('/ajax/user/new') Args(0) ActionClass('REST') { }
+
+sub new_account_POST {
     my $self = shift;
     my $c = shift;
     my $sp_person_id = $c->user() ? $c->user->get_object()->get_sp_person_id() : undef;
