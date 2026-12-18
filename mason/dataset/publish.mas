@@ -544,7 +544,7 @@ function updateArticles() {
 function displayArticles(articles = []) {
     var html = `<option value="">Create a new ${SELECTED_SERVICE.display_name} dataset</option>`;
     articles.forEach((a) => {
-        html += `<option value='${a.id}'>${a.title}</a>`;
+        html += `<option value='${a.id}'>${getArticleTitle(a)}</a>`;
     });
     jQuery("#dataset-archive-publish-articles").html(html);
     onArticleChanged();
@@ -562,12 +562,12 @@ async function onArticleChanged() {
         jQuery(".dataset-archive-publish-article-details").attr("disabled", true);
         try {
             const details = await getArticleDetails(SELECTED_SERVICE.key, selected);
-            jQuery("#dataset-archive-publish-article-title").val(details?.fields?.title);
+            jQuery("#dataset-archive-publish-article-title").val(getArticleTitle(details));
             jQuery("#dataset-archive-publish-article-title-addon").html(details?.status?.toUpperCase() || '');
-            jQuery("#dataset-archive-publish-article-description").val(details?.fields?.description?.replace(/<[^>]*>/g, '') || '');
+            jQuery("#dataset-archive-publish-article-description").val(getArticleDescription(details, true));
             jQuery("#dataset-archive-publish-article-author-list").html("");
-            (details?.fields?.authors || []).forEach((e) => {
-                jQuery("#dataset-archive-publish-article-author-list").append(`<li class="dataset-archive-publish-article-author-item">${e.first_name} ${e.last_name}</li>`);
+            getArticleAuthors(details).forEach((name) => {
+                jQuery("#dataset-archive-publish-article-author-list").append(`<li class="dataset-archive-publish-article-author-item">${name}</li>`);
             });
             jQuery("#dataset-archive-publish-article-author-add").attr("disabled", true);
             jQuery("#dataset-archive-publish-send-label").html("Add files to selected dataset");
@@ -611,6 +611,24 @@ function getArticleDetails(service, article_id) {
             }
         });
     })
+}
+
+/**
+ * Article metadata accessors
+ * - Figshare API v3 nests metadata under `fields`, while metadata
+ *   stored from the v2 API has it at the top level of the article
+ */
+function getArticleTitle(article = {}) {
+    return article?.fields?.title ?? article?.title ?? '';
+}
+function getArticleDescription(article = {}, plain = false) {
+    const desc = article?.fields?.description ?? article?.description ?? '';
+    return plain ? desc.replace(/<[^>]*>/g, '') : desc;
+}
+function getArticleAuthors(article = {}) {
+    return (article?.fields?.authors ?? article?.authors ?? []).map((e) =>
+        e.full_name || [e.first_name, e.last_name].filter(Boolean).join(' ')
+    );
 }
 
 /**
@@ -706,12 +724,12 @@ async function displayIssues(issues = {}) {
 
                 // Display Public Link
                 if ( s.article.is_public ) {
-                    html += `<div><span class="label label-primary">Public</span>&nbsp;<a href='${s.article.url_public_html}' target='_blank'>${s.article.fields.title}</a></div>`;
+                    html += `<div><span class="label label-primary">Public</span>&nbsp;<a href='${s.article.url_public_html}' target='_blank'>${getArticleTitle(s.article)}</a></div>`;
                 }
 
                 // Display Private Link, only to the dataset owner
 % if ( $is_dataset_owner ) {
-                    html += `<div><span class="label label-info">Preview</span>&nbsp;<a href='${s.article.url_private_html}' target='_blank'>${s.article.fields.title}</a></div>`;
+                    html += `<div><span class="label label-info">Preview</span>&nbsp;<a href='${s.article.url_private_html}' target='_blank'>${getArticleTitle(s.article)}</a></div>`;
 % } else {
                     if ( !s.article.is_public ) html += `<em>Published to a private dataset</em>`;
 % }
@@ -884,9 +902,9 @@ function publishIssue(key, service) {
     }
 
     // Update article metadata to display
-    jQuery("#dataset-archive-publish-title").html(SELECTED_ISSUE.article.fields.title);
-    jQuery("#dataset-archive-publish-authors").html((SELECTED_ISSUE.article.fields.authors || []).map((e) => `${e.first_name} ${e.last_name}`).join(', '));
-    jQuery("#dataset-archive-publish-description").html(SELECTED_ISSUE.article.fields.description);
+    jQuery("#dataset-archive-publish-title").html(getArticleTitle(SELECTED_ISSUE.article));
+    jQuery("#dataset-archive-publish-authors").html(getArticleAuthors(SELECTED_ISSUE.article).join(', '));
+    jQuery("#dataset-archive-publish-description").html(getArticleDescription(SELECTED_ISSUE.article));
     jQuery("#dataset-archive-publish-files").html((SELECTED_ISSUE.article.files || []).map((e) => e.name).join(', '));
     jQuery("#dataset-archive-publish-link").attr("href", SELECTED_ISSUE.article.url_private_html);
 
@@ -906,9 +924,9 @@ function reserveDOI(key, service) {
 
     // Update article metadata to display
     !SELECTED_ISSUE.article.is_public ? jQuery("#dataset-archive-doi-private-warning").show() : jQuery("#dataset-archive-doi-private-warning").hide();
-    jQuery("#dataset-archive-doi-title").html(SELECTED_ISSUE.article.fields.title);
-    jQuery("#dataset-archive-doi-authors").html((SELECTED_ISSUE.article.fields.authors || []).map((e) => `${e.first_name} ${e.last_name}`).join(', '));
-    jQuery("#dataset-archive-doi-description").html(SELECTED_ISSUE.article.fields.description);
+    jQuery("#dataset-archive-doi-title").html(getArticleTitle(SELECTED_ISSUE.article));
+    jQuery("#dataset-archive-doi-authors").html(getArticleAuthors(SELECTED_ISSUE.article).join(', '));
+    jQuery("#dataset-archive-doi-description").html(getArticleDescription(SELECTED_ISSUE.article));
     jQuery("#dataset-archive-doi-files").html((SELECTED_ISSUE.article.files || []).map((e) => e.name).join(', '));
     jQuery("#dataset-archive-doi-link").attr("href", SELECTED_ISSUE.article.url_private_html);
 
