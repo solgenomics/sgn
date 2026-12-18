@@ -774,7 +774,7 @@ sub publish_dataset_articles : Path('/ajax/dataset/publish/articles') Args(1) {
     my $selected = $config->{$service};
 
     my $resp = $ua->get(
-        $selected->{api_url} . '/account/articles',
+        $selected->{api_url} . '/account/items',
         "Authorization" => "Bearer $token"
     );
     my $articles = decode_json($resp->content || '[]');
@@ -805,7 +805,7 @@ sub publish_dataset_articles_details : Path('/ajax/dataset/publish/articles') Ar
 
     # Get specific article
     my $resp = $ua->get(
-        $selected->{api_url} . '/account/articles/' . $article,
+        $selected->{api_url} . '/account/items/' . $article,
         "Authorization" => "Bearer $token"
     );
     my $details = decode_json($resp->content || '{}');
@@ -824,7 +824,8 @@ sub publish_dataset_articles_new_POST {
     my $service = $c->req->body_params->{service};
     my $title = $c->req->body_params->{title};
     my $description = $c->req->body_params->{description};
-    my @authors = split('\n', $c->req->body_params->{'authors'});
+    my $authors_json = $c->req->body_params->{'authors'} || '[]';
+    my $authors = decode_json($authors_json);
     my $ua = LWP::UserAgent->new();
 
     my $dataset = CXGN::Dataset->new({
@@ -857,27 +858,25 @@ sub publish_dataset_articles_new_POST {
     }
     my $selected = $config->{$service};
 
-    my @authors_hash;
-    foreach (@authors) {
-        push @authors_hash, { name => $_ };
-    }
     my $body = {
-        title => $title,
-        description => $description,
-        authors => \@authors_hash,
-        keywords => [ "$project_name" ],
-        related_materials => [{
-            identifier => "$production_url/dataset/$dataset_id",
-            title => "$project_name Dataset [" . $dataset->name() . "]",
-            identifier_type => "URL"
-        }],
-        categories => [ int($selected->{category_id}) ],
-        defined_type => 'dataset'
+        fields => {
+            title => $title,
+            description => $description,
+            authors => $authors,
+            keywords => [ "$project_name" ],
+            related_materials => [{
+                identifier => "$production_url/dataset/$dataset_id",
+                title => "$project_name Dataset [" . $dataset->name() . "]",
+                identifier_type => "URL"
+            }],
+            categories => [ { id => int($selected->{category_id}) } ],
+        },
+        item_type_name => 'dataset'
     };
 
     # Create Article
     my $resp = $ua->post(
-        $selected->{api_url} . '/account/articles',
+        $selected->{api_url} . '/account/items',
         "Authorization" => "Bearer $token",
         "Content-Type" => "application/json",
         "Content" => encode_json($body)
@@ -1012,7 +1011,7 @@ sub publish_dataset_submit_POST {
 
             # Initialize the file
             my $init_resp = $ua->post(
-                $selected->{api_url} . "/account/articles/$article_id/files",
+                $selected->{api_url} . "/account/items/$article_id/files",
                 "Authorization" => "Bearer $token",
                 "Content-Type" => "application/json",
                 "Content" => encode_json({
@@ -1075,7 +1074,7 @@ sub publish_dataset_submit_POST {
 
             # Fetch article metadata
             my $article_resp = $ua->get(
-                $selected->{api_url} . '/account/articles/' . $article_id,
+                $selected->{api_url} . '/account/items/' . $article_id,
                 "Authorization" => "Bearer $token"
             );
             my $article = decode_json($article_resp->content || '{}');
@@ -1239,7 +1238,7 @@ sub publish_dataset_finalize_POST {
 
     # Set the file as finished via the API
     my $finalize_resp = $ua->post(
-        $selected->{api_url} . "/account/articles/$article_id/files/$file_id",
+        $selected->{api_url} . "/account/items/$article_id/files/$file_id",
         "Authorization" => "Bearer $token"
     );
     if ( !$finalize_resp->is_success ) {
@@ -1310,7 +1309,7 @@ sub publish_dataset_issues_publish : Path('/ajax/dataset/publish/issues/publish'
 
     # Publish the article
     my $published_resp = $ua->post(
-        $service->{api_url} . "/account/articles/$article_id/publish",
+        $service->{api_url} . "/account/items/$article_id/publish",
         "Authorization" => "Bearer $token"
     );
     my $published = decode_json($published_resp->content || '{}');
@@ -1373,7 +1372,7 @@ sub publish_dataset_reserve_doi : Path('/ajax/dataset/publish/issues/reserveDOI'
 
     # Publish the article
     my $doi_resp = $ua->post(
-        $service->{api_url} . "/account/articles/$article_id/reserve_doi",
+        $service->{api_url} . "/account/items/$article_id/reserve_doi",
         "Authorization" => "Bearer $token"
     );
     my $doi = decode_json($doi_resp->content || '{}');
@@ -1384,7 +1383,7 @@ sub publish_dataset_reserve_doi : Path('/ajax/dataset/publish/issues/reserveDOI'
 
     # Get the updated article metadata and update the stored info in the dataset
     my $article_resp = $ua->get(
-        $service->{api_url} . '/account/articles/' . $article_id,
+        $service->{api_url} . '/account/items/' . $article_id,
         "Authorization" => "Bearer $token"
     );
     my $article = decode_json($article_resp->content || '{}');
