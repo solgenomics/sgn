@@ -463,6 +463,14 @@ $dataset_id => undef
                   </label>
                 </div>
               </td>
+              <td colspan="2" style="border-top: none; padding-top: 0">
+                <div class="checkbox">
+                  <label title="One column per component type (e.g. attribute, time) and one column per base trait (e.g. Brix), with one row per plot and combination of components. Traits that are not composed keep their own column.">
+                    <input class="wizard-download-phenotypes-separate-composed" type="checkbox" />
+                    Separate composed traits
+                  </label>
+                </div>
+              </td>
             </tr>
             <tr>
               <td colspan="3">

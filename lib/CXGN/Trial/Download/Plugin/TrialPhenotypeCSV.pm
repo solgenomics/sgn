@@ -63,6 +63,7 @@ use Moose::Role;
 use CXGN::Trial;
 use CXGN::Phenotypes::PhenotypeMatrix;
 use CXGN::Phenotypes::MetaDataMatrix;
+use CXGN::Phenotypes::SeparateComposedTraits;
 use Data::Dumper;
 
 sub verify {
@@ -140,6 +141,9 @@ sub download {
             repetitive_measurements => $repetitive_measurements,
         );
         @data = $phenotypes_search->get_phenotype_matrix();
+        if ($self->separate_composed_traits()) {
+            @data = CXGN::Phenotypes::SeparateComposedTraits->separate_matrix($schema, \@data);
+        }
     }
     #print STDERR Dumper \@data;
 
