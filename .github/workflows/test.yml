@@ -3,6 +3,22 @@ on:
     paths-ignore:
       - 'docs/**'
       - '**.md'
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+
+# During a burst of merges, finish the current master run and keep only the
+# latest pending one. Each pull request run has its own group.
+concurrency:
+  group: test-breedbase-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
+# The tests only read the repository; master runs get a read-only token.
+permissions:
+  contents: read
 
 env:
   # A folder can run in parts: each part runs the folder's test files whose
