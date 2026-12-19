@@ -114,8 +114,11 @@ my $coderef = sub {
 
 	print STDERR "Updating cvterm $db_cvterm to $file_cvterm\n";
 
-	$phenotypes->update(  { observable_id => $new_cvterm->cvterm_id }  );
-	$phenotypes->update( { cvalue_id => $new_cvterm->cvterm_id } );
+	# One update: the resultset filters on both columns, so a second update would match no rows.
+	$phenotypes->update( {
+	    observable_id => $new_cvterm->cvterm_id,
+	    cvalue_id     => $new_cvterm->cvterm_id,
+	} );
     }
 };
 
