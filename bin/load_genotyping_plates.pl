@@ -329,12 +329,14 @@ my $coderef= sub  {
 	    print STDERR "ERROR SAVING TRIAL! $_\n";
 	};
     }
+
+    die "Test run (-t), nothing stored.\n" if $test;
 };
 
 try {
     $schema->txn_do($coderef);
-    if (!$test) { print "Transaction succeeded! Committing project and its metadata \n\n"; }
+    print "Transaction succeeded! Committing project and its metadata \n\n";
 } catch {
-    die "An error occurred! Rolling back  and resetting database sequences!" . $_ . "\n";
+    die "An error occurred! Rolling back!" . $_ . "\n";
 };
 

@@ -13,10 +13,11 @@ update_cvterm_annotations.pl
  -H host name (required) e.g. "localhost"
  -D database name (required) e.g. "sandbox_musabase"
  -i path to infile (required)
+ -t test run: roll back all changes at the end
 
 =head1 DESCRIPTION
 
-This script updates phenotypes associated with depracated cvterms to the current ones. The infile provided has two columns, in the first column is the cvterm accession as it is in the database, and in the second column is the new cvterm accession (format is db.name:dbxref.accession e.g. PREFIX:NNNNNNN) . There is no header on the infile and the infile is .xls and .xlsx.
+This script updates phenotypes associated with deprecated cvterms to the current ones. The infile provided has two columns, in the first column is the cvterm accession as it is in the database, and in the second column is the new cvterm accession (format is db.name:dbxref.accession e.g. PREFIX:NNNNNNN) . There is no header on the infile and the infile is .xls and .xlsx.
 
 
 =head1 AUTHOR
@@ -117,6 +118,8 @@ my $coderef = sub {
 	$phenotypes->update(  { observable_id => $new_cvterm->cvterm_id }  );
 	$phenotypes->update( { cvalue_id => $new_cvterm->cvterm_id } );
     }
+
+    die "Test run (-t), nothing stored.\n" if $opt_t;
 };
 
 my $transaction_error;
@@ -126,9 +129,8 @@ try {
     $transaction_error =  $_;
 };
 
-if ($transaction_error || $opt_t) {
-    $dbh->rollback;
-    print STDERR "Transaction error storing terms: $transaction_error\n";
+if ($transaction_error) {
+    print STDERR "Transaction error storing terms, rolled back: $transaction_error\n";
 } else {
     print STDERR "Script Complete.\n";
 }
