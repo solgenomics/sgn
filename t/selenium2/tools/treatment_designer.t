@@ -40,8 +40,20 @@ sub load_designer {
     wait_for_designer();
 }
 
+# The name field is in the static HTML and can show before the page's ready script runs. That script
+# shadows Prototype's hide on the pills and binds shown.bs.tab; a pill clicked earlier is switched by
+# Bootstrap without either, so the form is not updated and the old pill is hidden. Wait for it.
 sub wait_for_designer {
-    ok(wait_for(sub { my $e = $t->find_element('new_treatment_name', 'id'); $e && is_visible($e) }), 'treatment designer loaded');
+    ok(wait_for(sub {
+        my $e = $t->find_element('new_treatment_name', 'id');
+        return 0 if !($e && is_visible($e));
+        return $t->driver->execute_script(q{
+            var pills = document.querySelectorAll('#new_treatment_term_type_tabs a[data-toggle="pill"]');
+            if (pills.length === 0) { return 0; }
+            for (var i = 0; i < pills.length; i++) { if (pills[i].hide !== null) { return 0; } }
+            return 1;
+        });
+    }), 'treatment designer loaded');
 }
 
 sub class_of {
@@ -62,7 +74,7 @@ sub type_into {
     ok($typed, $test_name);
 }
 
-# Click a term type pill until it is the active one (a click before the page scripts are ready is lost)
+# Click a term type pill until it is the active one
 sub select_pill {
     my ($index, $test_name) = @_;
     my $xpath = qq{//ul[\@id="new_treatment_term_type_tabs"]/li[$index]};

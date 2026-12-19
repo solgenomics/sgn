@@ -38,6 +38,7 @@ use CXGN::Cross;
 use Bio::Chado::Schema;
 
 use Scalar::Util qw(looks_like_number);
+use HTML::Entities qw(encode_entities);
 use DateTime;
 use SGN::Model::Cvterm;
 use CXGN::People::Person;
@@ -952,14 +953,20 @@ sub stock_autocomplete_GET :Args(0) {
     $term =~ s/\s+/ /g;
 
     my $stock_type_where = '';
+    my @bind = ('%'.$term.'%');
     if ($stock_type_id){
-        $stock_type_where = " AND type_id = $stock_type_id ";
+        if ($stock_type_id !~ /^\d+$/) {
+            $c->stash->{rest} = { error => 'stock_type_id must be a number.' };
+            $c->detach();
+        }
+        $stock_type_where = " AND type_id = ? ";
+        push @bind, $stock_type_id;
     }
 
     my @response_list;
     my $q = "select distinct(uniquename) from stock where uniquename ilike ? $stock_type_where ORDER BY stock.uniquename LIMIT 100";
     my $sth = $c->dbc->dbh->prepare($q);
-    $sth->execute('%'.$term.'%');
+    $sth->execute(@bind);
     while (my ($stock_name) = $sth->fetchrow_array) {
 	push @response_list, $stock_name;
     }
@@ -1410,19 +1417,23 @@ sub parents_GET : Path('/ajax/stock/parents') Args(0) {
     $parent_types{$female_parent_type_id} = "female";
     $parent_types{$male_parent_type_id} = "male";
 
-    my $parent_rs = $schema->resultset("Stock::StockRelationship")->search( { 'me.type_id' => { -in => [ $female_parent_type_id, $male_parent_type_id] }, object_id => $stock_id })->search_related("subject");
+    my $parent_rs = $schema->resultset("Stock::StockRelationship")->search( { 'me.type_id' => { -in => [ $female_parent_type_id, $male_parent_type_id] }, object_id => $stock_id }, { prefetch => 'subject' });
 
     my @parents;
-    while (my $p = $parent_rs->next()) {
+    my @relationships;
+    while (my $relationship = $parent_rs->next()) {
+	my $p = $relationship->subject;
 	push @parents, [
 	    $p->get_column("stock_id"),
 	    $p->get_column("uniquename"),
 	];
+	push @relationships, { parent_id => $p->stock_id, parent_name => $p->uniquename, parent_type => $parent_types{$relationship->type_id} };
 
     }
     $c->stash->{rest} = {
 	stock_id => $stock_id,
 	parents => \@parents,
+	relationships => \@relationships,
     };
 }
 
@@ -1451,13 +1462,28 @@ sub remove_parent_GET : Path('/ajax/stock/parent/remove') Args(0) {
 	return;
     }
 
-    my $q = $c->dbic_schema("Bio::Chado::Schema")->resultset("Stock::StockRelationship")->find( { object_id => $stock_id, subject_id=> $parent_id });
+    my $schema = $c->dbic_schema("Bio::Chado::Schema");
+    my $parent_type = $c->req->param('parent_type');
+    if (defined($parent_type) && $parent_type ne 'female' && $parent_type ne 'male') {
+	$c->stash->{rest} = { error => 'Parent type must be female or male.' };
+	return;
+    }
+    my @roles = defined($parent_type) ? ($parent_type) : qw(female male);
+    my @type_ids = map { SGN::Model::Cvterm->get_cvterm_row($schema, $_.'_parent', 'stock_relationship')->cvterm_id } @roles;
+    my @relationships = $schema->resultset('Stock::StockRelationship')->search({
+	object_id => $stock_id, subject_id => $parent_id, type_id => { -in => \@type_ids },
+    })->all;
+    if (@relationships != 1) {
+	$c->stash->{rest} = { error => @relationships ? 'This parent has more than one role. Select a role to remove.' : 'The parent relationship was not found.' };
+	return;
+    }
 
     eval {
-	$q->delete();
+	$relationships[0]->delete();
     };
     if ($@) {
-	$c->stash->{rest} = { error => $@ };
+	print STDERR $@;
+	$c->stash->{rest} = { error => 'An error occurred while removing the parent.' };
 	return;
     }
 
@@ -1516,6 +1542,117 @@ sub add_stock_parent_POST :Args(0) {
 }
 
 
+
+=head2 pedigree_parent_autocomplete
+
+Return selectable stock IDs and names for the paired parents dialog.
+
+=cut
+
+sub pedigree_parent_autocomplete : Local : ActionClass('REST') { }
+
+sub pedigree_parent_autocomplete_GET : Args(0) {
+    my ($self, $c) = @_;
+    my $role = $c->req->param('parent_type') // '';
+    my $term = $c->req->param('term') // '';
+    $c->stash->{rest} = [];
+    $term =~ s/\A\s+|\s+\z//g;
+    return unless length($term) >= 2 && CXGN::Stock->parent_stock_types($role);
+
+    try {
+        my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
+        my @matches;
+        for my $stock (CXGN::Stock->parent_candidates($schema, $role, $term, 1)->all) {
+            my $name = $stock->uniquename;
+            my $label = join(', ', grep { defined($_) && length($_) }
+                ($stock->get_column('parent_stock_type'), $stock->get_column('parent_species'), 'ID '.$stock->stock_id));
+            push @matches, { id => $stock->stock_id, value => $name, label => "$name ($label)" };
+        }
+        $c->stash->{rest} = \@matches;
+    } catch {
+        print STDERR "Could not search for stock parents: $_";
+    };
+}
+
+=head2 edit_stock_parents
+
+Read the current roles and cross type for the paired parents dialog.
+
+=cut
+
+sub edit_stock_parents : Chained('/stock/get_stock') PathPart('edit_parents') Args(0) ActionClass('REST') { }
+
+sub edit_stock_parents_GET {
+    my ($self, $c) = @_;
+    my $row = $c->stash->{stock_row};
+    if (!$row) {
+        $c->stash->{rest} = { error => 'Accession was not found.' };
+        return;
+    }
+    my (%parents, %types);
+    try {
+        my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
+        my $stock = CXGN::Stock->new(schema => $schema, stock_id => $row->stock_id, is_saving => 1);
+        for my $link ($stock->paired_parent_links->all) {
+            my $role = $link->type->name eq 'female_parent' ? 'female' : 'male';
+            if ($parents{$role}) {
+                $c->stash->{rest} = { error => "More than one $role parent is saved. Review the pedigree first." };
+                return;
+            }
+            $parents{$role} = { id => $link->subject_id, name => $link->subject->uniquename };
+            $types{$role} = CXGN::Stock->normalize_parent_cross_type($link->value);
+        }
+        $c->stash->{rest} = { %parents, cross_type => $types{female} // $types{male} };
+    } catch {
+        print STDERR "Could not load stock parents: $_";
+        $c->stash->{rest} = { error => 'Could not load the saved parents.' };
+    };
+}
+
+=head2 add_stock_parents
+
+Save both parent roles from a POST by a signed-in curator or submitter.
+
+=cut
+
+sub add_stock_parents : Local : ActionClass('REST') { }
+
+sub add_stock_parents_GET : Args(0) {
+    my ($self, $c) = @_;
+    $c->stash->{rest} = { error => 'Use POST to save parents.' };
+}
+
+sub add_stock_parents_POST : Args(0) {
+    my ($self, $c) = @_;
+    if (!$c->user || !any { $_ eq 'curator' || $_ eq 'submitter' } ($c->user->roles)) {
+        $c->stash->{rest} = { error => 'Log in as a curator or submitter to save parents.' };
+        return;
+    }
+    my $stock_id = $c->req->param('stock_id') // '';
+    if ($stock_id !~ /\A[1-9][0-9]{0,9}\z/ || $stock_id > 2147483647) {
+        $c->stash->{rest} = { error => 'Select a valid accession.' };
+        return;
+    }
+    my (%parents, %expected);
+    for my $role (qw(female male)) {
+        $parents{$role} = {
+            id => scalar $c->req->param($role.'_parent_id'),
+            name => scalar $c->req->param($role.'_parent'),
+        };
+        if (($c->req->param('replace_existing') // '') eq '1') {
+            $expected{$role} = $c->req->param('expected_'.$role.'_parent_id');
+        }
+    }
+    try {
+        my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
+        my $stock = CXGN::Stock->new(schema => $schema, stock_id => $stock_id, is_saving => 1);
+        my $error = $stock->add_parents(\%parents, scalar $c->req->param('cross_type'), \%expected);
+        $c->stash->{rest} = $error ? { error => $error } : { success => 1 };
+    } catch {
+        print STDERR "Could not save parents for stock $stock_id: $_";
+        $c->stash->{rest} = { error => 'Could not save the parents.' };
+    };
+}
 
 sub generate_genotype_matrix : Path('/phenome/genotype/matrix/generate') :Args(1) {
     my $self = shift;
@@ -2082,9 +2219,9 @@ sub get_trial_related_stock:Chained('/stock/get_stock') PathPart('datatables/tri
         my $url;
 
         if ($cvterm_name eq 'cross') {
-            $url = qq{<a href = "/cross/$stock_id">$stock_name</a>};
+            $url = qq{<a href = "/cross/$stock_id">}.encode_entities($stock_name).qq{</a>};
         } else {
-            $url = qq{<a href = "/stock/$stock_id/view">$stock_name</a>};
+            $url = qq{<a href = "/stock/$stock_id/view">}.encode_entities($stock_name).qq{</a>};
         }
 
         if ($cvterm_name eq 'accession') {
@@ -2144,7 +2281,7 @@ sub get_progenies:Chained('/stock/get_stock') PathPart('datatables/progenies') A
 
 	if (! $cross_type) { $cross_type = 'unspecified'; }
 
-	push @stocks, [$cvterm_name, $cross_type, qq{<a href = "/stock/$stock_id/view">$stock_name</a>}, $stock_name ];
+	push @stocks, [$cvterm_name, $cross_type, qq{<a href = "/stock/$stock_id/view">}.encode_entities($stock_name).qq{</a>}, $stock_name ];
     }
 
     $c->stash->{rest}={data=>\@stocks};
@@ -2168,9 +2305,9 @@ sub get_siblings:Chained('/stock/get_stock') PathPart('datatables/siblings') Arg
             my ($female_parent_id, $female_parent_name, $male_parent_id, $male_parent_name, $sibling_id, $sibling_name, $cross_type) = @$sib;
             if ($sibling_id != $stock_id) {
                 push @siblings, [
-		    qq{<a href="/stock/$sibling_id/view">$sibling_name</a>},
-		    qq{<a href="/stock/$female_parent_id/view">$female_parent_name</a>},
-		    qq{<a href="/stock/$male_parent_id/view">$male_parent_name</a>},
+		    qq{<a href="/stock/$sibling_id/view">}.encode_entities($sibling_name).qq{</a>},
+		    qq{<a href="/stock/$female_parent_id/view">}.encode_entities($female_parent_name).qq{</a>},
+		    qq{<a href="/stock/$male_parent_id/view">}.encode_entities($male_parent_name).qq{</a>},
 		    $cross_type,
 		    $sibling_name ];
             }
@@ -2192,9 +2329,9 @@ sub get_parents :Chained('/stock/get_stock') PathPart('datatables/parents') Args
     my $male_parent = $parents->{'father'};
     my $male_parent_id = $parents->{'father_id'};
 
-    my $female_parent_link = qq { <a href="/stock/$female_parent_id/view">$female_parent</a> };
+    my $female_parent_link = qq { <a href="/stock/$female_parent_id/view">}.encode_entities($female_parent).qq{</a> };
 
-    my $male_parent_link = qq { <a href="/stock/$male_parent_id/view">$male_parent</a> };
+    my $male_parent_link = qq { <a href="/stock/$male_parent_id/view">}.encode_entities($male_parent).qq{</a> };
 
     my $cross_type = $parents->{'cross_type'};
 
@@ -2220,7 +2357,7 @@ sub get_group_and_member:Chained('/stock/get_stock') PathPart('datatables/group_
         if ($cvterm_name eq "cross"){
             push @group, [qq{<a href=\"/cross/$stock_id\">$stock_name</a>}, $cvterm_name, $stock_name];
         } else {
-            push @group, [qq{<a href = "/stock/$stock_id/view">$stock_name</a>}, $cvterm_name, $stock_name];
+            push @group, [qq{<a href = "/stock/$stock_id/view">}.encode_entities($stock_name).qq{</a>}, $cvterm_name, $stock_name];
         }
     }
 
@@ -2242,7 +2379,7 @@ sub get_stock_for_tissue:Chained('/stock/get_stock') PathPart('datatables/stock_
 
       my ($stock_id, $stock_name, $cvterm_name) = @$r;
 
-      push @stocks, [$cvterm_name, qq{<a href = "/stock/$stock_id/view">$stock_name</a>}, $stock_name];
+      push @stocks, [$cvterm_name, qq{<a href = "/stock/$stock_id/view">}.encode_entities($stock_name).qq{</a>}, $stock_name];
     }
 
     $c->stash->{rest}={data=>\@stocks};
@@ -2261,7 +2398,7 @@ sub get_plot_plant_related_seedlots:Chained('/stock/get_stock') PathPart('datata
     my @stocks;
     foreach my $r (@$result){
         my ($transaction_type, $stock_type, $stock_id, $stock_name) = @$r;
-        push @stocks, [$transaction_type, $stock_type, qq{<a href = "/breeders/seedlot/$stock_id">$stock_name</a>}, $stock_name];
+        push @stocks, [$transaction_type, $stock_type, qq{<a href = "/breeders/seedlot/$stock_id">}.encode_entities($stock_name).qq{</a>}, $stock_name];
     }
 
     $c->stash->{rest}={data=>\@stocks};
@@ -2398,9 +2535,9 @@ sub get_accessions_with_pedigree_GET {
     my @accessions_with_pedigree;
     foreach my $accession_info (@$result){
         my ($female_id, $female_name, $male_id, $male_name, $accession_id, $accession_name, $cross_type) =@$accession_info;
-        push @accessions_with_pedigree, [ qq{<a href="/stock/$accession_id/view">$accession_name</a>},
-            qq{<a href="/stock/$female_id/view">$female_name</a>},
-            qq{<a href="/stock/$male_id/view">$male_name</a>}, $cross_type, $accession_name ];
+        push @accessions_with_pedigree, [ qq{<a href="/stock/$accession_id/view">}.encode_entities($accession_name).qq{</a>},
+            qq{<a href="/stock/$female_id/view">}.encode_entities($female_name).qq{</a>},
+            qq{<a href="/stock/$male_id/view">}.encode_entities($male_name).qq{</a>}, $cross_type, $accession_name ];
     }
     print STDERR "ACCESSIONS =".Dumper(\@accessions_with_pedigree)."\n";
     $c->stash->{rest} = { data => \@accessions_with_pedigree };
@@ -2435,14 +2572,14 @@ sub get_accessions_missing_pedigree_GET {
                 my $first_name = $each_owner->[2];
                 my $last_name = $each_owner->[3];
                 my $name = $first_name." ".$last_name;
-                my $each_owner_link = qq{<a href="/solpeople/personal-info.pl?sp_person_id=$owner_id">$name</a>};
+                my $each_owner_link = qq{<a href="/solpeople/personal-info.pl?sp_person_id=$owner_id">}.encode_entities($name).qq{</a>};
                 push @owners, $each_owner_link,
             }
             $owner_link = join(",",@owners);
             print STDERR "OWNER LINK =".Dumper($owner_link)."\n";
 
         }
-        push @accessions_missing_pedigree, [ qq{<a href="/stock/$accession_id/view">$accession_name</a>}, $owner_link, $accession_name],
+        push @accessions_missing_pedigree, [ qq{<a href="/stock/$accession_id/view">}.encode_entities($accession_name).qq{</a>}, $owner_link, $accession_name],
     }
 
     $c->stash->{rest} = {data => \@accessions_missing_pedigree};
@@ -2497,19 +2634,19 @@ sub stock_additional_file_upload :Chained('/stock/get_stock') PathPart('upload_a
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        metadata_schema => $c->dbic_schema("CXGN::Metadata::Schema"),
+        file_type => 'accession_additional_file_upload'
     });
-    my $archived_filename_with_path = $uploader->archive();
-    my $md5 = $uploader->get_md5($archived_filename_with_path);
+    my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
         $c->detach();
     }
     unlink $upload_tempfile;
-    my $md5checksum = $md5->hexdigest();
 
     my $stock = CXGN::Stock->new({schema=>$schema,stock_id=>$stock_id});
-    my $result = $stock->associate_uploaded_file($user_id, $archived_filename_with_path, $md5checksum, $stock_id );
+    my $result = $stock->associate_uploaded_file($archived_file_id, $stock_id);
     if ($result->{error}){
         $c->stash->{rest} = {error=>$result->{error}};
         $c->detach();
@@ -2936,11 +3073,12 @@ sub upload_derived_accessions_file_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        metadata_schema => $metadata_schema
     });
 
     ## Store uploaded temporary file in archive
-    $archived_filename_with_path = $uploader->archive();
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -3111,9 +3249,9 @@ sub get_stock_related_seedlots :Path('/ajax/stock/stock_related_seedlots') :Args
         my $cross_stock_id = $seedlot->{cross_stock_id};
         my $cross_name = $seedlot->{cross_name};
         if ($accession_stock_id) {
-            $content_html = qq{<a href="/stock/$accession_stock_id/view">$accession_name</a>};
+            $content_html = qq{<a href="/stock/$accession_stock_id/view">}.encode_entities($accession_name).qq{</a>};
         } elsif ($cross_stock_id) {
-            $content_html = qq{<a href = "/cross/$cross_stock_id">$cross_name</a>}
+            $content_html = qq{<a href = "/cross/$cross_stock_id">}.encode_entities($cross_name).qq{</a>}
         }
 
         push @stock_seedlots, {
