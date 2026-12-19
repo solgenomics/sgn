@@ -81,6 +81,9 @@ sub add_progenies_existing_accessions {
                 return;
             }
 
+            # Lock the accession like CXGN::Stock::add_parents: a parallel store waits, then sees this cross.
+            $chado_schema->resultset('Stock::Stock')->find($progeny_rs->stock_id(), { for => 'update' });
+
             if ($chado_schema->resultset('Stock::StockRelationship')->search({
                 'me.subject_id' => $progeny_rs->stock_id(),
                 'me.type_id' => $offspring_of_cvterm->cvterm_id(),
