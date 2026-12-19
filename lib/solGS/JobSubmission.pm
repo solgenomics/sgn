@@ -65,7 +65,6 @@ has "analysis_job_records" => (
 
 sub run {
     my $self = shift;
-    my $secs = 30; #60 * 4;
 
     $self->analysis_start_timestamp(
         DateTime->now(time_zone => 'local')->strftime('%Y-%m-%d %H:%M:%S')
@@ -75,15 +74,15 @@ sub run {
 
     my $analysis_error;
     try {
+        # Each step returns only after all its jobs have ended, so the next
+        # step needs no extra pause.
         my $pre_jobs = $self->run_prerequisite_jobs();
-        sleep($secs);
         print STDERR
-"\nCompleted prerequisite jobs. After waiting $secs sec...Now running the set of dependent jobs...\n";
+"\nCompleted prerequisite jobs. Now running the set of dependent jobs...\n";
 
         my $dep_jobs = $self->run_dependent_jobs();
-        sleep($secs);
         print STDERR
-"\nCompleted dependent jobs. After waiting $secs sec...Now checking results and emailing the results...\n";
+"\nCompleted dependent jobs. Now checking results and emailing the results...\n";
     }
     catch {
         $analysis_error = $_;
@@ -255,7 +254,8 @@ sub run_prerequisite_jobs {
 sub wait_till_jobs_end {
     my ( $self, $jobs, $sleep_time ) = @_;
 
-    $sleep_time = 30 if !$sleep_time;
+    # Look as often as CXGN::Tools::Run::wait does: short analyses take seconds.
+    $sleep_time = 2 if !$sleep_time;
     while (@$jobs) {
         for my $i (reverse 0 .. $#$jobs) {
             if (!$jobs->[$i]->alive()) {
