@@ -219,9 +219,7 @@ sub get_traits_abbrs {
     $c->controller('solGS::Files')->all_traits_file( $c, $trial_id );
 
     $c->controller('solGS::Trait')->get_trait_details( $c, $trait_id );
-    my $utils = $c->controller('solGS::Utils');
-    my $trait_name = $utils->clean_traits($c->stash->{trait_name});
-    my $trait_abbr = $self->plot_trait_columns($c, $trial_id)->{$trait_name};
+    my $trait_abbr = $self->plot_trait_columns($c, $trial_id)->{$trait_id};
     if (!defined $trait_abbr) {
         $c->stash->{anova_data_error} = 'The selected trait is not present in the phenotype data.';
     }
@@ -234,8 +232,8 @@ sub get_traits_abbrs {
     return $traits_abbrs;
 }
 
-# The column names of the traits in the phenotype file of a trial, by trait name
-# (clean_traits). The file has the traits of the plots only, each once and sorted,
+# The column names of the traits in the phenotype file of a trial, by cvterm ID.
+# The file has the traits of the plots only, each once and sorted by raw name,
 # named by format_phenotype_dataset_headers. The abbreviations of the trial page also
 # count the traits of plants: a plant trait that sorts first takes the plain
 # abbreviation there, and the plot trait a suffixed one that is not in the file.
@@ -244,13 +242,13 @@ sub plot_trait_columns {
 
     my $trial = CXGN::Trial->new({ bcs_schema => $self->schema($c), trial_id => $trial_id });
     my %seen;
-    my @traits = grep { !$seen{$_}++ } sort map { $_->[1] } @{ $trial->get_traits_assayed('plot') };
+    my @traits = grep { !$seen{$_->[0]}++ }
+        sort { $a->[1] cmp $b->[1] } @{ $trial->get_traits_assayed('plot') };
     my $metadata = $c->controller('solGS::Search')->model($c)->trial_metadata();
     my @columns = split /\t/, $c->controller('solGS::solGS')
-        ->format_phenotype_dataset_headers(join("\t", @$metadata, @traits), $metadata);
-    my $utils = $c->controller('solGS::Utils');
+        ->format_phenotype_dataset_headers(join("\t", @$metadata, map { $_->[1] } @traits), $metadata);
 
-    return { map { $utils->clean_traits($traits[$_]) => $columns[ @$metadata + $_ ] } 0 .. $#traits };
+    return { map { $traits[$_][0] => $columns[ @$metadata + $_ ] } 0 .. $#traits };
 }
 
 sub is_valid_anova_trait_data {
@@ -431,6 +429,17 @@ sub prepare_response {
         $c->stash->{rest}{anova_model_file}       = $model_file;
         $c->stash->{rest}{adj_means_file}         = $means_file;
         $c->stash->{rest}{anova_diagnostics_file} = $diagnostics_file;
+
+        # Written by R/solGS/anova.r when phenoAnalysis has compareMeans.
+        $self->means_comparison_files($c);
+        my $comparison_file = $c->stash->{means_comparison_table_file};
+        if ( -s $comparison_file ) {
+            $c->stash->{rest}{means_comparison_file} = $c->controller('solGS::Files')
+              ->copy_to_tempfiles_subdir( $c, $comparison_file, $trial_anova_dir );
+            my $summary_file = $c->stash->{means_comparison_summary_file};
+            $c->stash->{rest}{means_comparison_summary} =
+              read_file( $summary_file, { binmode => ':utf8' } ) if -s $summary_file;
+        }
     }
     else {
         $self->anova_error_file($c);
@@ -650,6 +659,7 @@ sub anova_output_files {
     $self->adj_means_file($c);
     $self->anova_diagnostics_file($c);
     $self->anova_error_file($c);
+    $self->means_comparison_files($c);
 
     my @files = $c->stash->{anova_table_file};
 
@@ -660,6 +670,8 @@ sub anova_output_files {
         $c->stash->{adj_means_file},
         $c->stash->{anova_diagnostics_file},
         $c->stash->{anova_error_file},
+        $c->stash->{means_comparison_table_file},
+        $c->stash->{means_comparison_summary_file},
     );
 
     my $tmp_dir = $self->anova_trial_temp_dir($c, $trial_id);
@@ -778,6 +790,27 @@ sub adj_means_file {
     };
 
     $c->controller('solGS::Files')->cache_file( $c, $cache_data );
+
+}
+
+# The means of the accessions with their standard errors and letter groups,
+# and a line with the LSD of the comparison.
+sub means_comparison_files {
+    my ( $self, $c ) = @_;
+
+    my $trial_id = $c->stash->{trial_id};
+    my $trait_id = $c->stash->{trait_id};
+
+    my $cache_dir = $self->anova_trial_cache_dir($c, $trial_id);
+
+    foreach my $part (qw(table summary)) {
+        $c->controller('solGS::Files')->cache_file( $c, {
+            key       => "means_comparison_${part}_${trial_id}_${trait_id}",
+            file      => "means_comparison_${part}_${trial_id}_${trait_id}",
+            stash_key => "means_comparison_${part}_file",
+            cache_dir => $cache_dir
+        });
+    }
 
 }
 

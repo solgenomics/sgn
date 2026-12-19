@@ -405,7 +405,7 @@ sub store_crosses { #crosses must belong to same experiment
         push(@array_of_pedigree_objects, $cross);
     }
 
-    eval {
+    my $saved = eval {
         #create array of pedigree objects to add, in this case just one pedigree
         my $cross_add = CXGN::Pedigree::AddCrosses->new({
             chado_schema => $chado_schema,
@@ -420,8 +420,8 @@ sub store_crosses { #crosses must belong to same experiment
         $cross_add->add_crosses();
     };
 
-    if ($@) {
-        return CXGN::BrAPI::JSONResponse->return_error($self->status, "Error!");
+    if ($@ || !$saved) {
+        return CXGN::BrAPI::JSONResponse->return_error($self->status, "Error adding crosses.");
     }
 
     my $trial = CXGN::Cross->new({ schema => $self->bcs_schema, trial_id => $crossing_trial_id});
