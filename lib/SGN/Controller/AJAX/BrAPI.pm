@@ -263,7 +263,7 @@ sub _authenticate_user {
 	my $expired;
 	my $wildcard = 'any';
 
-        print STDERR "AUTHENTICATING USER status: $status\n";    
+        print STDERR "AUTHENTICATING USER status: $status\n";
 	my %server_permission;
     my $rc = eval{
 	print STDERR "SERVER PERMISSION CHECK...\n";
@@ -291,26 +291,25 @@ sub _authenticate_user {
 
 	# If our brapi config is set to authenticate or the controller calling this asks for forcing of
     # authentication or serverinfo call method request auth, we authenticate.
-    my $login = CXGN::Login->new($c->dbc->dbh); 
+    my $login = CXGN::Login->new($c->dbc->dbh);
     if ($c->config->{brapi_require_login} == 1 || $force_authenticate || !exists($server_permission{$wildcard})){
 	print STDERR "REQUIRE LOGIN... logging in user\n";
-	print STDERR "SESSION TOKEN: ".$c->stash->{session_token}."\n";
-	if ($c->stash->{session_token}) { 
+	if ($c->stash->{session_token}) {
 	    ($user_id, $user_type, $user_pref, $expired) = $login->query_from_cookie($c->stash->{session_token});
 	    print STDERR "LOGGING IN USER: ".$user_id." : ".$user_type." : ".$expired;
 	}
-	else { 
+	else {
 	    print STDERR "GET USER ID FROM LOGIN...\n";
 	    if ($c->user) {
 		$user_id = $c->user->get_object->get_sp_person_id();
 		($user_type) = $c->user->get_object->get_user_type();
-	   
+
 		my $cookie_string = $login->get_login_cookie();
 		print STDERR "USER ID: $user_id, EXPIRED: $expired, USER TYPE: $user_type\n";
 		$c->stash->{session_token} = $login->get_login_cookie();
 	    }
 	}
-          
+
         if (!$user_id || $expired || !$user_type || (!exists($server_permission{$user_type}) && !exists($server_permission{$wildcard}))) {
             my $brapi_package_result = CXGN::BrAPI::JSONResponse->return_error($status, 'You must login and have permission to access this BrAPI call.');
 
@@ -342,7 +341,7 @@ sub _standard_response_construction {
 
 =head2 /brapi/v1/token
 
- Usage: For logging a user in and loggin a user out through the API
+ Usage: For logging a user in and logging a user out through the API
  Desc:
 
 For Logging In
@@ -690,7 +689,7 @@ sub season_search_retrieve : Chained('brapi') PathPart('search/seasons') Args(1)
 
 =head2 brapi/v1/studyTypes
 
- Usage: To retrieve a list of programs being worked onthe various study types
+ Usage: To retrieve a list of programs being worked on the various study types
  Desc:
  Return JSON example:
         {
@@ -2631,7 +2630,7 @@ sub studies_observations_granular_GET {
 
              "result" : {
                  "observationUnitDbId": 20,
-                 "observationUnitPUI": "http://phenome-fppn.fr/maugio/bloc/12/2345",
+                 "observationUnitPUI": "http://phenome-fppn.fr/maugio/block/12/2345",
                  "studyId": "RIGW1",
                  "studyDbId": 25,
                  "studyLocation": "Bergheim",
@@ -2639,7 +2638,7 @@ sub studies_observations_granular_GET {
                  "studyProject": "Inovine",
                  "studySet": ["National Network", "Frost suceptibility network"],
                  "studyPlatform": "Phenome",
-                 "observationUnitLevelTypes" : [ "plant","plot", "bloc"],
+                 "observationUnitLevelTypes" : [ "plant","plot", "block"],
                  "observationUnitLevelLabels": [ "1","26123", "1"],
                  "germplasmPUI": "http://inra.fr/vassal/41207Col0001E",
                  "germplasmDbId": 3425,
@@ -2807,14 +2806,14 @@ sub observation_unit_single_PUT {
     my $c = shift;
     my $observation_unit_db_id = shift;
     my $clean_inputs = $c->stash->{clean_inputs};
-    my ($auth) = _authenticate_user($c);
+    my ($auth, $user_id) = _authenticate_user($c);
     my $observationUnits = $clean_inputs;
     $observationUnits->{observationUnitDbId} = $observation_unit_db_id;
     my @all_observations_units;
     push @all_observations_units, $observationUnits;
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('ObservationUnits');
-    my $brapi_package_result = $brapi_module->observationunits_update(\@all_observations_units, $c);
+    my $brapi_package_result = $brapi_module->observationunits_update(\@all_observations_units, $c, $user_id);
 
     _standard_response_construction($c, $brapi_package_result);
 }
@@ -3431,7 +3430,8 @@ sub observationvariable_ontologies_GET {
 	my $brapi_module = $brapi->brapi_wrapper('ObservationVariables');
 	my $brapi_package_result = $brapi_module->observation_variable_ontologies({
 		name_spaces => \@namespaces,
-		ontologyDbId => $clean_inputs->{ontologyDbId}
+		ontologyDbId => $clean_inputs->{ontologyDbId},
+		include_tagged_ontologies => 1, # v2 only; v1 always does this
 	});
 	_standard_response_construction($c, $brapi_package_result);
 }
@@ -3962,7 +3962,7 @@ sub observations_PUT {
 }
 
 sub observations_GET {
-	my $self = shift; 
+	my $self = shift;
 	my $c = shift;
     my $auth = _authenticate_user($c);
     my $clean_inputs = $c->stash->{clean_inputs};
@@ -4201,6 +4201,7 @@ sub variants_detail :  Chained('variants_single') PathPart('') Args(0) ActionCla
 sub variants_detail_GET {
     my $self = shift;
     my $c = shift;
+    my ($auth) = _authenticate_user($c);
     my $clean_inputs = $c->stash->{clean_inputs};
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('Variants');
@@ -4518,12 +4519,12 @@ sub images_GET {
 sub images_POST {
     my $self = shift;
     my $c = shift;
-    
+
     # Check user auth. This matches observations PUT observations endpoint authorization.
     # No specific roles are check, just that the user has an account.
     my $force_authenticate = $c->config->{brapi_images_require_login};
     my ($auth_success, $user_id, $user_type, $user_pref, $expired) = _authenticate_user($c, $force_authenticate);
-    
+
     my $clean_inputs = $c->stash->{clean_inputs};
     my @all_images;
     foreach my $image (values %{$clean_inputs}) {
@@ -4536,7 +4537,7 @@ sub images_POST {
     my $brapi_package_result = $brapi_module->image_metadata_store(\@all_images, $image_dir, $user_id, $user_type, $c->config->{main_production_site_url});
     my $status = $brapi_package_result->{status};
     my $http_status_code = _get_http_status_code($status);
-    
+
     _standard_response_construction($c, $brapi_package_result, $http_status_code);
 }
 
@@ -4592,12 +4593,12 @@ sub image_content_store :  Chained('images_by_id') PathPart('imagecontent') Args
 sub image_content_store_PUT {
     my $self = shift;
     my $c = shift;
-    
+
     # Check user auth. This matches observations PUT observations endpoint authorization.
     # No specific roles are check, just that the user has an account.
     my $force_authenticate = $c->config->{brapi_images_require_login};
     my ($auth_success, $user_id, $user_type, $user_pref, $expired) = _authenticate_user($c, $force_authenticate);
-    
+
     my $clean_inputs = $c->stash->{clean_inputs};
     print STDERR Dumper($clean_inputs);print Dumper $c->req->body();
     my $brapi = $self->brapi_module;

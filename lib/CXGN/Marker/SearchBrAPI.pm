@@ -214,8 +214,11 @@ sub search {
     my @where_clause;
     my $where;
     my @or_clause;
-    
-    my $vcf_snp_genotyping_cvterm_id = SGN::Model::Cvterm->get_vcf_genotyping_cvterm_id($schema, {'protocol_id' => $protocol_id_list->[0]});
+
+    # Variants are stored per genotyping protocol (variant set). Without one
+    # there is nothing to search: answer with no variants.
+    return ([], 0) unless $protocol_id_list && scalar(@$protocol_id_list) > 0;
+
     my $vcf_map_details_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'vcf_map_details', 'protocol_property')->cvterm_id();
     my $vcf_map_details_markers_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'vcf_map_details_markers', 'protocol_property')->cvterm_id();
     my $vcf_map_details_markers_array_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'vcf_map_details_markers_array', 'protocol_property')->cvterm_id();
@@ -231,9 +234,13 @@ sub search {
         push @where_clause, $protocol_where;
     }
    
+    # Variant (marker) names come from the request: bind them, never paste them
+    # into the query text. The ids above are Moose Int attributes.
+    my @bind;
     if ($marker_name_list && scalar(@$marker_name_list)>0) {
         foreach (@$marker_name_list) {
-            push @or_clause, " s.key = '$_'";
+            push @or_clause, " s.key = ?";
+            push @bind, $_;
         }
     }
     push @where_clause, "nd_protocolprop.type_id = $vcf_map_details_markers_cvterm_id";
@@ -278,7 +285,7 @@ sub search {
         $offset_clause;";
 
     my $protocolprop_h = $schema->storage->dbh()->prepare($protocolprop_q);
-    $protocolprop_h->execute();
+    $protocolprop_h->execute(@bind);
     my @results;
     my $total_marker_count = 0;
 
