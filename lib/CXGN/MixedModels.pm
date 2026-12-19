@@ -652,7 +652,7 @@ sub check_factor_names {
 	    return "The factor name \"$name\" is not allowed. Factor names may contain only letters, digits, _ and . and must start with a letter.";
 	}
     }
-    return undef;
+    return;
 }
 
 sub clean_file {
