@@ -3,6 +3,7 @@ package CXGN::BrAPI::v2::ObservationVariables;
 use Moose;
 use Data::Dumper;
 use JSON;
+use CXGN::JSONUtils qw(decode_stored_json);
 use Try::Tiny;
 use CXGN::Trait;
 use CXGN::BrAPI::Pagination;
@@ -100,8 +101,8 @@ sub search {
     my @and_wheres;
 
     if (scalar(@trait_ids)>0){
-        my $trait_ids_sql = join ',', @trait_ids;
-        push @and_wheres, "cvterm.cvterm_id IN ($trait_ids_sql)";
+        my $trait_ids_sql = join ',', grep { _is_db_id($_) } @trait_ids;
+        push @and_wheres, $trait_ids_sql ? "cvterm.cvterm_id IN ($trait_ids_sql)" : '1=0';
     }
     if (scalar(@cvterm_names)>0){
         my @quotedNames;
@@ -111,12 +112,15 @@ sub search {
         push @and_wheres, "cvterm.name IN ($cvterm_names_sql)";
     }
     if (scalar(@trait_dbids)>0){
-        my $trait_ids_sql = join ',', @trait_dbids;
-        push @and_wheres, "cvterm.cvterm_id IN ($trait_ids_sql)";
+        my $trait_ids_sql = join ',', grep { _is_db_id($_) } @trait_dbids;
+        push @and_wheres, $trait_ids_sql ? "cvterm.cvterm_id IN ($trait_ids_sql)" : '1=0';
     }
+    # The query text is built here and run by get_query(), so request values are
+    # quoted by the database driver, never put in as they came.
+    my $dbh = $self->bcs_schema->storage->dbh();
     if (scalar(@db_ids)>0){
         foreach (@db_ids){
-            push @and_wheres, "db.db_id = '$_'";
+            push @and_wheres, _is_db_id($_) ? "db.db_id = $_" : '1=0';
         }
     }
 
@@ -127,8 +131,8 @@ sub search {
         if (scalar(@dbxref_ids)>0){
             foreach (@dbxref_ids) {
                 my ($db_name,$acc) = split(/:/, $_); 
-                push @dbxrefid_where, "dbxref.accession = '$acc'";
-                push @dbxrefid_where, "db.name = '$db_name'";
+                push @dbxrefid_where, "dbxref.accession = " . $dbh->quote($acc);
+                push @dbxrefid_where, "db.name = " . $dbh->quote($db_name);
             }
         }
         if(scalar(@dbxrefid_where)>0) {
@@ -139,9 +143,9 @@ sub search {
         my @dbxref_term_where;
         if (scalar(@dbxref_terms)>0) {
             foreach (@dbxref_terms) {
-                push @dbxref_term_where, "db.name = '$_'";
-                push @dbxref_term_where, "db.description = '$_'";
-                push @dbxref_term_where, "db.url = '$_'";
+                push @dbxref_term_where, "db.name = " . $dbh->quote($_);
+                push @dbxref_term_where, "db.description = " . $dbh->quote($_);
+                push @dbxref_term_where, "db.url = " . $dbh->quote($_);
             }
         }
         if(scalar(@dbxref_term_where)>0) {
@@ -176,7 +180,7 @@ sub search {
     if (scalar(@datatypes)>0){
         $join = 'JOIN cvtermprop on (cvterm.cvterm_id=cvtermprop.cvterm_id)';
         foreach (@datatypes){
-            push @and_wheres, "cvtermprop.value = '$_'";
+            push @and_wheres, "cvtermprop.value = " . $dbh->quote($_);
         }
     }
 
@@ -281,7 +285,7 @@ sub get_query {
 
         my $additional_info;
         if (defined $additional_info_string) {
-            $additional_info = decode_json $additional_info_string;
+            $additional_info = decode_stored_json($additional_info_string);
         }
         #TODO: This is running many queries each time, can make one big query above if need be
         # Retrieve the trait, which retrieves its scales and methods
@@ -456,11 +460,23 @@ sub update {
     return CXGN::BrAPI::JSONResponse->return_success($response, $pagination, undef, $self->status(), "Variable was updated.");
 }
 
+# composable_cvtypes that mark a cv as an ontology of variables or their parts
+# (same list as the BrAPI v1 ontologies call)
+my @TAGGED_ONTOLOGY_TYPES = qw(
+    trait_ontology method_ontology unit_ontology composed_trait_ontology
+    object_ontology attribute_ontology time_ontology
+    experiment_treatment_ontology composed_experiment_treatment_ontology
+);
+
 sub observation_variable_ontologies {
     my $self = shift;
     my $inputs = shift;
     my $name_spaces = $inputs->{name_spaces};
-    my $ontology_id = $inputs->{ontologyDbId};
+    # ontologyDbId comes from clean_inputs as an arrayref (empty when the
+    # parameter is absent); other callers may pass a single id.
+    my $ontology_ids = $inputs->{ontologyDbId};
+    my %ontology_id_filter = map { $_ => 1 } grep { defined $_ && $_ ne '' }
+        (ref($ontology_ids) eq 'ARRAY' ? @$ontology_ids : ($ontology_ids));
     my $cvprop_types = $inputs->{cvprop_type_names} || [];
     my $page_size = $self->page_size;
     my $page = $self->page;
@@ -478,6 +494,26 @@ sub observation_variable_ontologies {
         $composable_cv_prop_sql = " AND cvprop.type_id IN ($composable_cv_prop_sql)";
     }
 
+    # Like BrAPI v1, also list the ontologies tagged (cvprop) as trait, method,
+    # unit, treatment, ... ontologies, not only those named in the
+    # onto_root_namespaces conf key. Ontologies added through the web interface
+    # are tagged this way.
+    if ($inputs->{include_tagged_ontologies}) {
+        my @tagged_type_ids = grep { defined } map {
+            my $row = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, $_, 'composable_cvtypes');
+            $row ? $row->cvterm_id() : undef;
+        } @TAGGED_ONTOLOGY_TYPES;
+        if (@tagged_type_ids) {
+            my $placeholders = join(',', ('?') x @tagged_type_ids);
+            my $tagged_db_names = $self->bcs_schema->storage->dbh->selectcol_arrayref(
+                "SELECT DISTINCT db.name FROM db JOIN dbxref USING(db_id) JOIN cvterm USING(dbxref_id) JOIN cvprop USING(cv_id) WHERE cvprop.type_id IN ($placeholders)",
+                undef, @tagged_type_ids
+            );
+            my %seen = map { $_ => 1 } @{$name_spaces || []};
+            $name_spaces = [ @{$name_spaces || []}, grep { !$seen{$_}++ } @$tagged_db_names ];
+        }
+    }
+
     #Using code pattern from SGN::Controller::AJAX::Onto->roots_GET
     my $q = "SELECT cvterm.cvterm_id, cvterm.name, cvterm.definition, db.name, db.db_id, dbxref.accession, dbxref.version, dbxref.description, cv.cv_id, cv.name, cv.definition FROM cvterm 
     JOIN dbxref USING(dbxref_id) 
@@ -490,11 +526,11 @@ sub observation_variable_ontologies {
     foreach (@$name_spaces){
         $sth->execute($_);
         while (my ($cvterm_id, $cvterm_name, $cvterm_definition, $db_name, $db_id, $dbxref_accession, $dbxref_version, $dbxref_description, $cv_id, $cv_name, $cv_definition) = $sth->fetchrow_array()) {
-            if ( $ontology_id &&  $ontology_id ne $db_id) { next; }
+            if (%ontology_id_filter && !$ontology_id_filter{$db_id}) { next; }
             my $info = {};
             if($dbxref_description){
                 # dbxref.description is free text; only use it when it holds a JSON object
-                my $decoded = eval { decode_json($dbxref_description) };
+                my $decoded = eval { decode_stored_json($dbxref_description) };
                 $info = $decoded if ref($decoded) eq 'HASH';
             }
             push @available, {
@@ -599,6 +635,12 @@ sub _construct_variable_response {
             traitPUI => undef,
         }
     }
+}
+
+# A database id from the request: a positive integer that fits a Postgres int.
+sub _is_db_id {
+    my $value = shift;
+    return defined($value) && !ref($value) && $value =~ /\A[1-9][0-9]{0,8}\z/;
 }
 
 1;
