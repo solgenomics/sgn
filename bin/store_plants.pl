@@ -284,10 +284,10 @@ sub save_plants {
         return;
     }
 
-    # Unlike the other save methods, this one reports back what went wrong instead of just failing.
-    my $result = $trial->save_plant_entries($plant_hash, $plants_per_parent, $inherits_plot_treatments, $sp_person_id, $phenotype_store_config, $additional_plants);
-    if ($result->{error}) {
-        die $result->{error}."\n";
+    # Like the subplot method above, this one returns only true or false; the reason for a failure
+    # is in the site log.
+    if (!$trial->save_plant_entries($plant_hash, $plants_per_parent, $inherits_plot_treatments, $sp_person_id, $phenotype_store_config, $additional_plants)) {
+        die "An error occurred saving the plant entries. Check the site log for details.\n";
     }
 }
 
