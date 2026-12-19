@@ -43,6 +43,7 @@ use CXGN::Pedigree::AddFamilyAndMembers;
 use CXGN::Pedigree::AddPopulations;
 use CXGN::Pedigree::AddCrossTransaction;
 use CXGN::Pedigree::ParseUpload;
+use CXGN::Phenome::Schema;
 use CXGN::Trial::Folder;
 use CXGN::Trial::TrialLayout;
 use CXGN::Stock::StockLookup;
@@ -55,6 +56,8 @@ use LWP::UserAgent;
 use HTML::Entities;
 use URI::Encode qw(uri_encode uri_decode);
 use Sort::Key::Natural qw(natsort);
+use CXGN::File;
+use CXGN::Job;
 
 
 BEGIN { extends 'Catalyst::Controller::REST' }
@@ -84,17 +87,20 @@ sub upload_cross_file_POST : Args(0) {
     my $crosses_upload = $c->req->upload('upload_crosses_file');
 
     my $upload;
+    my $archived_file_id = $c->req->param('archived_file_id') || undef;
     my $upload_type;
 
     if ($crosses_upload) {
         $upload = $crosses_upload;
         $upload_type = 'CrossesGeneric';
+    } elsif ($archived_file_id) {
+        $upload_type = 'CrossesGeneric';
     }
 
     my $parser;
     my $parsed_data;
-    my $upload_original_name = $upload->filename();
-    my $upload_tempfile = $upload->tempname;
+    my $upload_original_name;
+    my $upload_tempfile;
     my $subdirectory = "cross_upload";
     my $archived_filename_with_path;
     my $md5;
@@ -107,6 +113,8 @@ sub upload_cross_file_POST : Args(0) {
     my $user_role;
     my $user_id;
     my $user_name;
+    my $user_first_name;
+    my $user_last_name;
     my $owner_name;
     my $session_id = $c->req->param("sgn_session_id");
 
@@ -121,6 +129,8 @@ sub upload_cross_file_POST : Args(0) {
         $user_role = $user_info[1];
         my $p = CXGN::People::Person->new($dbh, $user_id);
         $user_name = $p->get_username;
+        $user_first_name = $p->get_first_name();
+        $user_last_name = $p->get_last_name();
     } else{
         if (!$c->user){
             $c->stash->{rest} = {error=>'You must be logged in to upload crosses!'};
@@ -129,6 +139,8 @@ sub upload_cross_file_POST : Args(0) {
         $user_id = $c->user()->get_object()->get_sp_person_id();
         $user_name = $c->user()->get_object()->get_username();
         $user_role = $c->user->get_object->get_user_type();
+        $user_first_name = $c->user()->get_object()->get_first_name();
+        $user_last_name = $c->user()->get_object()->get_last_name();
     }
 
     if (($user_role ne 'curator') && ($user_role ne 'submitter')) {
@@ -136,24 +148,58 @@ sub upload_cross_file_POST : Args(0) {
         $c->detach();
     }
 
-    my $uploader = CXGN::UploadFile->new({
-        tempfile => $upload_tempfile,
-        subdirectory => $subdirectory,
-        archive_path => $c->config->{archive_path},
-        archive_filename => $upload_original_name,
-        timestamp => $timestamp,
-        user_id => $user_id,
-        user_role => $user_role
+    my $archived_filename_with_path;
+
+    if (!$archived_file_id) {
+        my $upload_original_name = $upload->filename();
+        my $upload_tempfile = $upload->tempname;
+
+        my $uploader = CXGN::UploadFile->new({
+            tempfile => $upload_tempfile,
+            subdirectory => $subdirectory,
+            archive_path => $c->config->{archive_path},
+            archive_filename => $upload_original_name,
+            timestamp => $timestamp,
+            user_id => $user_id,
+            user_role => $user_role,
+            metadata_schema => $metadata_schema,
+            file_type => 'crosses'
+        });
+
+        ## Store uploaded temporary file in archive
+        ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
+        my $md5 = $uploader->get_md5($archived_filename_with_path);
+        if (!$archived_filename_with_path) {
+            $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
+            return;
+        }
+        unlink $upload_tempfile;
+    } else {
+        my $archived_file = CXGN::File->new({
+            file_id => $archived_file_id,
+            metadata_schema => $metadata_schema,
+            archive_path => $c->config->{archive_path}
+        });
+        $archived_filename_with_path = $archived_file->get_path();
+    }    
+
+    my $upload_job = CXGN::Job->new({
+        schema => $chado_schema,
+        people_schema => $c->dbic_schema("CXGN::People::Schema"),
+        sp_person_id => $user_id,
+        name => basename($archived_filename_with_path)." cross upload",
+        job_type => 'upload',
+        submit_page => ($c->req->referer ? $c->req->referer->as_string : undef),
+        additional_args => {
+            final_upload => 1,
+            file_type => 'crosses',
+            user_name => "$user_first_name $user_last_name",
+            crossing_experiment_id => $crossing_trial_id,
+            file_id => $archived_file_id
+        }
     });
 
-    ## Store uploaded temporary file in arhive
-    $archived_filename_with_path = $uploader->archive();
-    $md5 = $uploader->get_md5($archived_filename_with_path);
-    if (!$archived_filename_with_path) {
-        $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
-        return;
-    }
-    unlink $upload_tempfile;
+    $upload_job->update_status("submitted");
 
     my $cross_additional_info_string = $c->config->{cross_additional_info};
     my @additional_info = split ',', $cross_additional_info_string;
@@ -170,6 +216,8 @@ sub upload_cross_file_POST : Args(0) {
         my $parse_errors;
         if (!$parser->has_parse_errors() ){
             $c->stash->{rest} = {error_string => "Could not get parsing errors"};
+            $upload_job->additional_args->{error_messages} = "Could not get parsing errors";
+            $upload_job->update_status("failed");
         } else {
             $parse_errors = $parser->get_parse_errors();
             #print STDERR Dumper $parse_errors;
@@ -179,22 +227,24 @@ sub upload_cross_file_POST : Args(0) {
             }
         }
         $c->stash->{rest} = {error_string => $return_error, missing_accessions => $parse_errors->{'missing_accessions'}, missing_plots => $parse_errors->{'missing_plots'}, missing_accessions_or_crosses => $parse_errors->{'missing_accessions_or_crosses'}};
+        $upload_job->additional_args->{error_messages} = $return_error;
+        $upload_job->update_status("failed");
         $c->detach();
     }
 
-    my $md_row = $metadata_schema->resultset("MdMetadata")->create({create_person_id => $user_id});
-    $md_row->insert();
-    my $upload_file = CXGN::UploadFile->new();
-    my $md5 = $upload_file->get_md5($archived_filename_with_path);
-    my $md5checksum = $md5->hexdigest();
-    my $file_row = $metadata_schema->resultset("MdFiles")->create({
-        basename => basename($archived_filename_with_path),
-        dirname => dirname($archived_filename_with_path),
-        filetype => 'crosses',
-        md5checksum => $md5checksum,
-        metadata_id => $md_row->metadata_id(),
-    });
-    my $file_id = $file_row->file_id();
+    # my $md_row = $metadata_schema->resultset("MdMetadata")->create({create_person_id => $user_id});
+    # $md_row->insert();
+    # my $upload_file = CXGN::UploadFile->new();
+    # my $md5 = $upload_file->get_md5($archived_filename_with_path);
+    # my $md5checksum = $md5->hexdigest();
+    # my $file_row = $metadata_schema->resultset("MdFiles")->create({
+    #     basename => basename($archived_filename_with_path),
+    #     dirname => dirname($archived_filename_with_path),
+    #     filetype => 'crosses',
+    #     md5checksum => $md5checksum,
+    #     metadata_id => $md_row->metadata_id(),
+    # });
+    # my $file_id = $file_row->file_id();
 
     my $cross_add = CXGN::Pedigree::AddCrosses->new({
         chado_schema => $chado_schema,
@@ -204,20 +254,29 @@ sub upload_cross_file_POST : Args(0) {
         crossing_trial_id => $crossing_trial_id,
         crosses =>  $parsed_data->{crosses},
         user_id => $user_id,
-        file_id => $file_id
+        file_id => $archived_file_id
     });
 
     #validate the crosses
     if (!$cross_add->validate_crosses()){
-        $c->stash->{rest} = {error_string => "Error validating crosses",};
+        $c->stash->{rest} = {error_string => "Error validating crosses"};
+        $upload_job->additional_args->{error_messages} = "Error validating crosses";
+        $upload_job->update_status("failed");
         return;
     }
 
     #add the crosses
     if (!$cross_add->add_crosses()){
-        $c->stash->{rest} = {error_string => "Error adding crosses",};
+        $c->stash->{rest} = {error_string => "Error adding crosses"};
+        $upload_job->additional_args->{error_messages} = "Error adding crosses";
+        $upload_job->update_status("failed");
         return;
     }
+
+    my @success_messages = ();
+
+    #By this point, the crosses have been saved but not the additional information
+    push @success_messages, "Crosses saved.";
 
     if ($parsed_data->{'additional_info'}) {
         my %cross_additional_info = %{$parsed_data->{additional_info}};
@@ -236,15 +295,22 @@ sub upload_cross_file_POST : Args(0) {
                $cross_add_info->add_info();
 
                if (!$cross_add_info->add_info()){
-                   $c->stash->{rest} = {error_string => "Error saving info",};
-                   return;
+                    $c->stash->{rest} = {error_string => "Error saving cross additional information."};
+                    $upload_job->additional_args->{error_messages} = "Error saving cross additional information.";
+                    $upload_job->update_status("failed");
+                    return;
                }
+
+               push @success_messages, "Cross additional information saved.";
 
             }
         }
     }
 
-    $c->stash->{rest} = {success => "1",};
+    $upload_job->additional_args->{success_messages} = join("<br>", @success_messages);
+    $upload_job->update_status("finished");
+
+    $c->stash->{rest} = {success => "1"};
 }
 
 
@@ -275,6 +341,14 @@ sub add_cross_POST :Args(0) {
         return;
     } else {
         $user_id = $c->user()->get_object()->get_sp_person_id();
+    }
+
+    # A blank count or literal zero means no progeny requested.
+    my $progeny_number = $c->req->param('progeny_number');
+    my $maximum_progeny_number = 999; # higher numbers break cross name convention
+    if ($progeny_number && ($progeny_number !~ /\A[0-9]+\z/ || $progeny_number < 1 || $progeny_number > $maximum_progeny_number)) {
+        $c->stash->{rest} = {error => "progeny number exceeds the maximum of $maximum_progeny_number or is invalid."};
+        return;
     }
 
     if ($cross_type eq "polycross") {
@@ -749,10 +823,10 @@ sub add_individual_cross {
 
     my $owner_name = $c->user()->get_object()->get_username();
     my $user_id = $c->user()->get_object()->get_sp_person_id();
-    my @progeny_names;
-    my $progeny_increment = 1;
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
-    my $phenome_schema = $c->dbic_schema("CXGN::Phenome::Schema");
+    # Stock ownership must use the same transaction as the Chado writes.
+    # The connection is shared with later requests, so its search path is only changed inside the transaction.
+    my $phenome_schema = CXGN::Phenome::Schema->connect(sub { $chado_schema->storage->dbh });
     my $dbh = $c->dbc->dbh;
     my $prefix = $c->req->param('prefix');
     my $suffix = $c->req->param('suffix');
@@ -780,15 +854,6 @@ sub add_individual_cross {
             $male_plot = $male_plot_plant_rs->name();
         } elsif ($male_type == $plant_cvterm_id) {
             $male_plant = $male_plot_plant_rs->name();
-        }
-    }
-
-    #check that progeny number is an integer less than maximum allowed
-    my $maximum_progeny_number = 999; #higher numbers break cross name convention
-    if ($progeny_number) {
-        if ((! $progeny_number =~ m/^\d+$/) or ($progeny_number > $maximum_progeny_number) or ($progeny_number < 1)) {
-            $c->stash->{rest} = {error =>  "progeny number exceeds the maximum of $maximum_progeny_number or is invalid." };
-            return 0;
         }
     }
 
@@ -863,7 +928,14 @@ sub add_individual_cross {
     $cross_to_add->set_name($cross_name);
     $cross_to_add->set_cross_combination($cross_combination);
 
-    eval {
+    my $error = 'The cross could not be created.';
+    my $store_cross = sub {
+        # Other code may have left the shared connection without the phenome schema.
+        # SET LOCAL ends with the transaction.
+        my $shared_dbh = $chado_schema->storage->dbh;
+        my ($search_path) = $shared_dbh->selectrow_array('SHOW search_path');
+        $shared_dbh->do("SET LOCAL search_path TO $search_path, phenome") if $search_path !~ /\bphenome\b/;
+
         #create array of pedigree objects to add, in this case just one pedigree
         my @array_of_pedigree_objects = ($cross_to_add);
         my $cross_add = CXGN::Pedigree::AddCrosses
@@ -877,18 +949,14 @@ sub add_individual_cross {
         });
 
         #add the crosses
-        $cross_add->add_crosses();
-    };
+        die "$error\n" unless $cross_add->add_crosses();
 
-    if ($@) {
-        $c->stash->{rest} = { error => "Error creating the cross: $@" };
-        return 0;
-    }
-
-    eval {
         #create progeny if specified
         if ($progeny_number) {
+            $error = 'The cross could not be saved with its progeny.';
             #create array of progeny names to add for this cross
+            my @progeny_names;
+            my $progeny_increment = 1;
             while ($progeny_increment < $progeny_number + 1) {
                 $progeny_increment = sprintf "%03d", $progeny_increment;
                 my $stock_name = $cross_name.$prefix.$progeny_increment.$suffix;
@@ -906,12 +974,19 @@ sub add_individual_cross {
                 progeny_names => \@progeny_names,
                 owner_name => $owner_name,
             });
-            $progeny_add->add_progeny();
+            die "$error\n" unless $progeny_add->add_progeny();
         }
+        return 1;
     };
 
-    if ($@) {
-        $c->stash->{rest} = { error => "An error occurred: $@"};
+    my $stored = try {
+        $chado_schema->txn_do($store_cross);
+    } catch {
+        print STDERR "Error saving cross $cross_name: $_";
+        return 0;
+    };
+    if (!$stored) {
+        $c->stash->{rest} = {error => $error};
         return 0;
     }
     return 1;
@@ -1053,11 +1128,13 @@ sub upload_progenies_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'new_progenies',
+        metadata_schema => $metadata_schema
     });
 
-    ## Store uploaded temporary file in arhive
-    $archived_filename_with_path = $uploader->archive();
+    ## Store uploaded temporary file in archive
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -1108,28 +1185,14 @@ sub upload_progenies_POST : Args(0) {
         }
     }
 
-    my $md_row = $metadata_schema->resultset("MdMetadata")->create({create_person_id => $user_id});
-    $md_row->insert();
-    my $upload_file = CXGN::UploadFile->new();
-    my $md5 = $upload_file->get_md5($archived_filename_with_path);
-    my $md5checksum = $md5->hexdigest();
-    my $file_row = $metadata_schema->resultset("MdFiles")->create({
-        basename => basename($archived_filename_with_path),
-        dirname => dirname($archived_filename_with_path),
-        filetype => 'cross_progenies',
-        md5checksum => $md5checksum,
-        metadata_id => $md_row->metadata_id(),
-    });
-
-    my $file_id = $file_row->file_id();
-#    print STDERR "FILE ID =".Dumper($file_id)."\n";
+#    print STDERR "FILE ID =".Dumper($archived_file_id)."\n";
     foreach my $cross_name (@all_crosses) {
         my $cross_experiment_type = CXGN::Cross->new({schema => $chado_schema, cross_name => $cross_name});
         my $experiment_id = $cross_experiment_type->get_nd_experiment_id_with_type_cross_experiment();
-#        print STDERR "ND EXPERIMENT ID =".Dumper($experiment_id)."\n";
+#        print STDERR "nd_experiment_id =".Dumper($experiment_id)."\n";
         my $nd_experiment_file = $phenome_schema->resultset("NdExperimentMdFiles")->create({
             nd_experiment_id => $experiment_id,
-            file_id => $file_id,
+            file_id => $archived_file_id,
         });
     }
 
@@ -1200,11 +1263,13 @@ sub validate_upload_existing_progenies_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'existing_progenies',
+        metadata_schema => $metadata_schema
     });
 
-    ## Store uploaded temporary file in arhive
-    $archived_filename_with_path = $uploader->archive();
+    ## Store uploaded temporary file in archive
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -1235,22 +1300,38 @@ sub validate_upload_existing_progenies_POST : Args(0) {
             }
 
         }
-        $c->stash->{rest} = {error_string => $return_error, existing_pedigrees => $existing_pedigree, archived_file_name => $archived_filename_with_path, user_id => $user_id};
+        $c->stash->{rest} = {error_string => $return_error, existing_pedigrees => $existing_pedigree, archived_file_id => $archived_file_id, user_id => $user_id};
 }
 
 
 sub store_upload_existing_progenies : Path('/ajax/cross/store_upload_existing_progenies') Args(0) {
     my $self = shift;
     my $c = shift;
-    my $archived_filename_with_path = $c->req->param('archived_file_name');
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { error => 'You must be logged in to store existing progenies.' };
+        return;
+    }
+    if (!$c->user()->check_roles('curator') && !$c->user()->check_roles('submitter')) {
+        $c->stash->{rest} = { error => 'You must be a curator or submitter to store existing progenies.' };
+        return;
+    }
+
+    my $archived_file_id = $c->req->param('archived_file_id');
     my $user_id = $c->req->param('user_id');
-#    print STDERR "ARCHIVED FILE NAME =".Dumper($archived_filename_with_path)."\n";
 #    print STDERR "USER ID =".Dumper($user_id)."\n";
     my $overwrite_pedigrees = $c->req->param('overwrite_pedigrees') ne 'false' ? $c->req->param('overwrite_pedigrees') : 0;
     my $chado_schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
     my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
     my $phenome_schema = $c->dbic_schema("CXGN::Phenome::Schema");
     my $dbh = $c->dbc->dbh;
+
+    my $archived_file = CXGN::File->new({
+        file_id => $archived_file_id,
+        metadata_schema => $metadata_schema,
+        archive_path => $c->config->{archive_path}
+    });
+    my $archived_filename_with_path = $archived_file->get_path();
 
     my $upload_type = 'StoreExistingProgeniesExcel';
     my @all_crosses;
@@ -1287,25 +1368,11 @@ sub store_upload_existing_progenies : Path('/ajax/cross/store_upload_existing_pr
         }
     }
 
-    my $md_row = $metadata_schema->resultset("MdMetadata")->create({create_person_id => $user_id});
-    $md_row->insert();
-    my $upload_file = CXGN::UploadFile->new();
-    my $md5 = $upload_file->get_md5($archived_filename_with_path);
-    my $md5checksum = $md5->hexdigest();
-    my $file_row = $metadata_schema->resultset("MdFiles")->create({
-        basename => basename($archived_filename_with_path),
-        dirname => dirname($archived_filename_with_path),
-        filetype => 'cross_progenies',
-        md5checksum => $md5checksum,
-        metadata_id => $md_row->metadata_id(),
-    });
-
-    my $file_id = $file_row->file_id();
-#    print STDERR "FILE ID =".Dumper($file_id)."\n";
+    my $file_id = $archived_file_id;
     foreach my $cross_name (@all_crosses) {
         my $cross_experiment_type = CXGN::Cross->new({schema => $chado_schema, cross_name => $cross_name});
         my $experiment_id = $cross_experiment_type->get_nd_experiment_id_with_type_cross_experiment();
-#        print STDERR "ND EXPERIMENT ID =".Dumper($experiment_id)."\n";
+#        print STDERR "nd_experiment_id =".Dumper($experiment_id)."\n";
         my $nd_experiment_file = $phenome_schema->resultset("NdExperimentMdFiles")->create({
             nd_experiment_id => $experiment_id,
             file_id => $file_id,
@@ -1395,11 +1462,13 @@ sub upload_info_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'cross_info',
+        metadata_schema => $metadata_schema
     });
 
-    ## Store uploaded temporary file in arhive
-    $archived_filename_with_path = $uploader->archive();
+    ## Store uploaded temporary file in archive
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -1465,28 +1534,14 @@ sub upload_info_POST : Args(0) {
     }
 
 #    print STDERR "FILE =".Dumper($archived_filename_with_path)."\n";
-    my $md_row = $metadata_schema->resultset("MdMetadata")->create({create_person_id => $user_id});
-    $md_row->insert();
-    my $upload_file = CXGN::UploadFile->new();
-    my $md5 = $upload_file->get_md5($archived_filename_with_path);
-    my $md5checksum = $md5->hexdigest();
-    my $file_row = $metadata_schema->resultset("MdFiles")->create({
-        basename => basename($archived_filename_with_path),
-        dirname => dirname($archived_filename_with_path),
-        filetype => 'cross_info',
-        md5checksum => $md5checksum,
-        metadata_id => $md_row->metadata_id(),
-    });
-
-    my $file_id = $file_row->file_id();
-#    print STDERR "FILE ID =".Dumper($file_id)."\n";
+#    print STDERR "FILE ID =".Dumper($archived_file_id)."\n";
     foreach my $cross_name (@all_crosses) {
         my $cross_experiment_type = CXGN::Cross->new({schema => $chado_schema, cross_name => $cross_name});
         my $experiment_id = $cross_experiment_type->get_nd_experiment_id_with_type_cross_experiment();
-#        print STDERR "ND EXPERIMENT ID =".Dumper($experiment_id)."\n";
+#        print STDERR "nd_experiment_id =".Dumper($experiment_id)."\n";
         my $nd_experiment_file = $phenome_schema->resultset("NdExperimentMdFiles")->create({
             nd_experiment_id => $experiment_id,
-            file_id => $file_id,
+            file_id => $archived_file_id,
         });
     }
 
@@ -1573,11 +1628,13 @@ sub upload_family_names_POST : Args(0) {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        file_type => 'family_names',
+        metadata_schema => $metadata_schema
     });
 
-    ## Store uploaded temporary file in arhive
-    $archived_filename_with_path = $uploader->archive();
+    ## Store uploaded temporary file in archive
+    (my $archived_file_id, $archived_filename_with_path) = $uploader->archive();
     $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive",};
@@ -1642,28 +1699,14 @@ sub upload_family_names_POST : Args(0) {
     }
 
 #    print STDERR "FILE =".Dumper($archived_filename_with_path)."\n";
-    my $md_row = $metadata_schema->resultset("MdMetadata")->create({create_person_id => $user_id});
-    $md_row->insert();
-    my $upload_file = CXGN::UploadFile->new();
-    my $md5 = $upload_file->get_md5($archived_filename_with_path);
-    my $md5checksum = $md5->hexdigest();
-    my $file_row = $metadata_schema->resultset("MdFiles")->create({
-        basename => basename($archived_filename_with_path),
-        dirname => dirname($archived_filename_with_path),
-        filetype => 'families',
-        md5checksum => $md5checksum,
-        metadata_id => $md_row->metadata_id(),
-    });
-
-    my $file_id = $file_row->file_id();
-#    print STDERR "FILE ID =".Dumper($file_id)."\n";
+#    print STDERR "FILE ID =".Dumper($archived_file_id)."\n";
     foreach my $cross_name (@all_crosses) {
         my $cross_experiment_type = CXGN::Cross->new({schema => $chado_schema, cross_name => $cross_name});
         my $experiment_id = $cross_experiment_type->get_nd_experiment_id_with_type_cross_experiment();
-#        print STDERR "ND EXPERIMENT ID =".Dumper($experiment_id)."\n";
+#        print STDERR "nd_experiment_id =".Dumper($experiment_id)."\n";
         my $nd_experiment_file = $phenome_schema->resultset("NdExperimentMdFiles")->create({
             nd_experiment_id => $experiment_id,
-            file_id => $file_id,
+            file_id => $archived_file_id,
         });
     }
 

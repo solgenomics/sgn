@@ -37,13 +37,28 @@ sub add :Path('/image/add') Args(0) {
     my ($self, $c) = @_;
 
     $c->forward('require_logged_in');
+    return if $c->res->status >= 300 && $c->res->status < 400;
+
+    my $type = $c->req->param('type');
+    my $type_id = $c->req->param('type_id');
+    my %native_types = map { $_ => 1 }
+        qw(experiment stock fish locus organism cvterm project test);
+    unless (defined($type) && $native_types{$type}
+        && defined($type_id) && $type_id =~ /\A[0-9]+\z/ && $type_id =~ /[1-9]/) {
+        $c->res->status(400);
+        $c->stash(
+            template => '/generic_message.mas',
+            message => 'Open an existing record, then choose Add new image from its image section.',
+        );
+        return;
+    }
 
     $c->stash(
         template => '/image/add_image.mas',
 
         refering_page => $c->req->referer() || undef,
-        type          => $c->req->param('type'),
-        type_id       => $c->req->param('type_id'),
+        type          => $type,
+        type_id       => $type_id,
        );
 }
 
@@ -51,6 +66,7 @@ sub confirm :Path('/image/confirm') {
     my ($self, $c) = @_;
 
     $c->forward('require_logged_in');
+    $c->detach() unless $c->stash->{person_id};
 
     my $upload = $c->req->upload('file')
         or $c->throw( public_message => 'No image file uploaded.', is_client_error => 1 );
@@ -191,7 +207,7 @@ sub send_image_email :Private {
     my $sp_person_id = shift;
     my $refering_page=shift;
     my $type= shift;  #locus or...?
-    my $type_id = shift; #the database id of the refering object (locus..)
+    my $type_id = shift; #the database id of the referring object (locus..)
 
     my $image_id = $image->get_image_id();
 

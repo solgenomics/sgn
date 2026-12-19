@@ -1156,11 +1156,11 @@ sub remove_owner {
 
 =head2 associate_uploaded_file()
 
- Usage: $self->associate_uploaded_file($owner_sp_person_id, $archived_filename_with_path, $md5checksum, $stock_id )
- Desc:  Associate files with metadata and stock
- Ret:   a database id
- Args:  owner_id, archived_filename_with_path, md5checksum, stock_id
- Side Effects:  store a metadata row
+ Usage: $self->associate_uploaded_file($archived_file_id, $stock_id)
+ Desc:  Associate an already archived file (see CXGN::UploadFile) with a stock
+ Ret:   a hashref with the file_id
+ Args:  archived_file_id, stock_id
+ Side Effects:  store a stock_file row
  Example:
 
 =cut
@@ -1168,27 +1168,8 @@ sub remove_owner {
 sub associate_uploaded_file {
 
     my $self = shift;
-    my $user_id = shift;
-    my $archived_filename_with_path = shift;
-    my $md5checksum = shift;
+    my $file_id = shift;
     my $stock_id = shift;
-
-    my $metadata_id = $self->_new_metadata_id($user_id);
-
-    my $metadata_schema = CXGN::Metadata::Schema->connect(
-        sub { $self->schema()->storage()->dbh() },
-        { on_connect_do => [ 'SET search_path TO metadata'], limit_dialect => 'LimitOffset' }
-        );
-
-    my $file_row = $metadata_schema->resultset("MdFiles")
-        ->create({
-            basename => basename($archived_filename_with_path),
-            dirname  => dirname($archived_filename_with_path),
-            filetype => 'accession_additional_file_upload',
-            md5checksum => $md5checksum,
-            metadata_id => $metadata_id,
-        });
-    my $file_id = $file_row->file_id();
 
     my $phenome_schema = CXGN::Phenome::Schema->connect(
 	sub { $self->schema()->storage()->dbh() }, { on_connect_do => [ 'SET search_path TO phenome, public, sgn'], limit_dialect => 'LimitOffset' }
@@ -1590,6 +1571,34 @@ sub get_pedigree_rows {
     return $pedigree_rows;
 }
 
+=head2 parent_cycle_error($schema, $child_id, $parent_id, $child_name, $parent_name)
+
+Inside the writer's transaction, check whether the proposed parent already
+descends from the child. UNION visits each ancestor only once, even in legacy cycles.
+
+=cut
+
+sub parent_cycle_error {
+    my ($class, $schema, $child_id, $parent_id, $child_name, $parent_name) = @_;
+    return "$child_name cannot be its own parent" if $child_id == $parent_id;
+    my $error = "$parent_name descends from $child_name and cannot be its parent";
+
+    my ($found) = $schema->storage->dbh->selectrow_array(q{
+        WITH RECURSIVE ancestors(stock_id) AS (
+            SELECT ?::integer
+            UNION
+            SELECT r.subject_id FROM ancestors a
+            JOIN stock_relationship r ON r.object_id = a.stock_id
+            WHERE r.type_id IN (
+                SELECT t.cvterm_id FROM cvterm t JOIN cv USING (cv_id)
+                WHERE cv.name = 'stock_relationship' AND t.name IN ('female_parent', 'male_parent')
+            )
+        )
+        SELECT stock_id FROM ancestors WHERE stock_id = ? LIMIT 1
+    }, undef, $parent_id, $child_id);
+    return defined($found) ? $error : undef;
+}
+
 =head1 add_parent()
 
 =cut
@@ -1644,27 +1653,207 @@ sub add_parent {
 	return $error;
     }
 
-    my $new_row = $self->schema()->resultset("Stock::StockRelationship")->new(
-	{
-	    subject_id => $parent->stock_id,
-	    object_id  => $self->stock_id,
-	    type_id    => $type_id_row,
-	    value => $cross_type
-	});
-
     eval {
-	$new_row->insert();
+        $error = $self->schema()->txn_do(sub {
+            my $cycle_error = CXGN::Stock->parent_cycle_error($self->schema(), $self->stock_id(),
+                $parent->stock_id(), $self->uniquename(), $parent->uniquename());
+            return $cycle_error if $cycle_error;
+            $self->schema()->resultset("Stock::StockRelationship")->create({
+                subject_id => $parent->stock_id,
+                object_id  => $self->stock_id,
+                type_id    => $type_id_row,
+                value      => $cross_type,
+            });
+            return;
+        });
     };
 
     if ($@) {
 	$error = "An error occurred: $@";
     }
-    else {
-	$error = undef;
-    }
     return $error;
 }
 
+
+=head2 parent_stock_types($role)
+
+Stock types accepted for a new link in the paired parents dialog. A
+transformant stores its vector construct as the male parent
+(CXGN::Transformation::AddTransformant), so the male parent can also be a
+vector construct.
+
+=cut
+
+sub parent_stock_types {
+    my ($class, $role) = @_;
+    return qw(accession cross) if $role eq 'female';
+    return qw(accession vector_construct) if $role eq 'male';
+    return;
+}
+
+=head2 parent_candidates($schema, $role, $name, $autocomplete)
+
+Find eligible stocks by uniquename or exact synonym, with exact uniquenames first.
+Autocomplete also includes partial uniquename matches.
+
+=cut
+
+sub parent_candidates {
+    my ($class, $schema, $role, $name, $autocomplete) = @_;
+    my @types = $class->parent_stock_types($role);
+    my $synonym_type = SGN::Model::Cvterm->get_cvterm_row($schema, 'stock_synonym', 'stock_property')->cvterm_id();
+    my $synonyms = $schema->resultset('Stock::Stockprop')->search({ type_id => $synonym_type, value => $name })
+        ->get_column('stock_id')->as_query;
+    my @matches = ({ 'me.uniquename' => $name }, { 'me.stock_id' => { -in => $synonyms } });
+    if ($autocomplete) {
+        (my $pattern = $name) =~ s/([%_\\])/\\$1/g;
+        push @matches, { 'me.uniquename' => { -ilike => '%'.$pattern.'%' } };
+    }
+    return $schema->resultset('Stock::Stock')->search({
+        'cv.name' => 'stock_type', 'type.name' => { -in => \@types }, 'me.is_obsolete' => 0,
+        -or => \@matches,
+    }, {
+        order_by => [\['CASE WHEN me.uniquename = ? THEN 0 ELSE 1 END', $name], 'me.uniquename', 'me.stock_id'],
+        ($autocomplete ? (
+            join => [{ type => 'cv' }, 'organism'],
+            '+select' => ['type.name', 'organism.species'],
+            '+as' => ['parent_stock_type', 'parent_species'],
+            rows => 20,
+        ) : (join => { type => 'cv' })),
+    });
+}
+
+=head2 paired_parent_links()
+
+Return the direct female and male relationship resultset for this stock.
+
+=cut
+
+sub paired_parent_links {
+    my ($self) = @_;
+    return $self->schema->resultset('Stock::StockRelationship')->search({
+        'me.object_id' => $self->stock_id,
+        'cv.name' => 'stock_relationship',
+        'type.name' => { -in => [qw(female_parent male_parent)] },
+    }, { join => { type => 'cv' }, prefetch => 'subject' });
+}
+
+=head2 add_parents($parents, $cross_type, $expected)
+
+Save paired parents in one transaction. Each role in $parents may supply an
+id or a name. $expected gives the reviewed parent IDs for confirmed replacements.
+Return a validation message on refusal and let database exceptions propagate.
+
+=cut
+
+sub add_parents {
+    my ($self, $parents, $cross_type, $expected) = @_;
+    $expected ||= {};
+    my $schema = $self->schema;
+    my $error = $schema->txn_do(sub {
+        my $child = $schema->resultset('Stock::Stock')->find($self->stock_id, { for => 'update' });
+        return 'Accession was not found.' unless $child && $child->type->name eq 'accession'
+            && $child->type->cv->name eq 'stock_type';
+
+        my %existing;
+        for my $link ($self->paired_parent_links->all) {
+            my $role = $link->type->name eq 'female_parent' ? 'female' : 'male';
+            return "More than one $role parent is saved. Review the pedigree first." if $existing{$role};
+            $existing{$role} = $link;
+        }
+        my %selected;
+        for my $role (qw(female male)) {
+            my ($id, $name) = @{$parents->{$role}}{qw(id name)};
+            my $old = $existing{$role};
+            if (defined($id) && length($id)) {
+                return "Select a valid $role parent." unless $id =~ /\A[1-9][0-9]{0,9}\z/ && $id <= 2147483647;
+                $selected{$role} = $schema->resultset('Stock::Stock')->find($id);
+            } elsif (defined($name) && length($name)) {
+                my $candidates = $self->parent_candidates($schema, $role, $name, 0);
+                my $first = $candidates->next;
+                my $second = $candidates->next;
+                return "Select the specific $role parent from the suggestions."
+                    if $second && ($first->uniquename eq $name) == ($second->uniquename eq $name);
+                $selected{$role} = $first;
+            } else {
+                return 'Use Remove parent to remove a saved male parent.' if $role eq 'male' && $old;
+                next;
+            }
+            my $parent = $selected{$role} or return "The selected $role parent was not found.";
+            next if $old && $old->subject_id == $parent->stock_id;
+
+            my %allowed = map { $_ => 1 } $self->parent_stock_types($role);
+            return "Select an eligible $role parent."
+                if $parent->is_obsolete || !$allowed{$parent->type->name} || $parent->type->cv->name ne 'stock_type';
+            if ($old) {
+                return "Confirm replacement of the saved $role parent." unless defined $expected->{$role};
+                return 'The saved parents changed. Reopen the dialog and review them.'
+                    if $expected->{$role} ne $old->subject_id;
+            }
+            my $cycle = $self->parent_cycle_error($schema, $child->stock_id, $parent->stock_id,
+                $child->uniquename, $parent->uniquename);
+            return $cycle if $cycle;
+        }
+
+        $cross_type = $self->normalize_parent_cross_type($cross_type);
+        my $female = $selected{female} or return 'Select a female parent.';
+        my $male = $selected{male};
+        my %supported = map { $_ => 1 } $self->parent_cross_types;
+        my $stored_type = $self->normalize_parent_cross_type($existing{female} ? $existing{female}->value : undef)
+            // $self->normalize_parent_cross_type($existing{male} ? $existing{male}->value : undef);
+        if (defined($cross_type) && $supported{$cross_type}) {
+            return 'Select a male parent for this cross type.' unless $male || $cross_type eq 'open';
+            return 'For self, select the same parent in both fields.'
+                if $cross_type eq 'self' && $female->stock_id != $male->stock_id;
+            my %same_allowed = map { $_ => 1 } qw(self sib reselected doubled_haploid dihaploid_induction);
+            return 'Select different parents for this cross type.'
+                if $male && $female->stock_id == $male->stock_id && !$same_allowed{$cross_type};
+        } elsif (!$existing{female} || ($cross_type // '') ne ($stored_type // '')) {
+            return 'Select a supported cross type.';
+        }
+
+        for my $role (qw(female male)) {
+            my $parent = $selected{$role} or next;
+            my $value = $role eq 'female' ? $cross_type : undef;
+            my $old = $existing{$role};
+            if ($old) {
+                $old->update({ subject_id => $parent->stock_id, value => $value });
+            } else {
+                my $type = SGN::Model::Cvterm->get_cvterm_row($schema, $role.'_parent', 'stock_relationship');
+                $schema->resultset('Stock::StockRelationship')->create({
+                    object_id => $child->stock_id, type_id => $type->cvterm_id,
+                    subject_id => $parent->stock_id, value => $value,
+                });
+            }
+        }
+        return;
+    });
+    return $error;
+}
+
+=head2 parent_cross_types()
+
+Cross types available in the paired parents dialog.
+
+=cut
+
+sub parent_cross_types {
+    # The cross types of the pedigree upload (PedigreesGeneric); bulk, reciprocal and
+    # multicross need a population or several parents and are recorded with crosses.
+    return qw(biparental self open sib reselected doubled_haploid dihaploid_induction polycross backcross);
+}
+
+=head2 normalize_parent_cross_type($value)
+
+Treat empty values and legacy missing-value markers as unspecified.
+
+=cut
+
+sub normalize_parent_cross_type {
+    my ($class, $value) = @_;
+    return if !defined($value) || $value =~ /\A(?:\s*|NA|\.|null)\z/;
+    return $value;
+}
 
 =head1 get_direct_parents()
 
@@ -1729,13 +1918,15 @@ sub get_direct_parents {
 sub get_pedigree_string {
     my ($self, $level) = @_;
 
+    if ($level eq "Parents") {
+        my $parents = $self->get_parents();
+        return join '/', ($parents->{'mother'} || 'NA'), ($parents->{'father'} || 'NA');
+    }
+
     my $pedigree_hashref = $self->get_ancestor_hash();
 
     #print STDERR "Getting string of level $level from pedigree hashref ".Dumper($pedigree_hashref)."\n";
-    if ($level eq "Parents") {
-        return $self->_get_parent_string($pedigree_hashref);
-    }
-    elsif ($level eq "Grandparents") {
+    if ($level eq "Grandparents") {
         my $maternal_parent_string = $self->_get_parent_string($pedigree_hashref->{'female_parent'});
         my $paternal_parent_string = $self->_get_parent_string($pedigree_hashref->{'male_parent'});
         return "$maternal_parent_string//$paternal_parent_string";
@@ -1758,14 +1949,31 @@ sub _get_parent_string {
 }
 
 sub get_parents {
-    my $self =  shift;
-    my $pedigree_hashref = $self->get_ancestor_hash();
-    my %parents;
-    $parents{'mother'} = $pedigree_hashref->{'female_parent'}->{'name'};
-    $parents{'mother_id'} = $pedigree_hashref->{'female_parent'}->{'id'};
-    $parents{'father'} = $pedigree_hashref->{'male_parent'}->{'name'};
-    $parents{'father_id'} = $pedigree_hashref->{'male_parent'}->{'id'};
-    $parents{'cross_type'} = $pedigree_hashref->{'female_parent'}->{'cross_type'};
+    my $self = shift;
+    my $schema = $self->schema();
+    my $stock_id = $self->stock_id();
+    my %role_for = (female_parent => 'mother', scion_of => 'mother',
+                    male_parent => 'father', rootstock_of => 'father');
+    my %role_by_type;
+    for my $term (keys %role_for) {
+        my $type = SGN::Model::Cvterm->get_cvterm_row($schema, $term, 'stock_relationship');
+        $role_by_type{$type->cvterm_id()} = $role_for{$term};
+    }
+
+    my $relationships = $schema->resultset('Stock::StockRelationship')->search({
+        'me.object_id' => $stock_id,
+        'me.subject_id' => { '!=' => $stock_id },
+        'me.type_id' => { -in => [keys %role_by_type] },
+    }, { prefetch => 'subject', order_by => ['me.rank', 'me.stock_relationship_id'] });
+
+    my %parents = map { $_ => undef } qw(mother mother_id father father_id cross_type);
+    while (my $relationship = $relationships->next()) {
+        my $role = $role_by_type{$relationship->type_id()};
+        next if defined $parents{"${role}_id"};
+        $parents{"${role}_id"} = $relationship->subject_id();
+        $parents{$role} = $relationship->subject()->uniquename();
+        $parents{'cross_type'} = $relationship->value() if $role eq 'mother';
+    }
     return \%parents;
 }
 

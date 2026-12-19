@@ -8,6 +8,7 @@ BEGIN { extends 'Catalyst::Controller::REST' }
 use Data::Dumper;
 use JSON;
 use CXGN::Image::Search;
+use HTML::Entities qw(encode_entities);
 use SGN::Image;
 
 __PACKAGE__->config(
@@ -120,21 +121,21 @@ sub image_search_POST : Args(0) {
     my @return;
     foreach (@$result){
         my $image = SGN::Image->new($schema->storage->dbh, $_->{image_id}, $c);
-        my $associations = $_->{stock_id} ? "Stock (".$_->{stock_type_name}."): <a href='/stock/".$_->{stock_id}."/view' >".$_->{stock_uniquename}."</a>" : "";
-        my $observations = $_->{observations_array} ? join("\n", map { $_->{observationvariable_name} . " : " . $_->{value} } @{$_->{observations_array}}) : "";
+        my $associations = $_->{stock_id} ? "Stock (".encode_entities($_->{stock_type_name})."): <a href='/stock/".$_->{stock_id}."/view' >".encode_entities($_->{stock_uniquename})."</a>" : "";
+        my $observations = $_->{observations_array} ? join("\n", map { encode_entities($_->{observationvariable_name}) . " : " . encode_entities($_->{value}) } @{$_->{observations_array}}) : "";
         if ($_->{project_name}) {
-            $associations = $_->{stock_id} ? $associations."<br/>Project (".$_->{project_image_type_name}."): <a href='/breeders/trial/".$_->{project_id}."' >".$_->{project_name}."</a>" : "Project (".$_->{project_image_type_name}."): <a href='/breeders/trial/".$_->{project_id}."' >".$_->{project_name}."</a>";
+            $associations = $_->{stock_id} ? $associations."<br/>Project (".encode_entities($_->{project_image_type_name})."): <a href='/breeders/trial/".$_->{project_id}."' >".encode_entities($_->{project_name})."</a>" : "Project (".encode_entities($_->{project_image_type_name})."): <a href='/breeders/trial/".$_->{project_id}."' >".encode_entities($_->{project_name})."</a>";
         }
         my $field_trial_assoc = "";
         if ($_->{field_trial_id}) {
-            $field_trial_assoc = "Field trial: <a href='/breeders/trial/".$_->{field_trial_id}."'>".$_->{field_trial_name}."</a>";
+            $field_trial_assoc = "Field trial: <a href='/breeders/trial/".$_->{field_trial_id}."'>".encode_entities($_->{field_trial_name})."</a>";
         }
         if ($field_trial_assoc) {
             $associations = $associations ? $associations."<br/>".$field_trial_assoc : $field_trial_assoc;
         }
         my @tags;
         foreach my $t (@{$_->{tags_array}}) {
-            push @tags, $t->{name};
+            push @tags, encode_entities($t->{name});
         }
         my $image_id = $image->get_image_id;
         my $image_name = $image->get_name() || '';
@@ -143,22 +144,24 @@ sub image_search_POST : Args(0) {
         my $original_img = $image->get_image_url("large");
         my $small_image = $image->get_image_url("tiny");
         my $image_page = "/image/view/$image_id";
-        my $colorbox = qq|<a href="$image_img"  title="<a href=$image_page>Go to image page ($image_name)</a>" class="image_search_group" rel="gallery-figures"><img src="$small_image" width="40" border="0" alt="$image_description" /></a>|;
+        my $image_name_esc = encode_entities($image_name);
+        my $image_description_esc = encode_entities($image_description);
+        my $colorbox = qq|<a href="$image_img"  title="Go to image page ($image_name_esc)" class="image_search_group" rel="gallery-figures"><img src="$small_image" width="40" border="0" alt="$image_description_esc" /></a>|;
 
         my $accession_name;
         if ($_->{accession_id}) {
-            $accession_name = "<a href='/stock/".$_->{accession_id}."/view'>".$_->{accession_uniquename}."</a>";
+            $accession_name = "<a href='/stock/".$_->{accession_id}."/view'>".encode_entities($_->{accession_uniquename})."</a>";
         }
 
         my @line;
         if ($params->{html_select_box}) {
-            push @line, "<input type='checkbox' name='".$params->{html_select_box}."' value='".$_->{image_id}."'>";
+            push @line, "<input type='checkbox' name='".encode_entities($params->{html_select_box})."' value='".$_->{image_id}."'>";
         }
         push @line, (
             $colorbox,
-            "<a href='/image/view/".$_->{image_id}."' >".$_->{image_original_filename}."</a>",
-            $_->{image_description},
-            "<a href='/solpeople/personal-info.pl?sp_person_id=".$_->{image_sp_person_id}."' >".$_->{image_username}."</a>",
+            "<a href='/image/view/".$_->{image_id}."' >".encode_entities($_->{image_original_filename})."</a>",
+            encode_entities($_->{image_description}),
+            "<a href='/solpeople/personal-info.pl?sp_person_id=".$_->{image_sp_person_id}."' >".encode_entities($_->{image_username})."</a>",
             $associations,
             $accession_name,
             $observations,
