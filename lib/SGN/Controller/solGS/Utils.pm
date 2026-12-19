@@ -195,38 +195,62 @@ sub abbreviate_term {
 	}
     }
 
-    return $acronym;
+    return _r_column_name($acronym);
 
 }
 
 
+my %R_RESERVED = map { $_ => 1 } qw(if else repeat while function for in next break
+    TRUE FALSE NULL Inf NaN NA NA_integer_ NA_real_ NA_complex_ NA_character_);
+
+sub _r_column_name {
+    my ($name) = @_;
+
+    return $name unless length $name;
+
+    my $letter  = utf8::is_utf8($name) ? '\p{L}' : 'A-Za-z\x80-\xFF';
+    my $allowed = "${letter}0-9._";
+
+    $name =~ s/^[^${letter}0-9.]+//;       # drop a leading underscore or symbol
+    $name =~ s/[^$allowed]+\z//;           # drop a trailing symbol
+    $name =~ s/[^$allowed]+/_/g;           # any other symbol becomes _
+    $name = "X$name" unless $name =~ /^(?:[$letter]|\.(?![0-9]))/;
+    $name .= '_' if $R_RESERVED{$name};
+
+    return $name;
+}
+
+
 sub acronymize_traits {
-    my ($self, $traits) = @_;
+    my ($self, $traits, $reserved) = @_;
 
     my $acronym_table = {};
+    my %used = map { $_ => 1 } @{ $reserved || [] };
     my $cnt = 0;
     my $acronymized_traits;
 
     no warnings 'uninitialized';
 
-    foreach my $trait_name (@$traits)
-    {
-	$cnt++;
+    foreach my $trait_name (@$traits) {
+        $cnt++;
 
         my $abbr = $self->abbreviate_term($trait_name);
-
-	$abbr = $abbr . '.2' if $cnt > 1 && $acronym_table->{$abbr};
+        my $base = $abbr;
+        my $suffix = 1;
+        $abbr = $base . '.' . ++$suffix while length($abbr) && $used{$abbr};
 
         $acronymized_traits .= $abbr;
-	$acronymized_traits .= "\t" unless $cnt == scalar(@$traits);
+        $acronymized_traits .= "\t" unless $cnt == scalar(@$traits);
 
-        $acronym_table->{$abbr} = $trait_name if $abbr;
-	my $tr_h = $acronym_table->{$abbr};
+        if (length($abbr)) {
+            $used{$abbr} = 1;
+            $acronym_table->{$abbr} = $trait_name;
+        }
     }
 
     my $acronym_data = {
-	'acronymized_traits' => $acronymized_traits,
-	'acronym_table'      => $acronym_table
+        'acronymized_traits' => $acronymized_traits,
+        'acronym_table'      => $acronym_table
     };
 
     return $acronym_data;
