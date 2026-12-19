@@ -171,32 +171,21 @@ sub generate_model {
 	}
     }
 
-    my $formatted_variable_slope_intersects = "";
     foreach my $variable_slope_groups (@$variable_slope_intersects) {
 	if (exists($variable_slope_groups->[0]) && exists($variable_slope_groups->[1])) {
 	    my $term = " (1+$variable_slope_groups->[0] \| $variable_slope_groups->[1]) ";
 	    print STDERR "TERM: $term\n";
-	    $formatted_variable_slope_intersects .= $term;
-	    push @addends, $formatted_variable_slope_intersects;
+	    push @addends, $term;
 	}
     }
 
 
-    my $formatted_random_factors = "";
-#    if ($random_factors_random_slope) {
-#	$formatted_random_factors = " (1 + $random_factors->[0] | $random_factors->[1]) ";
-#
-#    }
- #   else {
     foreach my $rf (@$random_factors) {
 	if ($rf) {
-	    $formatted_random_factors .= "(1|$rf)" ;
-	    print STDERR " formatted random factor now $formatted_random_factors\n";
-	    push @addends, $formatted_random_factors;
+	    push @addends, "(1|$rf)";
 	}
     }
-    
-    #}
+
     $model .= join(" + ", @addends);
 
     return ($model, $error);
@@ -307,7 +296,8 @@ sub generate_model_sommer {
 	    $formula .=" ~ " .$mmer_random_factors ;
 	}
 	if ($mmer_fixed_factors_interaction) {
-	    $formula.=" ".$mmer_fixed_factors_interaction;
+	    # fixed factors with interaction belong to the fixed model, as in lme4
+	    $mmer_fixed_factors .= $mmer_fixed_factors_interaction;
 	}
 	if ($mmer_variable_slope_intersects) {
 	    $formula.=" ".$mmer_variable_slope_intersects;
@@ -412,7 +402,8 @@ sub generate_model_spl2D {
 	    $formula .= $mmer_random_factors ;
 	}
 	if ($mmer_fixed_factors_interaction) {
-	    $formula.=" ".$mmer_fixed_factors_interaction;
+	    # fixed factors with interaction belong to the fixed model, as in lme4
+	    $mmer_fixed_factors .= $mmer_fixed_factors_interaction;
 	}
 	if ($mmer_variable_slope_intersects) {
 	    $formula.=" ".$mmer_variable_slope_intersects;
@@ -462,9 +453,15 @@ sub run_model {
     $cluster_host = $vhost_conf->get_conf('cluster_host') if !defined $cluster_host;
     $cluster_shared_tempdir = $vhost_conf->get_conf('cluster_shared_tempdir') if !defined $cluster_shared_tempdir;
 
+    # Factor names go into the .params file, which the R scripts load
+    # with source(), and into the model formulas: take only plain names.
+    my $factor_error = $self->check_factor_names();
+    if ($factor_error) { return $factor_error; }
+
     my $random_factors = '"'.join('","', @{$self->random_factors()}).'"';
     my $fixed_factors = '"'.join('","',@{$self->fixed_factors()}).'"';
-    my $dependent_variables = '"'.join('","',@{$self->dependent_variables()}).'"';
+    # trait names are made R-safe one by one, before they are quoted and joined
+    my $dependent_variables = '"'.join('","', map { make_R_variable_name($_) } @{$self->dependent_variables()}).'"';
 
     my $model;
     my $error;
@@ -496,7 +493,7 @@ sub run_model {
 
 	if ($error) { die "$error"; }
 	
-	my $dependent_variables_R = make_R_variable_name($dependent_variables);
+	my $dependent_variables_R = $dependent_variables;
 
 	if (!defined $fixed_factors || $fixed_factors eq "" || $fixed_factors eq '""' || (ref($fixed_factors) eq 'ARRAY' && scalar(@$fixed_factors) == 0)) {
 	    $fixed_factors = ["1"];
@@ -612,15 +609,50 @@ sub run_model {
 
 sub make_R_variable_name {
     my $name = shift;
-    $name =~ s/\s/\_/g;
-    $name =~ s/\//\_/g;
-    $name =~ tr/ /./;
-    $name =~ tr/\//./;
-    $name =~ s/\:/\_/g;
-    $name =~ s/\|/\_/g;
-    $name =~ s/\-/\_/g;
+    # Anything other than letters, digits, _ and . becomes _ , so that a
+    # trait name cannot close a quote in the .params file or in a formula.
+    # (Whitespace, /, :, | and - became _ before as well.)
+    $name =~ s/[^A-Za-z0-9_.]/_/g;
 
     return $name;
+}
+
+=head2 check_factor_names()
+
+ Desc: checks the fixed and random factor names, including those in
+       interactions and variable slopes. A name must start with a
+       letter and contain only letters, digits, _ and . ; the fixed
+       factor "1" (intercept only) is allowed as well. Empty entries
+       are ignored.
+ Ret:  an error message, or undef if all names are acceptable
+
+=cut
+
+sub check_factor_names {
+    my $self = shift;
+
+    my @names;
+    push @names, map { [ $_, 1 ] } @{$self->fixed_factors() || []};
+    push @names, map { [ $_, 0 ] } @{$self->random_factors() || []};
+    foreach my $group (
+	@{$self->fixed_factors_interaction() || []},
+	@{$self->random_factors_interaction() || []},
+	@{$self->variable_slope_intersects() || []},
+	@{$self->variable_slope_factors() || []},
+	) {
+	push @names, map { [ $_, 0 ] } (ref($group) eq 'ARRAY' ? @$group : ($group));
+    }
+
+    foreach my $n (@names) {
+	my ($name, $is_fixed) = @$n;
+	next if !defined($name) || $name eq '';
+	return "Factor names must be plain names; this one is not allowed." if ref($name);
+	next if $is_fixed && $name eq '1';
+	if ($name !~ /\A[A-Za-z][A-Za-z0-9_.]*\z/) {
+	    return "The factor name \"$name\" is not allowed. Factor names may contain only letters, digits, _ and . and must start with a letter.";
+	}
+    }
+    return undef;
 }
 
 sub clean_file {

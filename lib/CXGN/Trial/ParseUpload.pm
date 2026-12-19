@@ -2,6 +2,8 @@ package CXGN::Trial::ParseUpload;
 
 use Moose;
 use Data::Dumper;
+use POSIX qw(isfinite);
+use Scalar::Util qw(looks_like_number);
 use MooseX::FollowPBP;
 use Moose::Util::TypeConstraints;
 
@@ -157,6 +159,38 @@ sub parse {
 	my $errors = $self->get_parse_errors();
   print STDERR "\nError parsing trial file: ".$self->get_filename()."\nError:".Dumper($errors)."\n";
   return;
+}
+
+=head2 valid_seed_weight($grams)
+
+An optional seed weight may include a fraction of a gram in either trial layout.
+
+=cut
+
+sub valid_seed_weight {
+    my ($self, $grams) = @_;
+    return 1 if !defined($grams) || $grams eq '';
+    return looks_like_number($grams) && isfinite(0 + $grams) && $grams >= 0;
+}
+
+# Splits a trait or treatment cell into its value and optional collection timestamp.
+# Cells are either "value" or "value,YYYY-MM-DD HH:MM:SS-0000", as in phenotype spreadsheet uploads.
+# Returns ($value, $timestamp, $error); $timestamp is '' when the cell has none, so the value is stored without a collection date.
+sub split_value_timestamp {
+    my $self = shift;
+    my $cell = shift;
+    return ($cell, '', undef) if !defined $cell;
+
+    # Only a trailing part that starts like a date is treated as a timestamp, so other values containing commas are kept whole
+    if ($cell =~ m/^(.*),\s*(\d{4}-\d{2}-\d{2}.*)$/) {
+        my ($value, $timestamp) = ($1, $2);
+        $timestamp =~ s/\s+$//;
+        if ($timestamp !~ m/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[+-]\d{4}$/) {
+            return ($value, '', "Bad timestamp '$timestamp'. Should be YYYY-MM-DD HH:MM:SS-0000 or YYYY-MM-DD HH:MM:SS+0000");
+        }
+        return ($value, $timestamp, undef);
+    }
+    return ($cell, '', undef);
 }
 
 

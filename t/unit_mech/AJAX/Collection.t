@@ -229,6 +229,46 @@ is($row->{username}, 'janedoe', 'search returns the creator username');
 
 ok(!(grep { $_->{collection_id} == $alpha_id } @$result), 'type filter excludes image collections');
 
+# loosely matched names are bound after the other clauses, so the values must line up with the type clause
+#
+($result, $total) = CXGN::Collection::Search->new({
+    bcs_schema           => $schema,
+    name_list            => ['TestCollection Alpha'],
+    collection_type_list => ['image'],
+})->search();
+
+ok((grep { $_->{collection_id} == $alpha_id } @$result), 'name search combined with collection_type finds the collection');
+
+($result, $total) = CXGN::Collection::Search->new({
+    bcs_schema           => $schema,
+    name_list            => ['TestCollection Alpha'],
+    description_list     => ['alpha image'],
+    creator_username_list => ['janedoe'],
+    collection_type_list => ['image'],
+})->search();
+
+ok((grep { $_->{collection_id} == $alpha_id } @$result), 'name, description and creator search combined with collection_type finds the collection');
+
+# "contains file" search
+#
+$cobj->add_files($alpha_id, [ $fixture_file_id ]);
+
+($result, $total) = CXGN::Collection::Search->new({
+    bcs_schema     => $schema,
+    file_name_list => ['cass_phenotypes'],
+})->search();
+
+ok((grep { $_->{collection_id} == $alpha_id } @$result), 'contains-file search finds the collection holding the file');
+
+($result, $total) = CXGN::Collection::Search->new({
+    bcs_schema     => $schema,
+    file_name_list => ['no_such_file_name'],
+})->search();
+
+ok(!(grep { $_->{collection_id} == $alpha_id } @$result), 'contains-file search does not match other file names');
+
+$cobj->remove_files($alpha_id, [ $fixture_file_id ]);
+
 # CXGN::File::Search filters
 #
 my ($files, $files_total) = CXGN::File::Search->new({ bcs_schema => $schema })->search();
@@ -237,6 +277,41 @@ my $file_row = (grep { $_->{file_id} == $fixture_file_id } @$files)[0];
 ok($file_row, 'file search finds the fixture file');
 is($file_row->{basename}, $fixture_file_basename, 'file search returns the basename');
 is($file_row->{username}, 'johndoe', 'file search returns the uploader');
+
+# create_date is when the file was archived (md_files.create_timestamp), which the
+# dbpatch that added that column filled in from the timestamp in the basename
+is($file_row->{create_date}, '2017-04-21', 'file search create_date is the archive timestamp');
+is_deeply($file_row->{tags}, [], 'untagged file has no tags');
+
+# tags and the archive interval
+#
+$dbh->do("UPDATE metadata.md_files SET tags = 'reviewed,processed' WHERE file_id = ?", undef, $second_file_id);
+
+($files, $files_total) = CXGN::File::Search->new({ bcs_schema => $schema, file_id_list => [ $second_file_id ] })->search();
+is_deeply($files->[0]->{tags}, [ 'processed', 'reviewed' ], 'file search returns the tags, sorted');
+
+($files, $files_total) = CXGN::File::Search->new({ bcs_schema => $schema, tag_list => [ 'processed' ] })->search();
+ok((grep { $_->{file_id} == $second_file_id } @$files), 'tag filter matches a tagged file');
+ok(!(grep { $_->{file_id} == $fixture_file_id } @$files), 'tag filter excludes an untagged file');
+
+($files, $files_total) = CXGN::File::Search->new({ bcs_schema => $schema, tag_list => [ 'PROCESSED', 'reviewed' ] })->search();
+ok((grep { $_->{file_id} == $second_file_id } @$files), 'tag filter matches every listed tag, case insensitively');
+
+($files, $files_total) = CXGN::File::Search->new({ bcs_schema => $schema, tag_list => [ 'process' ] })->search();
+ok(!(grep { $_->{file_id} == $second_file_id } @$files), 'tag filter matches whole tags only');
+
+($files, $files_total) = CXGN::File::Search->new({ bcs_schema => $schema, tag_list => [ 'processed', 'missing' ] })->search();
+ok(!(grep { $_->{file_id} == $second_file_id } @$files), 'tag filter needs all listed tags');
+
+($files, $files_total) = CXGN::File::Search->new({ bcs_schema => $schema, interval => '1 week' })->search();
+ok((grep { $_->{file_id} == $second_file_id } @$files), 'interval filter keeps a file archived this week');
+ok(!(grep { $_->{file_id} == $fixture_file_id } @$files), 'interval filter excludes a file archived in 2017');
+
+($files, $files_total) = CXGN::File::Search->new({ bcs_schema => $schema, interval => 'all time' })->search();
+ok((grep { $_->{file_id} == $fixture_file_id } @$files), 'all time interval does not restrict');
+
+eval { CXGN::File::Search->new({ bcs_schema => $schema, interval => '1 week; drop table x' })->search() };
+like($@, qr/not a valid time interval/, 'an unknown interval is rejected');
 
 ($files, $files_total) = CXGN::File::Search->new({
     bcs_schema    => $schema,
@@ -327,6 +402,42 @@ my (undef, $file_groups) = CXGN::Collection::Search->new({
 })->search_grouped_by_program();
 
 ok(!(grep { $_->{collection_id} == $alpha_id } @{ $file_groups->{standalone} }), 'collection_type filter respected by tree search');
+
+# a collection linked to a trial with a Cyrillic name: the linked project names
+# come from JSON built in the database, and the search must still decode them
+#
+my $cyrillic_trial_name = "\x{0412}\x{0438}\x{043F}\x{0440}\x{043E}\x{0431}\x{0443}\x{0432}\x{0430}\x{043D}\x{043D}\x{044F} 2026";
+my $cyrillic_trial_id = $schema->resultset('Project::Project')->create({
+    name        => $cyrillic_trial_name,
+    description => 'collection search test trial',
+})->project_id();
+my $cyrillic_collection_id = $cobj->create_collection({
+    name            => 'TestCollection CyrillicTrial',
+    sp_person_id    => $sp_person_id,
+    collection_type => 'image',
+});
+push @created_collections, $cyrillic_collection_id;
+$cobj->attach_to_project($cyrillic_collection_id, $cyrillic_trial_id);
+
+my ($cyrillic_result) = eval {
+    CXGN::Collection::Search->new({ bcs_schema => $schema, name_list => ['TestCollection CyrillicTrial'] })->search();
+};
+is($@, '', 'search decodes a linked trial with a Cyrillic name');
+my ($cyrillic_row) = grep { $_->{collection_id} == $cyrillic_collection_id } @{ $cyrillic_result || [] };
+is($cyrillic_row ? $cyrillic_row->{projects}[0]{name} : undef, $cyrillic_trial_name, 'search returns the Cyrillic trial name');
+
+my (undef, $cyrillic_groups) = eval { CXGN::Collection::Search->new({ bcs_schema => $schema })->search_grouped_by_program() };
+is($@, '', 'tree search decodes a linked trial with a Cyrillic name');
+my ($cyrillic_tree_row) = grep { $_->{collection_id} == $cyrillic_collection_id }
+    map { @{ $_->{collections} } }
+    map { ($_, @{ $_->{projects} || [] }) }
+    @{ $cyrillic_groups ? [ @{ $cyrillic_groups->{programs} }, @{ $cyrillic_groups->{no_program} } ] : [] };
+is($cyrillic_tree_row ? $cyrillic_tree_row->{projects}[0]{name} : undef, $cyrillic_trial_name, 'tree search returns the Cyrillic trial name');
+
+$mech->post_ok('http://localhost:3010/ajax/search/collections', [ draw => 1, length => 100, start => 0, name => 'TestCollection CyrillicTrial' ], 'collection search via ajax with a Cyrillic trial');
+$response = decode_json $mech->content;
+ok(!$response->{error}, 'ajax collection search has no error') or diag Dumper $response;
+is(scalar(@{ $response->{data} || [] }), 1, 'ajax collection search returns the collection');
 
 # AJAX create and list
 #
@@ -527,6 +638,15 @@ ok(!$cobj->get_collection($rename_id), 'collection gone after delete');
 
 # AJAX file search
 #
+# the file search needs a login, but is not limited to the user's own files
+my $anonymous_mech = Test::WWW::Mechanize->new;
+$anonymous_mech->post_ok('http://localhost:3010/ajax/search/files', [ draw => 1, length => 100, start => 0 ], 'file search without logging in');
+
+$response = decode_json $anonymous_mech->content;
+
+like($response->{error}, qr/must be logged in/, 'file search refuses anonymous users');
+ok(!$response->{data}, 'file search returns no files to anonymous users');
+
 $mech->post_ok('http://localhost:3010/ajax/search/files', [ draw => 1, length => 100, start => 0 ], 'file search via ajax');
 
 $response = decode_json $mech->content;
@@ -552,6 +672,40 @@ $response = decode_json $mech->content;
 
 is($response->{recordsTotal}, 1, 'file_name and file_type together find only the fixture file');
 like($response->{data}[0][0], qr/\Q$fixture_file_basename\E/, 'file_name and file_type together return the fixture file');
+is($response->{data}[0][4], '2017-04-21', 'the uploaded column is the archive date');
+is($response->{data}[0][5], '', 'the tags column is empty for an untagged file');
+
+$mech->post_ok('http://localhost:3010/ajax/search/files', [ draw => 4, length => 100, start => 0, file_tag => 'processed', file_interval => '1 week' ], 'file search with file_tag and file_interval');
+
+$response = decode_json $mech->content;
+
+$row = (grep { $_->[0] =~ /collection_test_file/ } @{ $response->{data} })[0];
+ok($row, 'file_tag and file_interval find the tagged test file');
+is($row->[5], 'processed, reviewed', 'tags are the last column');
+ok(!(grep { $_->[0] =~ /cass_phenotypes/ } @{ $response->{data} }), 'file_tag and file_interval exclude the fixture file');
+
+$mech->post_ok('http://localhost:3010/ajax/search/files', [ draw => 5, length => 100, start => 0, file_interval => 'forever' ], 'file search with an unknown interval');
+
+$response = decode_json $mech->content;
+
+like($response->{error}, qr/not a valid time interval/, 'an unknown interval is an error');
+
+# storing images into a collection: the collection is checked before any job is submitted,
+# since the store script runs without a user and this is its only permission check
+#
+$mech->post_ok('http://localhost:3010/ajax/image/store_images', [ archived_file_ids => $fixture_file_id, image_type => 'images', upload_collection_id => $file_collection_id ], 'store images into a file collection');
+
+$response = decode_json $mech->content;
+
+like($response->{error}, qr/is a file collection/, 'images cannot be stored into a file collection');
+ok(!$response->{job_id}, 'no upload job is submitted for a file collection');
+
+$mech->post_ok('http://localhost:3010/ajax/image/store_images', [ archived_file_ids => $fixture_file_id, image_type => 'images', upload_collection_id => 999999999 ], 'store images into a missing collection');
+
+$response = decode_json $mech->content;
+
+like($response->{error}, qr/was not found/, 'images cannot be stored into a missing collection');
+ok(!$response->{job_id}, 'no upload job is submitted for a missing collection');
 
 # AJAX collection search
 #
@@ -701,6 +855,8 @@ foreach my $cid (grep { defined } @created_collections) {
     $dbh->do("DELETE FROM metadata.md_collection_file WHERE collection_id = ?", undef, $cid);
     $dbh->do("DELETE FROM metadata.md_collection WHERE collection_id = ?", undef, $cid);
 }
+
+$schema->resultset('Project::Project')->find($cyrillic_trial_id)->delete();
 
 $f->clean_up_db();
 
