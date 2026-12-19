@@ -14,7 +14,7 @@ BEGIN {
 use solGS::JobSubmission;
 
 # A job that reports it is running for the first two looks, then ended.
-package FakeJob {
+package FakeJob {    ## no critic (Modules::RequireFilenameMatchesPackage)
     our @events;
     my $count = 0;
 
