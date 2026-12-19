@@ -433,6 +433,10 @@ sub _apply_observation_unit_updates {
     my %set_by_change = ( germplasm => {}, replicate => {}, check => {} );
 
     my %stock_type_of;
+    my %new_plot_numbers;  # plot id => the plot number sent, when it is not the stored one
+    my %layout_units;      # units whose number or position in the trial layout this request sets
+    my %accession_change;  # trial id => CXGN::Trial::AccessionChange, to find the plants, subplots and tissue samples of plots
+    my $copy_h = $schema->storage->dbh->prepare("UPDATE stockprop SET value = ? WHERE stock_id = ANY(?) AND type_id = ?");
     foreach my $params (@$data) {
         my $id = $params->{observationUnitDbId};
         my $position = $params->{observationUnitPosition};
@@ -596,9 +600,16 @@ sub _apply_observation_unit_updates {
             }
         }
 
+        # the stored plot number, block and replicate of a plot, to see what this request changes
+        my %old_value = $stock_type == $plot_cvterm_id ? (map { $_->type_id => $_->value } $schema->resultset("Stock::Stockprop")->search({ stock_id => $observation_unit_db_id,
+            type_id => [ map { $_->cvterm_id } $plot_number_cvterm, $block_number_cvterm, $rep_number_cvterm ] })->all) : ();
+
         #update stockprops
         if ($level_number){
-            if ($level_name eq 'plot'){ $schema->resultset("Stock::Stockprop")->update_or_create({ type_id=>$plot_number_cvterm->cvterm_id, stock_id=>$observation_unit_db_id, rank=>0, value=>$level_number }, { key=>'stockprop_c1' }); }
+            if ($level_name eq 'plot'){
+                $new_plot_numbers{$observation_unit_db_id} = $level_number if $stock_type == $plot_cvterm_id && ($old_value{$plot_number_cvterm->cvterm_id} // '') ne $level_number;
+                $schema->resultset("Stock::Stockprop")->update_or_create({ type_id=>$plot_number_cvterm->cvterm_id, stock_id=>$observation_unit_db_id, rank=>0, value=>$level_number }, { key=>'stockprop_c1' });
+            }
             if ($level_name eq 'plant'){ $schema->resultset("Stock::Stockprop")->update_or_create({ type_id=>$plant_number_cvterm->cvterm_id, stock_id=>$observation_unit_db_id, rank=>0, value=>$level_number }, { key=>'stockprop_c1' }); }
         }
         if ($block_number){ $schema->resultset("Stock::Stockprop")->update_or_create({ type_id=>$block_number_cvterm->cvterm_id, stock_id=>$observation_unit_db_id, rank=>0, value=>$block_number },{ key=>'stockprop_c1' }); }
@@ -609,6 +620,19 @@ sub _apply_observation_unit_updates {
         if ($range_number){ $schema->resultset("Stock::Stockprop")->update_or_create({ type_id=>$range_number_cvterm->cvterm_id, stock_id=>$observation_unit_db_id, rank=>0, value=>$range_number },{ key=>'stockprop_c1' }); }
         if ($row_number){ $schema->resultset("Stock::Stockprop")->update_or_create({ type_id=>$row_number_cvterm->cvterm_id, stock_id=>$observation_unit_db_id, rank=>0, value=>$row_number },{ key=>'stockprop_c1' }); }
         if ($col_number){ $schema->resultset("Stock::Stockprop")->update_or_create({ type_id=>$col_number_cvterm->cvterm_id, stock_id=>$observation_unit_db_id, rank=>0, value=>$col_number },{ key=>'stockprop_c1' }); }
+        $layout_units{$observation_unit_db_id} = 1 if $level_number || $geo_coordinates || $block_number || $is_a_control || $rep_number || $range_number || $row_number || $col_number;
+
+        # the plants, subplots and tissue samples of a plot have a copy of its plot number, block and replicate
+        my %sent = ( $plot_number_cvterm->cvterm_id => $level_name eq 'plot' ? $level_number : undef, $block_number_cvterm->cvterm_id => $block_number,
+            $rep_number_cvterm->cvterm_id => $set_by_change{replicate}->{$observation_unit_db_id} ? undef : $rep_number );
+        my @changed = grep { $sent{$_} && ($old_value{$_} // '') ne $sent{$_} } ($stock_type == $plot_cvterm_id ? keys %sent : ());
+        my $trial_id = @changed ? CXGN::Trial::AccessionChange->field_trial_of_plot($schema, $observation_unit_db_id) : undef;
+        if ($trial_id) {
+            my $children = ($accession_change{$trial_id} //= CXGN::Trial::AccessionChange->new({ schema => $schema, trial_id => $trial_id }))->_children([ $observation_unit_db_id ]);
+            my @child_ids = map { $_->{stock_id} } @{ $children->{$observation_unit_db_id}->{in_trial} || [] };
+            if (@child_ids) { $copy_h->execute($sent{$_}, \@child_ids, $_) for @changed; }
+            $refresh->{$trial_id} ||= 'phenotypes';
+        }
         if (%additional_info){ $schema->resultset("Stock::Stockprop")->update_or_create({ type_id=>$additional_info_cvterm->cvterm_id, stock_id=>$observation_unit_db_id, rank=>0, value=>encode_json \%additional_info },{ key=>'stockprop_c1' }); }
 
         #store/update external references
@@ -622,6 +646,31 @@ sub _apply_observation_unit_updates {
             });
             my $reference_result = $references->store();
         }
+    }
+
+    # The trial layout is keyed by plot number, so a plot number used by two plots of a trial drops
+    # one of them from the layout. Checked after all updates, so plots of a request can swap numbers.
+    my $field_layout_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'field_layout', 'experiment_type')->cvterm_id();
+    my $same_number = $schema->storage->dbh->prepare("SELECT other.uniquename FROM stockprop
+        JOIN stock other ON other.stock_id = stockprop.stock_id AND other.type_id = ?
+        JOIN nd_experiment_stock nes ON nes.stock_id = other.stock_id
+        JOIN nd_experiment ne ON ne.nd_experiment_id = nes.nd_experiment_id AND ne.type_id = ?
+        JOIN nd_experiment_project nep ON nep.nd_experiment_id = ne.nd_experiment_id AND nep.project_id = ?
+        WHERE stockprop.type_id = ? AND stockprop.value = ? AND other.stock_id <> ? LIMIT 1");
+    foreach my $plot_id (sort { $a <=> $b } keys %new_plot_numbers) {
+        my $trial_id = CXGN::Trial::AccessionChange->field_trial_of_plot($schema, $plot_id) or next;
+        $same_number->execute($plot_cvterm_id, $field_layout_cvterm_id, $trial_id, $plot_number_cvterm->cvterm_id, $new_plot_numbers{$plot_id}, $plot_id);
+        my ($other_plot) = $same_number->fetchrow_array();
+        $same_number->finish();
+        if ($other_plot) {
+            return CXGN::BrAPI::JSONResponse->return_error($self->status, "Plot number '$new_plot_numbers{$plot_id}' already exists in the database for that study (plot $other_plot). Plot number must be unique.", 422);
+        }
+    }
+
+    # The layout positions and numbers sent are in the cached layout of the trial
+    my %trials = map { (CXGN::Trial::AccessionChange->field_trial_of_plot($schema, $_) // 0) => 1 } keys %layout_units;
+    foreach my $trial_id (sort { $a <=> $b } grep { $_ } keys %trials) {
+        CXGN::Trial::TrialLayout->new({ schema => $schema, trial_id => $trial_id, experiment_type => 'field_layout' })->generate_and_cache_layout();
     }
 
     return;
