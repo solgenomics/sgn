@@ -940,7 +940,7 @@ sub download_pedigree_action : Path('/breeders/download_pedigree_action') {
         @accession_ids = split(',',$id_string);
         $source_description = "Pedigrees of provided Accession IDs: $id_string";
     }
-    elsif ($input_format eq 'list_id') {        #get accession names from list and tranform them to ids
+    elsif ($input_format eq 'list_id') {        #get accession names from list and transform them to ids
         my $accession_list_id = $c->req->param("pedigree_accession_list_list_select");
         my $accession_data = SGN::Controller::AJAX::List->retrieve_list($c, $accession_list_id);
         my @accession_list = map { $_->[1] } @$accession_data;
@@ -1172,7 +1172,7 @@ sub download_gbs_action : Path('/breeders/download_gbs_action') {
         }
     }
 
-    elsif ($format eq 'list_id') {        #get accession names from list and tranform them to ids
+    elsif ($format eq 'list_id') {        #get accession names from list and transform them to ids
         my $accession_list_id = $c->req->param("genotype_accession_list_list_select");
         $protocol_id = $c->req->param("genotyping_protocol_select");
 
