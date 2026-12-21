@@ -280,9 +280,7 @@ sub create_cross_wishlist_submit_POST : Args(0) {
     my $cross_wihlist_ona_id;
     my $germplasm_info_ona_id;
 
-    # LWP verifies the server's certificate and host name by default: the
-    # credentials below must only go to the real api.ona.io
-    my $ua = LWP::UserAgent->new();
+    my $ua = LWP::UserAgent->new();   # verify the TLS certificate (default)
     $ua->credentials( 'api.ona.io:443', 'DJANGO', $c->config->{odk_crossing_data_service_username}, $c->config->{odk_crossing_data_service_password} );
     my $login_resp = $ua->get("https://api.ona.io/api/v1/user.json");
     die "Login failed: " . $login_resp->status_line . "\n" . $login_resp->decoded_content
