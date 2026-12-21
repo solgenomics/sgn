@@ -2,6 +2,8 @@ package CXGN::Trial::ParseUpload;
 
 use Moose;
 use Data::Dumper;
+use POSIX qw(isfinite);
+use Scalar::Util qw(looks_like_number);
 use MooseX::FollowPBP;
 use Moose::Util::TypeConstraints;
 
@@ -157,6 +159,18 @@ sub parse {
 	my $errors = $self->get_parse_errors();
   print STDERR "\nError parsing trial file: ".$self->get_filename()."\nError:".Dumper($errors)."\n";
   return;
+}
+
+=head2 valid_seed_weight($grams)
+
+An optional seed weight may include a fraction of a gram in either trial layout.
+
+=cut
+
+sub valid_seed_weight {
+    my ($self, $grams) = @_;
+    return 1 if !defined($grams) || $grams eq '';
+    return looks_like_number($grams) && isfinite(0 + $grams) && $grams >= 0;
 }
 
 # Splits a trait or treatment cell into its value and optional collection timestamp.
