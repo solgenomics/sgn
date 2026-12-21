@@ -231,6 +231,9 @@ font_styles = {
 
 var add_fields = {}; // retrieved when data source is selected
 var num_units = 0; // updated when data source is selected
+var dataSourceRequest;
+var sourceSelectionVersion = 0;
+var fieldsSelectionVersion = 0;
 
 resizer_behaviour = d3.behavior.drag().on(
     "drag",
@@ -337,6 +340,11 @@ $(document).ready(function($) {
     });
 
     $(document).on("change", "#source_select", function() {
+        var sourceVersion = ++sourceSelectionVersion;
+        ++fieldsSelectionVersion;
+        jQuery('#select_datasource_button').prop('disabled', true);
+        jQuery('#label_designer_data_level_select_div').empty();
+        jQuery('#selected_data_level').text('');
 
         var name = jQuery('#source_select :selected').text();
         jQuery('#selected_data_source').text(name);
@@ -349,14 +357,8 @@ $(document).ready(function($) {
             jQuery.ajax({
                 url: '/ajax/breeders/trial/'+this.value+'/has_data_levels',
                 method: 'GET',
-                beforeSend: function() {
-                    disable_ui();
-                },
-                complete: function() {
-                    enable_ui();
-                    jQuery('#page_format').focus();
-                },
                 success: function(response) {
+                    if (sourceVersion !== sourceSelectionVersion) { return; }
                     var html = '<select class="form-control" id="label_designer_data_level" ><option value="" selected>Select a Level</option><option value="plots">Plot</option>';
                     if(response.has_plants){
                         html = html + '<option value="plants">Plant</option>';
@@ -372,7 +374,10 @@ $(document).ready(function($) {
                     jQuery("#label_designer_data_level").focus();
                 },
                 error: function(response) {
-                    alert('There was a problem checking the data levels available for your field trial. Please contact us.');
+                    if (sourceVersion !== sourceSelectionVersion) { return; }
+                    jQuery('#source_select').val('');
+                    jQuery('#selected_data_source').text('');
+                    alert('There was a problem checking the data levels available for your field trial. Please select the source again.');
                 }
             });
         } else if (data_type == 'Genotyping Plates') {
@@ -394,14 +399,8 @@ $(document).ready(function($) {
             jQuery.ajax({
                 url: '/list/exists',
                 data: { 'name': name },
-                beforeSend: function() {
-                    disable_ui();
-                },
-                complete: function() {
-                    enable_ui();
-                    jQuery('#page_format').focus();
-                },
                 success: function(response) {
+                    if (sourceVersion !== sourceSelectionVersion) { return; }
                     if ( response.list_type === 'trials' ) {
                         html += '<option value="plots">Plot Details</option>';
                     } else if (response.list_type == 'plots') {
@@ -438,7 +437,10 @@ $(document).ready(function($) {
                     jQuery("#label_designer_data_level").focus();
                 },
                 error: function(response) {
-                    alert('There was a problem checking the data levels available for your field trial. Please contact us.');
+                    if (sourceVersion !== sourceSelectionVersion) { return; }
+                    jQuery('#source_select').val('');
+                    jQuery('#selected_data_source').text('');
+                    alert('There was a problem checking the data levels available for your list. Please select the source again.');
                 }
             });
         }
@@ -451,8 +453,11 @@ $(document).ready(function($) {
         var name = jQuery('#label_designer_data_level :selected').text();
         jQuery('#selected_data_level').text(name);
 
-        if (this.value) { jQuery('#select_datasource_button').prop('disabled', false); }
-        updateFields(data_type, source_id, this.value);
+        var fieldsVersion = ++fieldsSelectionVersion;
+        jQuery('#select_datasource_button').prop('disabled', true);
+        if (this.value && source_id && data_type) {
+            updateFields(data_type, source_id, this.value, fieldsVersion);
+        }
     });
 
     jQuery(document).on('change', 'input[type=radio][name=optradio]', function(){
@@ -618,7 +623,7 @@ $(document).ready(function($) {
             downloadLabels(design, download_type);
         } else if (label_count >= 1000) {
             //show warning with editable inputs for start and end
-            var message = "You are trying to download "+label_count+ " labels ("+label_count+" "+jQuery('#label_designer_data_level :selected').text()+" x "+design.copies_per_plot+" copy(ies) each). Downloading this many at a time may result in slow speeds. Please use the input boxes below to control how many are downloaded at a time.";
+            var message = "You are trying to download "+label_count+ " labels ("+label_count+" "+jQuery('#label_designer_data_level :selected').text()+" x "+design.copies_per_plot+" copy(ies) each). Downloading this many at a time may result in slow speeds. Please use the input boxes below to control how many are downloaded at a time: for example 1 to 1000, then 1001 to 2000.";
             $("#batch_download_message").text(message);
             $("#d3-batch-download-submit").val(download_type);
             $('#batchDownloadModal').modal('show');
@@ -764,6 +769,9 @@ function downloadLabels (design, download_type) {
             } else {
                 console.log("Got file "+response.filename);
                 enable_ui();
+                if (response.warnings && response.warnings.length) {
+                    alert("The labels were made, with these problems:\n\n" + response.warnings.join("\n\n"));
+                }
                 window.location.href = "/download/" + response.filename;
             }
         },
@@ -774,7 +782,7 @@ function downloadLabels (design, download_type) {
     });
 }
 
-function updateFields(data_type, source_id, data_level){
+function updateFields(data_type, source_id, data_level, fieldsVersion){
 
     //console.log("running update fields");
     if (data_type.match(/List/)) {
@@ -790,17 +798,12 @@ function updateFields(data_type, source_id, data_level){
             source_id: source_id,
             data_level: data_level
         },
-        beforeSend: function() {
-            disable_ui();
-        },
-        complete: function() {
-            enable_ui();
-            jQuery('#page_format').focus();
-        },
         success: function(response) {
+            if (fieldsVersion !== fieldsSelectionVersion) { return; }
             if (response.error) {
-                alert("An error occurred while retrieving the design elements of this trial: " + JSON.stringify(response.error));
-                getDataSourceSelect();
+                jQuery('#label_designer_data_level').val('');
+                jQuery('#selected_data_level').text('');
+                alert("An error occurred while retrieving the design elements: " + JSON.stringify(response.error) + ". Please select the level again.");
             } else {
                 add_fields = response.fields;
 
@@ -812,6 +815,7 @@ function updateFields(data_type, source_id, data_level){
                 createAdders(add_fields);
                 initializeCustomModal(add_fields);
                 showLoadOption();
+                jQuery('#select_datasource_button').prop('disabled', false);
 
                 if ( d3.select("#page_format").node().value && d3.select("#page_format").node().value != 'Select a page format') {
                     switchPageDependentOptions( d3.select("#page_format").node().value );
@@ -827,7 +831,10 @@ function updateFields(data_type, source_id, data_level){
             }
         },
         error: function(request, status, err) {
-            alert("Unable to retrieve design elements of this trial. Please confirm this trial has a design, or try again with a different trial. Please contact us!");
+            if (fieldsVersion !== fieldsSelectionVersion) { return; }
+            jQuery('#label_designer_data_level').val('');
+            jQuery('#selected_data_level').text('');
+            alert("Unable to retrieve design elements. Please select the level again or choose a different source.");
         }
     });
 }
@@ -1097,40 +1104,42 @@ function doSnap(state, selection) {
 function getDataSourceSelect() {
     const sourceTypeFromUrl = getURLParameter("source_type");
 
+    jQuery(document).on("change.labelDesigner", "#source_type_select", updateDataSourceSelect);
     get_select_box('label_data_source_types', 'data_source_type', {
         name: 'source_type_select',
         id: 'source_type_select',
         default: 'Select a type of data source for the labels',
-        live_search: 0,
-        after_load: function () {
-            if (sourceTypeFromUrl) {
-                jQuery('#source_type_select').val(sourceTypeFromUrl);
-            }
+        live_search: 0
+    }).done(function () {
+        if (sourceTypeFromUrl) {
+            jQuery('#source_type_select').val(sourceTypeFromUrl);
         }
+        updateDataSourceSelect();
     });
-    console.log(sourceTypeFromUrl);
-    
-    updateDataSourceSelect();
-    jQuery(document).off("change").on("change", "#source_type_select", updateDataSourceSelect);
 }
 
 function updateDataSourceSelect() {
+    ++sourceSelectionVersion;
+    ++fieldsSelectionVersion;
+    jQuery('#select_datasource_button').prop('disabled', true);
+    jQuery('#label_designer_data_level_select_div').empty();
+    jQuery('#selected_data_source, #selected_data_level').text('');
     const sourceIdFromUrl = getURLParameter("source_id");
 
-    get_select_box('label_data_sources', 'data_source',
-        {
-            name: 'source_select',
-            id: 'source_select',
-            default: 'Select a data source for the labels',
-            live_search: 1,
-            type: jQuery("#source_type_select option:selected").val(),
-            after_load: function () {
-                if (sourceIdFromUrl) {
-                    jQuery("#source_select").val(sourceIdFromUrl).trigger("change");
-                }
-            }
+    if (dataSourceRequest) {
+        dataSourceRequest.abort();
+    }
+    dataSourceRequest = get_select_box('label_data_sources', 'data_source', {
+        name: 'source_select',
+        id: 'source_select',
+        default: 'Select a data source for the labels',
+        live_search: 1,
+        type: jQuery("#source_type_select option:selected").val()
+    }).done(function () {
+        if (sourceIdFromUrl) {
+            jQuery("#source_select").val(sourceIdFromUrl).trigger("change");
         }
-    );
+    });
 }
 
 function getURLParameter(name) {
@@ -1338,8 +1347,26 @@ function addToLabel(field, text, type, size, font, x, y, width, height) {
             } else {
                 new_element.call(selectable, true);
             }
+            // The preview shows the longest value of the field. When that value is
+            // empty, or holds characters Code128 cannot encode, preview the field
+            // name instead so the element can still be placed.
+            var preview_text = text;
+            if (type == "Code128" && /[^\x00-\x7F]/.test(text || "")) {
+                alert("\"" + text + "\" cannot be put in a Code128 barcode: Code128 can only hold plain ASCII characters (no accents or non-Latin letters). Labels with such values will have this barcode left blank. Use a QR code for this field instead.");
+                preview_text = "";
+            }
+            if (!preview_text || !/\S/.test(preview_text)) {
+                preview_text = String(field || "").replace(/[^\x00-\x7F]/g, "");
+                if (!/\S/.test(preview_text)) { preview_text = "barcode"; }
+            }
+            var preview_url = "/tools/label_designer/preview?content=" + encodeURIComponent(preview_text) + "&type=" + encodeURIComponent(type) + "&size=" + encodeURIComponent(size);
             var img = new Image();
-            img.src = "/tools/label_designer/preview?content=" + encodeURIComponent(text) + "&type=" + encodeURIComponent(type) + "&size=" + encodeURIComponent(size);
+            img.onerror = function() {
+                new_element.remove();
+                enable_ui();
+                alert("The " + type + " barcode preview for \"" + preview_text + "\" could not be made, so the element was not added.");
+            };
+            img.src = preview_url;
             img.onload = function() {
                 var element_width = width || this.width;
                 var element_height = height || this.height;
@@ -1358,7 +1385,7 @@ function addToLabel(field, text, type, size, font, x, y, width, height) {
                     "type": type,
                     "width": element_width,
                     "height": element_height,
-                    "href": "/tools/label_designer/preview?content=" + encodeURIComponent(text) + "&type=" + encodeURIComponent(type) + "&size=" + encodeURIComponent(size),
+                    "href": preview_url,
                 });
                 enable_ui();
             }

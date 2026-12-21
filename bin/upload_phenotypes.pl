@@ -216,7 +216,11 @@ sub upload_phenotypes {
         date => $time->ymd()."_".$time->hms()
     };
 
-    my $parsed_file = $parser->parse($validate_type, $file_path, $timestamps_included, $data_level, $chado_schema, $image_zipfile_path, $sp_person_id, $context, undef);
+    # The associated-image parser imports photos when given the ZIP. Verify still
+    # needs the archive for validation above and for the subsequent Store job.
+    my $parse_zip = $mode eq 'verify' && $validate_type eq 'phenotype spreadsheet associated_images'
+        ? undef : $image_zipfile_path;
+    my $parsed_file = $parser->parse($validate_type, $file_path, $timestamps_included, $data_level, $chado_schema, $parse_zip, $sp_person_id, $context, undef);
     if (!$parsed_file) {
         die "Error parsing file $display_filename.\n";
     }

@@ -38,13 +38,11 @@ sub gebvs_data :Path('/solgs/trait/gebvs/data') Args(0) {
     $c->controller('solGS::Trait')->get_trait_details($c, $trait_id);
 
     my $gebvs_file;
-    my $page = $c->req->referer();
-
     my $training_pop_id = $c->stash->{training_pop_id};
     my $selection_pop_id = $c->stash->{selection_pop_id};
 
     my $type;
-    if ($page =~ /solgs\/selection\//) {
+    if ($selection_pop_id) {
         $type = 'selection';
         $c->controller('solGS::Files')->rrblup_selection_gebvs_file($c, $training_pop_id, $selection_pop_id, $trait_id);
         $gebvs_file = $c->stash->{rrblup_selection_gebvs_file};
@@ -96,7 +94,7 @@ sub combine_gebvs_jobs_args {
     my $gebvs_files = $c->stash->{gebv_files_of_valid_traits};
 
     if (!-s $gebvs_files) {
-           $gebvs_files = $c->stash->{gebv_files_of_traits};
+        $gebvs_files = $c->stash->{gebv_files_of_traits};
     }
 
     my $index_file  = $c->stash->{selection_index_file};
@@ -131,7 +129,12 @@ sub combined_gebvs_file_id {
     my $training_pop_id    = $c->stash->{training_pop_id};
     my $traits_code = $c->stash->{training_traits_code};
 
-    my $file_id  =  $selection_pop_id ? "${training_pop_id}-${selection_pop_id}-${traits_code}"  :  "${training_pop_id}-${traits_code}";
+    my $file_id;
+    if ($selection_pop_id) {
+        $file_id = "${training_pop_id}-${selection_pop_id}-${traits_code}";
+    } else {
+        $file_id = "${training_pop_id}-${traits_code}";
+    }
 
     return $file_id;
 
@@ -145,10 +148,10 @@ sub combined_gebvs_file {
     my $cache_dir = $c->controller('solGS::Files')->solgs_cache_dir($c);
 
     my $cache_data = {
-           key => "combined_gebvs_${identifier}",
-           file      => "combined_gebvs_${identifier}" . '.txt',
-           stash_key => 'combined_gebvs_file',
-           cache_dir => $cache_dir
+        key => "combined_gebvs_${identifier}",
+        file      => "combined_gebvs_${identifier}" . '.txt',
+        stash_key => 'combined_gebvs_file',
+        cache_dir => $cache_dir
     };
 
     $c->controller('solGS::Files')->cache_file($c, $cache_data);
@@ -164,9 +167,8 @@ sub combine_gebvs_jobs {
     $c->controller('solGS::AsyncJob')->get_cluster_r_job_args($c);
     my $jobs  = $c->stash->{cluster_r_job_args};
 
-    if (reftype $jobs ne 'ARRAY')
-    {
-    $jobs = [$jobs];
+    if (reftype $jobs ne 'ARRAY') {
+        $jobs = [$jobs];
     }
 
     $c->stash->{combine_gebvs_jobs} = $jobs;
@@ -295,7 +297,7 @@ sub get_traits_selection_list {
 sub create_traits_selection_id {
     my ($self, $traits_ids) = @_;
 
-    if ($traits_ids) {
+    if ($traits_ids && @$traits_ids) {
         return  crc32(join(',', sort(uniq(@$traits_ids))));
     } else {
         return 0;
@@ -398,7 +400,6 @@ sub begin : Private {
     $c->controller('solGS::Files')->get_solgs_dirs($c);
 
 }
-
 
 
 ####
