@@ -15,6 +15,9 @@
  *   Data sources map, stations and the comparison of the rain sources
  *   Concepts     how GDD, ET0, water balance, stages and maize RM are calculated
  * Temperatures are kept in °C; the °C / °F switch changes only what is shown.
+ * Quality checks: the server removes impossible values and values outside the quality limits of
+ * the location (sgn.conf, curator override in Data sources); the page adds the check against the
+ * nearby rain gauges (modules/weather_qc.js). Removed values are missing, never 0, and listed.
  * Only observations of real stations are used (no model, no forecast).
  * Calculations: modules/weather_breeding.js; charts: modules/weather_charts.js.
  *
@@ -27,6 +30,7 @@ import '../legacy/leaflet.js';
 import { CROPS, DEFAULTS, maturityGdd, num, addDays, daysBetween, median, seasonDays, summarize, cropStages, stressDays, verdicts, covariates, covariateColumns, RM_STEPS, rmToGddF, rmSeason, rmDates, rmZone, rmBand, daysBand,
     UNITS, isF, tUnit, ddUnit, toT, toDD, toCelsius, fmtT, fmtTh, inUnit, rmReasonText } from '../modules/weather_breeding.js';
 import { chartXY as chartXYBase, stressStrip as stressStripBase, catBars as catBarsBase } from '../modules/weather_charts.js';
+import { VAR_LABEL, qcValue, qcReason, mergeQc, dryCheck } from '../modules/weather_qc.js';
 
 let $;
 const API = '/ajax/weather';
@@ -229,7 +233,7 @@ function selectLocation(id) {
         network: l.station.temp_network, id: l.station.temp_station_id, name: l.station.temp_name, lat: l.station.temp_lat,
         lon: l.station.temp_lon, elev: l.station.temp_elev, distance_km: l.station.temp_distance_km, ready: 1,
     } : null;
-    S.compare = null;
+    S.compare = null; S.qc = null;
     S.autoPicked = false; S.skipped = []; S.silent = {}; S.localStations = [];
     if (S.station && ((!isTempNet(S.station.network) && S.station.network !== 'local') || l.station.rain_only)) S.station.rain_only = 1;
     // the stations used for this location earlier in this session (chosen or suggested, maybe not saved)
@@ -363,6 +367,9 @@ function findStations() {
     tick();
     findTimer = setInterval(tick, 1000);
     const secs = () => Math.max(1, Math.round((Date.now() - t0) / 1000));
+    // the check of the rain against the nearby gauges waits for the list of stations
+    let found;
+    S.found = new Promise(res => { found = res; });
     call('GET', API + '/nearby', { location_id: S.loc.id, range: S.range, unit: S.unit }).then(r => {
         if (seq !== S.seq || run !== findRun) return;
         const list = r.stations || [];
@@ -417,6 +424,7 @@ function findStations() {
         $('#wx_station_table').html(alertHtml('danger', esc(e.message)));
     }).finally(() => {
         if (run === findRun) $('#wx_step1').removeClass('on');
+        found();
     });
 }
 
@@ -744,7 +752,7 @@ function showTab(tab) {
     if (tab === 'trials') loadTrialsTab();
     if (tab === 'years') renderYearsIntro();
     if (tab === 'locations') renderLocationsTab();
-    if (tab === 'sources') loadCompare();
+    if (tab === 'sources') { loadCompare(); loadQcLimits(); }
 }
 
 // ---------------------------------------------------------------- step 3: season
@@ -810,7 +818,8 @@ function getDaily(st, start, end, locId, tries) {
     });
 }
 function fetchDaily(st, start, end, locId) {
-    const key = [stationKey(st), start, end].join('|');
+    // per location: the quality limits of the location are applied by the server
+    const key = [stationKey(st), start, end, locId || S.loc.id].join('|');
     if (!S.cache[key]) {
         if (st.network === 'synop') {
             S.cache[key] = synopQueue.then(() => getDaily(st, start, end, locId));
@@ -835,15 +844,49 @@ function mergeDaily(rain, temp, tst) {
         return Object.assign({}, r, {
             tmax: t.tmax, tmin: t.tmin, tmean: t.tmean, rh: t.rh, radiation: t.radiation, et0: t.et0, et0_method: t.et0_method,
             wind_mean: t.wind_mean, gust_max: t.gust_max, temp_complete: t.complete,
+            qc: (r.qc || []).filter(i => i.var === 'rain').concat((t.qc || []).filter(i => i.var !== 'rain')),
         });
     });
-    return Object.assign({}, rain, { days, temp_source: temp.source, temp_station: tst, stale: rain.stale || temp.stale });
+    return Object.assign({}, rain, { days, temp_source: temp.source, temp_station: tst, stale: rain.stale || temp.stale, qc: mergeQc(rain.qc, temp.qc) });
+}
+
+// gauges near a rain gauge for the check against the neighbours: at most 2 within 50 km that give
+// mm and keep a long history (not SYNOP, airports or CEMADEN), only among the stations found for
+// the current location
+const NB_KM = 50;
+function rainNeighbours(st, locId) {
+    if (!st || (locId && S.loc && String(locId) !== String(S.loc.id)) || num(st.lat) === null) return [];
+    return S.stations.filter(s => measuresRain(s) && stationKey(s) !== stationKey(st) && !['synop', 'airport', 'cemaden'].includes(s.network) && num(s.lat) !== null)
+        .map(s => ({ s, km: kmBetween(Number(st.lat), Number(st.lon), Number(s.lat), Number(s.lon)) }))
+        .filter(x => x.km <= NB_KM).sort((a, b) => a.km - b.km).slice(0, 2).map(x => x.s);
+}
+
+// 0 mm for weeks while the neighbours measured rain: those days become missing (r is not changed)
+function withDryCheck(r, st, start, end, locId) {
+    const minDays = r && r.qc && r.qc.dry_days;
+    if (!r || !r.rain_reported || !minDays || daysBetween(start, end) < minDays) return Promise.resolve(r);
+    const late = new Promise(res => setTimeout(() => res('late'), 25000));
+    let nbs = [];
+    const reads = (S.found || Promise.resolve()).then(() => {
+        nbs = rainNeighbours(st, locId);
+        return Promise.all(nbs.map(n => fetchDaily(n, start, end, locId).then(x => (x && x.rain_reported ? x.days || [] : null)).catch(() => null)));
+    });
+    return Promise.race([reads, late]).then(lists => {
+        if (lists !== 'late' && !nbs.length) return Object.assign({}, r, { qc: Object.assign({}, r.qc, { dry: 'no_neighbours' }) });
+        if (lists === 'late') return Object.assign({}, r, { qc: Object.assign({}, r.qc, { dry: 'late' }) });
+        const ok = lists.filter(Boolean);
+        if (!ok.length) return Object.assign({}, r, { qc: Object.assign({}, r.qc, { dry: 'no_neighbours' }) });
+        const res = dryCheck(r.days || [], ok, minDays);
+        const items = (r.qc.items || []).concat(res.items).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+        return Object.assign({}, r, { days: res.days, qc: Object.assign({}, r.qc, { items, suspect: (r.qc.suspect || 0) + res.items.length,
+            dry: 'checked', dry_with: nbs.filter((n, i) => lists[i]).map(stationLabel) }) });
+    });
 }
 
 // the observations of a rain station (+ its temperature station) for a period
 function fetchPair(st, tst, start, end, locId) {
     const t = st.rain_only ? tst : null;
-    return Promise.all([fetchDaily(st, start, end, locId), t ? fetchDaily(t, start, end, locId).catch(e => ({ error: e.message })) : null])
+    return Promise.all([fetchDaily(st, start, end, locId).then(r => withDryCheck(r, st, start, end, locId)), t ? fetchDaily(t, start, end, locId).catch(e => ({ error: e.message })) : null])
         .then(([r, tr]) => (tr && !tr.error ? mergeDaily(r, tr, t) : Object.assign({}, r, tr && tr.error ? { temp_error: tr.error } : {})));
 }
 
@@ -1006,6 +1049,7 @@ function renderSeason() {
         x.coverage < 0.8 ? '<span class="glyphicon glyphicon-warning-sign" style="color:#b45309"></span>Only ' + Math.round(100 * x.coverage) + '% of the days were observed' + (r.history_hours ? ' (CEMADEN keeps only the last ' + r.history_hours / 24 + ' days)' : '') + ': totals are lower than the real ones.' : '',
         r.rain_only && !x.hasTemp ? '<span class="glyphicon glyphicon-info-sign"></span>This is a rain gauge: choose a station for temperature and ET0 in step 2.' + (r.temp_error ? ' (' + esc(r.temp_error) + ')' : '') : '',
         r.stale ? '<span class="glyphicon glyphicon-warning-sign" style="color:#b45309"></span>A weather service did not answer: the last copy read earlier is shown.' : '',
+        qcNote(r),
     ].filter(Boolean).map(n => '<p class="wx-note">' + n + '</p>').join('');
 
     $('#wx_season').html(findings + stageTable + (S.crop === 'maize' ? rmCard(A) : '') + charts
@@ -1013,6 +1057,7 @@ function renderSeason() {
         + '<span><button class="btn btn-default btn-xs" id="wx_csv"><span class="glyphicon glyphicon-download-alt"></span> Daily CSV</button> '
         + '<button class="btn btn-default btn-xs" id="wx_cov_csv"><span class="glyphicon glyphicon-download-alt"></span> Covariates CSV</button></span></div>'
         + monthTable(A.days, rep) + notes
+        + qcList(r, A.from, S.end)
         + '<details class="wx-details"><summary>Daily observations (' + A.days.length + ' days)</summary>' + dailyTable(A.days, rep) + '</details></div>');
 
     const bandOpt = { bands };
@@ -1087,17 +1132,51 @@ function monthTable(days, rep) {
         + '<th class="n">Degree-days ' + ddUnit() + '</th><th class="n">Heat days</th><th class="n">Frost days</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
 }
 
+// ---------------------------------------------------------------- quality checks
+function qcItems(r, from, to) {
+    return ((r && r.qc && r.qc.items) || []).filter(i => i.level !== 'derived' && (!from || i.date >= from) && (!to || i.date <= to));
+}
+
+function qcNote(r) {
+    const qc = r && r.qc;
+    if (!qc) return '';
+    const items = qcItems(r);
+    const dry = qc.dry === 'checked' ? ' Rain was also compared with ' + qc.dry_with.map(esc).join(' and ') + '.'
+        : qc.dry === 'no_neighbours' ? ' No other rain gauge within ' + NB_KM + ' km to compare the dry weeks with.'
+        : qc.dry === 'late' ? ' The nearby rain gauges did not answer in time: dry weeks were not compared.' : '';
+    if (!items.length) return '<span class="glyphicon glyphicon-ok-circle" style="color:#15803d"></span><b>Quality checks:</b> no value outside the quality limits.' + dry;
+    const imp = items.filter(i => i.level === 'impossible').length;
+    return '<span class="glyphicon glyphicon-filter" style="color:#b45309"></span><b>Quality checks:</b> ' + items.length + ' value(s) left out of the calculations'
+        + ' (' + [imp ? imp + ' impossible' : '', items.length - imp ? (items.length - imp) + ' outside the quality limits' : ''].filter(Boolean).join(', ') + '): they count as missing, see "Values left out" below.'
+        + dry + ' Limits: Data sources tab.';
+}
+
+function qcList(r, from, to) {
+    const items = qcItems(r, from, to);
+    if (!items.length) return '';
+    const rows = items.map(i => '<tr><td>' + esc(i.date) + '</td><td>' + esc(VAR_LABEL[i.var] || i.var) + '</td><td class="n">' + esc(qcValue(i)) + '</td>'
+        + '<td>' + (i.level === 'impossible' ? '<span class="wx-pill wx-pill-bad">impossible</span>' : '<span class="wx-pill wx-pill-warn">suspect</span>') + '</td><td>' + esc(qcReason(i)) + '</td></tr>').join('');
+    return '<details class="wx-details"><summary>Values left out (' + items.length + ')</summary><div class="wx-table-wrap"><table class="table table-condensed wx-table">'
+        + '<thead><tr><th>Date</th><th>Value</th><th class="n">Read</th><th>Check</th><th>Why</th></tr></thead><tbody>' + rows + '</tbody></table></div></details>';
+}
+
+// the values of a day left out, in words (daily table and CSV)
+function qcText(d) {
+    return (d.qc || []).filter(i => i.level !== 'derived').map(i => (VAR_LABEL[i.var] || i.var) + ' ' + qcValue(i) + ': ' + qcReason(i)).join('; ');
+}
+
 function dailyCols(rep) {
     return [
         ['date', 'Date'], ['tmax', 'Max ' + tUnit()], ['tmin', 'Min ' + tUnit()], ['tmean', 'Mean ' + tUnit()], ['rh', 'RH %'],
         rep ? ['rain', 'Rain mm'] : null, ['rain_hours', 'Rain hours'], ['et0', 'ET0 mm'], ['et0_method', 'ET0 method'],
-        ['gdd', 'Degree-days ' + ddUnit()], ['radiation', 'Radiation MJ/m²'], ['wind_mean', 'Wind km/h'], ['hours', 'Reports'],
+        ['gdd', 'Degree-days ' + ddUnit()], ['radiation', 'Radiation MJ/m²'], ['wind_mean', 'Wind km/h'], ['hours', 'Reports'], ['qc', 'Left out (quality checks)'],
     ].filter(Boolean);
 }
 
 // a daily value in the display unit (temperatures and degree-days rounded to 0.1)
 const TEMP_COLS = ['tmax', 'tmin', 'tmean'];
 function dailyVal(d, k) {
+    if (k === 'qc') return qcText(d);
     if (k === 'gdd' || TEMP_COLS.includes(k)) {
         const v = inUnit(k, k === 'gdd' ? d.gdd : d[k]);
         return v === null || v === undefined ? null : (Math.round(v * 10) / 10).toFixed(1);
@@ -1113,9 +1192,10 @@ function dailyTable(days, rep) {
         const v = dailyVal(d, k);
         return v === null || v === undefined || v === '' ? '–' : esc(v);
     };
+    const text = k => k === 'date' || k === 'et0_method' || k === 'qc';
     const rows = days.slice().reverse().map(d => '<tr' + (d.missing || !d.complete ? ' class="wx-fc" title="no or incomplete observation"' : '') + '>'
-        + cols.map(c => '<td' + (c[0] === 'date' || c[0] === 'et0_method' ? '' : ' class="n"') + '>' + cell(d, c[0]) + '</td>').join('') + '</tr>').join('');
-    return '<div class="wx-table-wrap"><table class="table table-condensed wx-table"><thead><tr>' + cols.map(c => '<th' + (c[0] === 'date' || c[0] === 'et0_method' ? '' : ' class="n"') + '>' + c[1] + '</th>').join('') + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+        + cols.map(c => '<td' + (text(c[0]) ? (c[0] === 'qc' ? ' class="wx-small"' : '') : ' class="n"') + '>' + (c[0] === 'qc' && !qcText(d) ? '' : cell(d, c[0])) + '</td>').join('') + '</tr>').join('');
+    return '<div class="wx-table-wrap"><table class="table table-condensed wx-table"><thead><tr>' + cols.map(c => '<th' + (text(c[0]) ? '' : ' class="n"') + '>' + c[1] + '</th>').join('') + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
 }
 
 function csvDownload(name, head, rows) {
@@ -1690,6 +1770,61 @@ function renderCompare() {
 }
 
 
+// ---------------------------------------------------------------- quality limits (sgn.conf, curator override per location)
+function loadQcLimits() {
+    if (!S.loc) return;
+    const id = S.loc.id;
+    $('#wx_qc_title').text(S.loc.name);
+    $('#wx_qc_body').html(loading());
+    call('GET', API + '/qc_limits', { location_id: id, unit: UNITS.temp }).then(r => {
+        if (!S.loc || S.loc.id !== id) return;
+        S.qc = r;
+        renderQcLimits();
+    }).catch(e => $('#wx_qc_body').html(alertHtml('danger', esc(e.message))));
+}
+
+function qcUnit(kind) { return kind === 'temp' || kind === 'tdiff' ? tUnit() : kind === 'mm' ? 'mm' : 'days'; }
+
+function renderQcLimits() {
+    const Q = S.qc;
+    if (!Q) return;
+    if (Q.unit !== UNITS.temp) { loadQcLimits(); return; }    // the °C / °F switch changed: values in the other unit
+    const conf = {};
+    Q.config.forEach(x => { conf[x.key] = x; });
+    const rows = Q.limits.map(x => '<tr class="' + (x.overridden ? 'wx-qc-own' : '') + '"><td>' + esc(x.label) + (x.kind === 'tdiff' ? ' <span class="wx-muted wx-small">(difference)</span>' : '') + '</td>'
+        + '<td class="n">' + esc(conf[x.key].value) + ' ' + qcUnit(x.kind) + '</td>'
+        + '<td class="n">' + (Q.can_edit
+            ? '<input type="number" class="form-control input-sm" data-qc="' + x.key + '" step="' + (x.kind === 'days' ? 1 : x.kind === 'mm' ? 5 : 0.5) + '" value="' + (x.overridden ? esc(x.value) : '') + '" placeholder="' + esc(conf[x.key].value) + '" /> '
+            : '<b>' + esc(x.value) + '</b> ') + qcUnit(x.kind) + '</td></tr>').join('');
+    $('#wx_qc_body').html('<p class="wx-small">Values outside these limits are <b>left out of the calculations</b> (they count as missing, never as 0) and listed under "Values left out" in the Season tab and in the daily CSV. '
+        + 'Impossible values (beyond the world records, minimum above maximum, negative rain, humidity above 100%, radiation above the top of the atmosphere) are always left out.</p>'
+        + '<div class="wx-table-wrap"><table class="table table-condensed wx-table wx-qc-table"><thead><tr><th>Check</th><th class="n">Site default (sgn.conf)</th><th class="n">' + esc(S.loc.name) + '</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+        + (Q.can_edit ? '<p><button class="btn btn-primary btn-sm" id="wx_qc_save">Save for ' + esc(S.loc.name) + '</button> '
+            + (Q.overridden ? '<button class="btn btn-default btn-sm" id="wx_qc_clear">Use the site defaults</button>' : '') + ' <span class="wx-muted wx-small">Empty = site default.</span></p>' : '')
+        + '<p class="wx-note"><span class="glyphicon glyphicon-info-sign"></span>' + (Q.overridden ? 'Changed for this location' + (Q.saved_by_name ? ' by ' + esc(Q.saved_by_name) : '') + (Q.saved_date ? ' on ' + esc(Q.saved_date) : '') + '. ' : '')
+        + (Q.can_edit ? 'Set wider limits for sites with extreme weather (a desert, a highland) and narrower ones where the climate is mild.' : 'Curators can change these limits for one location.')
+        + ' The dry-weeks check compares a rain gauge with up to 2 other gauges within ' + NB_KM + ' km.</p>');
+}
+
+// after a change of the limits every reading is checked again
+function qcChanged() {
+    S.cache = {}; S.daily = null; S.dailyKey = ''; S.trialRows = null; S.years = null; S.locRows = null; S.compare = null;
+    loadQcLimits();
+    loadCompare();
+}
+
+function saveQcLimits() {
+    const data = { location_id: S.loc.id, unit: UNITS.temp };
+    $('[data-qc]').each(function () { data[$(this).data('qc')] = $(this).val(); });
+    call('POST', API + '/save_qc_limits', data).then(() => { flash('success', 'Quality limits saved for ' + esc(S.loc.name) + '.'); qcChanged(); })
+        .catch(e => flash('danger', esc(e.message)));
+}
+
+function clearQcLimits() {
+    call('POST', API + '/clear_qc_limits', { location_id: S.loc.id }).then(() => { flash('success', esc(S.loc.name) + ' uses the site defaults again.'); qcChanged(); })
+        .catch(e => flash('danger', esc(e.message)));
+}
+
 // ---------------------------------------------------------------- crop and thresholds
 function readParams() {
     const v = (id, d) => { const x = num($(id).val()); return x === null ? d : x; };
@@ -1821,7 +1956,9 @@ function bind() {
             stationChanged();
         })
         .on('click', '[data-use]', function () { chooseStation(String($(this).data('use'))); renderCompare(); })
-        .on('change', '#wx_cmp_max, #wx_cmp_air', () => loadCompare());
+        .on('change', '#wx_cmp_max, #wx_cmp_air', () => loadCompare())
+        .on('click', '#wx_qc_save', saveQcLimits)
+        .on('click', '#wx_qc_clear', clearQcLimits);
     let t;
     $(window).on('resize', () => {
         clearTimeout(t);
@@ -1853,6 +1990,7 @@ function setTempUnit(u) {
     if (S.tab === 'trials' && S.trialRows) renderTrials();
     if (S.tab === 'years' && S.years) renderYears();
     if (S.tab === 'locations' && S.locRows) renderLocRows();
+    if (S.tab === 'sources' && S.qc) renderQcLimits();
     renderConcepts();
 }
 

@@ -93,10 +93,11 @@ my %ALIASES = (
     station_elevation => ['elevation', 'altitude', 'elev'],
 );
 
-# plausible ranges; values outside are errors (a wrong unit or a typo)
+# physical limits (the impossible values of CXGN::Weather::QC); values outside are errors (a wrong unit
+# or a typo). Values inside but outside the quality limits of the location are stored with a warning.
 my %RANGE = (
-    tmax => [-60, 60], tmin => [-60, 60], tmean => [-60, 60], temp => [-60, 60],
-    rain_mm => [0, 1000], rh => [0, 100], wind_ms => [0, 75],
+    tmax => [-90, 57], tmin => [-90, 57], tmean => [-90, 57], temp => [-90, 57],
+    rain_mm => [0, 1825], rh => [0, 100], wind_ms => [0, 75],
     radiation_mj => [0, 50], radiation_wm2 => [0, 1500],
     station_latitude => [-90, 90], station_longitude => [-180, 180], station_elevation => [-500, 9000],
 );

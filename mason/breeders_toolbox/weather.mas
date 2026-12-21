@@ -61,6 +61,9 @@ Chris Simoes
 .wx-pill-st { background: var(--wx-accent-soft); color: var(--wx-accent); }
 .wx-pill-none { background: #eef0f3; color: #4b5563; }
 .wx-pill-warn { background: #fef3c7; color: #92400e; }
+.wx-pill-bad { background: #fee2e2; color: #991b1b; }
+.wx-qc-table input { width: 90px; display: inline-block; }
+.wx-qc-table tr.wx-qc-own td { background: #fffbeb; }
 .wx-net { background: #eef0f3; color: #374151; display: inline-block; border-radius: 8px; padding: 0 7px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; }
 .wx-net-local { background: #1d6fa5; color: #fff; }
 .wx-table tr.wx-sep td { background: #f2f8fc; color: #164e74; font-weight: 600; font-size: 12px; }
@@ -436,6 +439,12 @@ Chris Simoes
               </span>
             </div>
             <div id="wx_compare_body"></div>
+          </div>
+          <div class="wx-card" id="wx_qc">
+            <div class="wx-card-head">
+              <h4><span class="glyphicon glyphicon-filter"></span> Quality limits <span class="wx-muted" id="wx_qc_title"></span></h4>
+            </div>
+            <div id="wx_qc_body"></div>
           </div>
         </div>
       </div>

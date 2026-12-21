@@ -28,6 +28,9 @@ see CXGN::Weather::Local).
   GET  /ajax/weather/local_stations  uploaded stations of a location
   POST /ajax/weather/delete_local_station   delete an uploaded station and its data
   GET  /ajax/weather/location_summary       linked and uploaded stations of a location (trial page)
+  GET  /ajax/weather/qc_limits       quality limits of a location (sgn.conf + curator override)
+  POST /ajax/weather/save_qc_limits  curator override of the quality limits of a location
+  POST /ajax/weather/clear_qc_limits back to the limits of sgn.conf
 
 Configuration (sgn.conf / sgn_local.conf):
 
@@ -49,6 +52,21 @@ Configuration (sgn.conf / sgn_local.conf):
   Every key may list several keys separated by commas: the next one is used when one is refused.
   weather_cache_dir                       default: <tmp>/breedbase_weather_cache
 
+Quality limits (see CXGN::Weather::QC): values outside them are left out of
+the calculations and listed on the page; curators can change them for one
+location. Temperatures in the unit of weather_qc_temperature_unit (C or F).
+
+  weather_qc_temperature_unit   C
+  weather_qc_tmax_high          45        Tmax above
+  weather_qc_tmax_low           -5        Tmax below
+  weather_qc_tmin_high          35        Tmin above
+  weather_qc_tmin_low           -10       Tmin below
+  weather_qc_rain_day           250       rain in one day above (mm)
+  weather_qc_jump               15        one-day jump in Tmax or Tmin above (difference)
+  weather_qc_dtr                1         Tmax - Tmin below (difference)
+  weather_qc_stuck_days         5         same value repeated for (days)
+  weather_qc_dry_days           14        0 mm while the nearby gauges measured rain, for (days)
+
 =head1 AUTHOR
 
 Chris Simoes
@@ -64,6 +82,7 @@ use POSIX qw(strftime);
 use Time::Local qw(timegm);
 use CXGN::Weather;
 use CXGN::Weather::Local;
+use CXGN::Weather::QC;
 use CXGN::UploadFile;
 use CXGN::BreedersToolbox::Projects;
 use SGN::Model::Cvterm;
@@ -77,6 +96,7 @@ __PACKAGE__->config(
 );
 
 my $PROP = 'weather_station';
+my $QC_PROP = 'weather_qc_limits';    # nd_geolocationprop: curator override of the quality limits (JSON, C)
 my $DEFAULT_NETWORKS = 'airport,synop,cocorahs,ideam,inmet,ana,cemaden,dwd,jma,eccc,scan,isusm,coagmet,azmet,conagua,inta,silo,ims,hilltop,aemet,meteofrance,dmc';    # nd_geolocationprop holding the linked station (JSON)
 
 sub _fail {
@@ -144,11 +164,12 @@ sub _login {
 }
 
 sub _prop_type_id {
-    my ($c, $create) = @_;
+    my ($c, $create, $name) = @_;
+    $name //= $PROP;
     my $schema = _schema($c);
-    my $row = SGN::Model::Cvterm->get_cvterm_row($schema, $PROP, 'geolocation_property');
+    my $row = SGN::Model::Cvterm->get_cvterm_row($schema, $name, 'geolocation_property');
     if (!$row && $create) {
-        $row = $schema->resultset('Cv::Cvterm')->create_with({ name => $PROP, cv => 'geolocation_property' });
+        $row = $schema->resultset('Cv::Cvterm')->create_with({ name => $name, cv => 'geolocation_property' });
     }
     return $row ? $row->cvterm_id : undef;
 }
@@ -179,6 +200,30 @@ sub _range_km {
 }
 
 sub _valid_date { my $d = shift; return defined $d && $d =~ /^\d{4}-\d\d-\d\d$/ }
+
+# quality limits of sgn.conf ({ values (C), unit, errors })
+sub _qc_config {
+    my $c = shift;
+    my $conf = CXGN::Weather::QC->thresholds_from_config($c->config);
+    $c->log->warn('Weather quality limits: bad values in the configuration (' . join('; ', @{$conf->{errors}}) . '), defaults used.')
+        if @{$conf->{errors}};
+    return $conf;
+}
+
+# the curator override of a location (C), or undef
+sub _qc_override {
+    my ($c, $location_id) = @_;
+    return if !$location_id;
+    my $type_id = _prop_type_id($c, 0, $QC_PROP) // return;
+    my $prop = _schema($c)->resultset('NaturalDiversity::NdGeolocationprop')->search({ nd_geolocation_id => $location_id, type_id => $type_id })->first;
+    return $prop ? eval { decode_json($prop->value) } : undef;
+}
+
+# the limits used for a location (C)
+sub _qc_limits {
+    my ($c, $location_id) = @_;
+    return CXGN::Weather::QC->merge(_qc_config($c), _qc_override($c, $location_id));
+}
 
 =head2 weather_config
 
@@ -403,7 +448,11 @@ sub daily :Path('/ajax/weather/daily') Args(0) {
             : _weather($c)->station_daily($network, $id, $slat, $slon, $selev, $start, $end)
     } catch { { error => "$_" } };
     return _fail($c, $res->{error}) if $res->{error};
-    $c->stash->{rest} = { network => $network, station => $id, start => $start, end => $end, %$res };
+    # quality checks with the limits of the location: removed values are listed in qc
+    my $limits = _qc_limits($c, $loc->{id});
+    my $qc = CXGN::Weather::QC->check_days($res->{days} || [], $limits, { lat => $slat, wx => _weather($c) });
+    $qc->{dry_days} = $limits->{dry_days};
+    $c->stash->{rest} = { network => $network, station => $id, start => $start, end => $end, %$res, qc => $qc };
 }
 
 sub _days_between {
@@ -538,6 +587,8 @@ sub upload :Path('/ajax/weather/upload') Args(0) {
             warnings => $parsed->{warnings} };
         return;
     }
+    # values outside the quality limits of the location are stored, but left out of the calculations
+    push @{$parsed->{warnings}}, _qc_upload_warnings($c, $parsed);
     if ($check_only) {
         $c->stash->{rest} = { success => 1, check_only => 1, resolution => $parsed->{resolution}, rows => $parsed->{rows},
             warnings => $parsed->{warnings}, stations => $local->preview($parsed) };
@@ -551,6 +602,28 @@ sub upload :Path('/ajax/weather/upload') Args(0) {
     my $res = try { $local->store($parsed, { sp_person_id => $user->get_sp_person_id, archived_file => $archived }) } catch { { error => "$_" } };
     return _fail($c, 'The data could not be stored: ' . $res->{error}) if $res->{error};
     $c->stash->{rest} = { success => 1, resolution => $parsed->{resolution}, rows => $parsed->{rows}, warnings => $parsed->{warnings}, stations => $res->{stations} };
+}
+
+# warnings for the values of an upload outside the quality limits of their location
+sub _qc_upload_warnings {
+    my ($c, $parsed) = @_;
+    my @w;
+    my %limits;
+    foreach my $st (@{$parsed->{stations} || []}) {
+        my $loc = $st->{location} || {};
+        my $limits = $limits{ $loc->{id} // '' } //= _qc_limits($c, $loc->{id});
+        # a copy in the format of the daily values (wind in km/h): the file is stored as it is
+        my @days = map { { %$_, wind_mean => defined $_->{wind} ? $_->{wind} * 3.6 : undef } }
+            sort { $a->{date} cmp $b->{date} } grep { $_->{complete} } values %{$st->{days} || {}};
+        my $qc = CXGN::Weather::QC->check_days(\@days, $limits, { lat => $st->{lat} // $loc->{lat} });
+        my @items = grep { $_->{level} ne 'derived' } @{$qc->{items}};
+        next if !@items;
+        my $max = 10;
+        my $list = join('; ', map { "$_->{date} " . ($_->{var} eq 'wind_mean' ? 'wind' : $_->{var}) . " $_->{value} ($_->{reason})" } @items[0 .. ($#items < $max - 1 ? $#items : $max - 1)]);
+        push @w, sprintf('%s: %d value(s) outside the quality limits of %s will be stored but left out of the calculations: %s%s.',
+            $st->{name}, scalar(@items), $loc->{name} // 'the location', $list, @items > $max ? '; ...' : '');
+    }
+    return @w;
 }
 
 sub _archive {
@@ -679,6 +752,104 @@ sub location_summary :Path('/ajax/weather/location_summary') Args(0) {
         unit => (($linked && $linked->{unit}) || _conf($c, 'weather_station_range_unit', 'km')) eq 'mi' ? 'mi' : 'km',
         today => strftime('%Y-%m-%d', localtime),
     };
+}
+
+=head2 qc_limits
+
+Param: location_id, unit (C|F: the unit of the temperatures in the answer,
+default C). The quality limits of sgn.conf, the curator override of the
+location (if any) and the limits used, each a list of { key, label, kind,
+value, celsius }; can_edit (curators).
+
+=cut
+
+sub qc_limits :Path('/ajax/weather/qc_limits') Args(0) {
+    my ($self, $c) = @_;
+    return if !_login($c);
+    my $loc = _location($c, $c->req->param('location_id'));
+    return _fail($c, 'Location not found.') if !$loc;
+    my $unit = uc($c->req->param('unit') // 'C') eq 'F' ? 'F' : 'C';
+    my $conf = _qc_config($c);
+    my $over = _qc_override($c, $loc->{id});
+    my $used = CXGN::Weather::QC->merge($conf, $over);
+    my $describe = sub { CXGN::Weather::QC->describe(shift, $unit) };
+    my %changed = map { $_ => 1 } grep { $over && defined $over->{$_} } @CXGN::Weather::QC::KEYS;
+    $c->stash->{rest} = {
+        location => $loc,
+        unit => $unit,
+        config => $describe->($conf),
+        config_unit => $conf->{unit},
+        limits => [ map { { %$_, overridden => $changed{ $_->{key} } ? 1 : 0 } } @{ $describe->($used) } ],
+        overridden => %changed ? 1 : 0,
+        saved_by_name => $over ? $over->{saved_by_name} : undef,
+        saved_date => $over ? $over->{saved_date} : undef,
+        can_edit => ($c->user->check_roles('curator') ? 1 : 0),
+    };
+}
+
+=head2 save_qc_limits
+
+POST location_id, unit (C|F: the unit of the temperatures sent), and any of
+the keys of CXGN::Weather::QC (tmax_high, tmax_low, tmin_high, tmin_low,
+rain_day, jump, dtr, stuck_days, dry_days). Empty or missing keys keep the
+value of sgn.conf. Curators only.
+
+=cut
+
+sub save_qc_limits :Path('/ajax/weather/save_qc_limits') Args(0) {
+    my ($self, $c) = @_;
+    return if !_login($c);
+    return _fail($c, 'Only curators can change the quality limits.', 403) if !$c->user->check_roles('curator');
+    my $loc = _location($c, $c->req->param('location_id'));
+    return _fail($c, 'Location not found.') if !$loc;
+    my $unit = uc($c->req->param('unit') // 'C') eq 'F' ? 'F' : 'C';
+    my (%over, @errors);
+    foreach my $k (@CXGN::Weather::QC::KEYS) {
+        my $v = $c->req->param($k);
+        next if !defined $v || $v =~ /^\s*$/;
+        if ($v !~ /^\s*-?\d+(\.\d+)?\s*$/) { push @errors, "$CXGN::Weather::QC::LABEL{$k}: '$v' is not a number."; next; }
+        $over{$k} = CXGN::Weather::QC->to_celsius($k, $v + 0, $unit);
+    }
+    return _fail($c, join(' ', @errors)) if @errors;
+    my $conf = _qc_config($c);
+    my @bad = CXGN::Weather::QC->validate(CXGN::Weather::QC->merge($conf, \%over));
+    return _fail($c, join(' ', @bad)) if @bad;
+    # only the values that differ from sgn.conf: a later change of sgn.conf still reaches the others
+    foreach my $k (keys %over) { delete $over{$k} if abs($over{$k} - $conf->{values}{$k}) < 0.01; }
+    my $rs = _schema($c)->resultset('NaturalDiversity::NdGeolocationprop');
+    if (!%over) {
+        if (my $type_id = _prop_type_id($c, 0, $QC_PROP)) { $rs->search({ nd_geolocation_id => $loc->{id}, type_id => $type_id })->delete; }
+        $c->stash->{rest} = { success => 1, overridden => 0 };
+        return;
+    }
+    my $user = $c->user->get_object;
+    $over{saved_by} = $user->get_sp_person_id;
+    $over{saved_by_name} = join(' ', grep { $_ } $user->get_first_name, $user->get_last_name);
+    $over{saved_date} = strftime('%Y-%m-%d %H:%M', localtime);
+    my $type_id = _prop_type_id($c, 1, $QC_PROP);
+    my $row = $rs->search({ nd_geolocation_id => $loc->{id}, type_id => $type_id })->first;
+    if ($row) { $row->update({ value => encode_json(\%over) }); }
+    else { $rs->create({ nd_geolocation_id => $loc->{id}, type_id => $type_id, value => encode_json(\%over), rank => 0 }); }
+    $c->stash->{rest} = { success => 1, overridden => 1 };
+}
+
+=head2 clear_qc_limits
+
+POST location_id. The location goes back to the limits of sgn.conf.
+Curators only.
+
+=cut
+
+sub clear_qc_limits :Path('/ajax/weather/clear_qc_limits') Args(0) {
+    my ($self, $c) = @_;
+    return if !_login($c);
+    return _fail($c, 'Only curators can change the quality limits.', 403) if !$c->user->check_roles('curator');
+    my $loc = _location($c, $c->req->param('location_id'));
+    return _fail($c, 'Location not found.') if !$loc;
+    if (my $type_id = _prop_type_id($c, 0, $QC_PROP)) {
+        _schema($c)->resultset('NaturalDiversity::NdGeolocationprop')->search({ nd_geolocation_id => $loc->{id}, type_id => $type_id })->delete;
+    }
+    $c->stash->{rest} = { success => 1, overridden => 0 };
 }
 
 1;
