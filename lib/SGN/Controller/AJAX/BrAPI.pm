@@ -91,6 +91,8 @@ sub brapi : Chained('/') PathPart('brapi') CaptureArgs(1) {
     my $authorization_token = $c->req->headers->header("Authorization");
     my $bearer_token = undef;
 
+    print STDERR "BRAPI PARAMS: ".Dumper($c->request->data);
+
     if (defined $authorization_token) {
 	my @bearer = split(/\s/, $authorization_token);
 	if (scalar @bearer == 2) {
@@ -100,7 +102,10 @@ sub brapi : Chained('/') PathPart('brapi') CaptureArgs(1) {
 	}
     }
 
-    my $session_token = $c->req->headers->header("access_token") || $c->req->cookies->{sgn_session_id} ? $c->req->cookies->{"sgn_session_id"}->value() : undef || $bearer_token;
+    my $session_cookie = $c->req->cookies->{sgn_session_id};
+    my $session_token = $c->req->headers->header("access_token")
+	|| ($session_cookie ? $session_cookie->value() : undef)
+	|| $bearer_token;
     if (defined $c->request->data){
 	my $data_type = ref $c->request->data;
 	my $current_page;
@@ -157,24 +162,12 @@ sub brapi : Chained('/') PathPart('brapi') CaptureArgs(1) {
 	    $c->stash->{clean_inputs} = $c->request->data;
 	} else {
 	    $c->stash->{clean_inputs} = $c->request->data;
-
 	}
-	$c->stash->{clean_inputs} = _clean_inputs($c->req->params,$c->request->data);
-    } elsif ($c->request->method eq "PUT") {
-	print STDERR "JSON HASH BODY REQUIRED! ERROR!\n";
-	if (ref $c->request->data eq 'ARRAY') {
-	    my $response = CXGN::BrAPI::JSONResponse->return_error($c->stash->{status}, 'JSON hash body required', 400);
-	    _standard_response_construction($c, $response);
-	}
-	$c->stash->{clean_inputs} = _clean_inputs($c->request->data);
     } else {
-	$c->stash->{clean_inputs} = _clean_inputs($c->request->data);
+	# No request body (e.g. GET): the inputs are the query-string parameters.
+	$c->stash->{clean_inputs} = _clean_inputs($c->req->params);
     }
 }
-#else {
-#    $c->stash->{clean_inputs} = _clean_inputs($c->req->params);
-#}
-#}
 
 #useful because javascript can pass 'undef' as an empty value, and also standardizes all inputs as arrayrefs
 sub _clean_inputs {
@@ -320,7 +313,7 @@ sub _authenticate_user {
 	    _standard_response_construction($c, $brapi_package_result, 500);
 	}
     }
-    print STDERR "BRAPI REQUIRES LOGIN: ".$c->config->{brapi_require_login}."\n";
+    #print STDERR "BRAPI REQUIRES LOGIN: ".$c->config->{brapi_require_login}."\n";
     #    print STDERR "SERVER PERMISSIONS ".Dumper(\%server_permission);
     # If our brapi config is set to authenticate or the controller calling this asks for forcing of
     # authentication or serverinfo call method request auth, we authenticate.
@@ -335,17 +328,17 @@ sub _authenticate_user {
 	if ($c->stash->{session_token}) {
 	    ($user_id, $user_type, $user_pref, $expired) = $login->query_from_cookie($c->stash->{session_token});
 
-	    print STDERR "WE SHOULD ALREADY BE LOGGED IN WITH: ".$user_id." : ".$user_type." : ".$expired."\n";
+	    #print STDERR "WE SHOULD ALREADY BE LOGGED IN WITH: ".$user_id." : ".$user_type." : ".$expired."\n";
 	}
 	else {
-	    print STDERR "GET USER ID FROM LOGIN...\n";
+	    #print STDERR "GET USER ID FROM LOGIN...\n";
 	    if ($c->user) {
 
 		$user_id = $c->stash->{user_id};
 		#($user_type) = $c->user->get_object->get_user_type();
 
 		my $cookie_string = $login->get_login_cookie();
-		print STDERR "NEW LOGIN FOR USER ID: $user_id, EXPIRED: $expired\n";
+		#print STDERR "NEW LOGIN FOR USER ID: $user_id, EXPIRED: $expired\n";
 		$c->stash->{session_token} = $login->get_login_cookie();
 	    }
 	}
@@ -360,14 +353,14 @@ sub _authenticate_user {
 
 	my $message;
 
-	print STDERR "USER ID IN STASH: ". $c->stash->{user_id}." AND AS VAR: $user_id\n";
+	#print STDERR "USER ID IN STASH: ". $c->stash->{user_id}." AND AS VAR: $user_id\n";
 	if ($message = $c->{stash}->{access}->denied($user_id, $access_level, $resource, $owner_id, $breeding_programs)) {
 	    print STDERR "ACCESS DENIED: $message\n";
 	    $http_code = 403;
 	}
 
         if (!$user_id || $message || $expired) {  #### !exists($server_permission{$wildcard})) {
-	    print STDERR "LOGIN INFO NOW: USER_ID $user_id MESSAGE $message EXPIRED $expired\n";
+	    #print STDERR "LOGIN INFO NOW: USER_ID $user_id MESSAGE $message EXPIRED $expired\n";
 	    my $brapi_package_result = CXGN::BrAPI::JSONResponse->return_error($status, $message);
 
 	    _standard_response_construction($c, $brapi_package_result, $http_code);
@@ -469,6 +462,9 @@ sub process_authenticate_token {
     my $clean_inputs = $c->stash->{clean_inputs};
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('Authentication');
+
+    #print STDERR "CLEAN INPUTS: ".Dumper($clean_inputs);
+
     my $brapi_package_result = $brapi_module->login(
 	$clean_inputs->{grant_type}->[0],
 	$clean_inputs->{password}->[0],
@@ -1823,10 +1819,40 @@ sub plates_search_retrieve  : Chained('brapi') PathPart('search/Plates') Args(1)
 
 sub lists : Chained('brapi') PathPart('lists') Args(0) : ActionClass('REST') { }
 
+# Owner of an existing list, for the ownership check of 'lists' write calls.
+# Returns undef for a list that does not exist, so the check fails.
+sub _list_owner_id {
+    my $c = shift;
+    my $list_id = shift;
+
+    return undef unless defined($list_id) && $list_id =~ /\A[0-9]+\z/;
+    my ($owner_id) = $c->dbc->dbh->selectrow_array('SELECT owner FROM sgn_people.list WHERE list_id = ?', undef, $list_id);
+    return $owner_id;
+}
+
+# Owner a POST lists request asks for: lists are created for the signed-in
+# user unless listOwnerPersonDbId names someone else, which the ownership
+# check of 'lists' write must then refuse.
+sub _requested_list_owner_id {
+    my $c = shift;
+    my $lists = shift;
+
+    my ($user_id) = CXGN::Login->new($c->dbc->dbh)->query_from_cookie($c->stash->{session_token});
+    foreach my $list (values %{$lists || {}}) {
+	next unless ref($list) eq 'HASH';
+	my $owner_id = $list->{listOwnerPersonDbId};
+	$owner_id = $owner_id->[0] if ref($owner_id) eq 'ARRAY';
+	if (defined($owner_id) && $owner_id ne '' && (!defined($user_id) || $owner_id ne $user_id)) {
+	    return $owner_id;
+	}
+    }
+    return $user_id;
+}
+
 sub lists_GET {
     my $self = shift;
     my $c = shift;
-    my ($auth,$user_id) = _authenticate_user($c, $c->config->{brapi_lists_require_login});
+    my ($auth,$user_id) = _authenticate_user($c, "lists", "read");
     my $clean_inputs = $c->stash->{clean_inputs};
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('Lists');
@@ -1842,7 +1868,7 @@ sub lists_GET {
 sub lists_POST {
     my $self = shift;
     my $c = shift;
-    my ($auth,$user_id) = _authenticate_user($c);
+    my ($auth,$user_id) = _authenticate_user($c, "lists", "write", _requested_list_owner_id($c, $c->stash->{clean_inputs}));
     my $clean_inputs = $c->stash->{clean_inputs};
     my $data = $clean_inputs;
     my @all_lists;
@@ -1868,7 +1894,7 @@ sub list_detail  : Chained('list_single') PathPart('') Args(0) : ActionClass('RE
 sub list_detail_GET {
     my $self = shift;
     my $c = shift;
-    my ($auth,$user_id) = _authenticate_user($c);
+    my ($auth,$user_id) = _authenticate_user($c, "lists", "read");
     my $clean_inputs = $c->stash->{clean_inputs};
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('Lists');
@@ -1879,7 +1905,7 @@ sub list_detail_GET {
 sub list_detail_PUT {
     my $self = shift;
     my $c = shift;
-    my ($auth,$user_id) = _authenticate_user($c);
+    my ($auth,$user_id) = _authenticate_user($c, "lists", "write", _list_owner_id($c, $c->stash->{list_id}));
     my $clean_inputs = $c->stash->{clean_inputs};
     my $data = $clean_inputs;
     $data->{listDbId} = $c->stash->{list_id};
@@ -1894,7 +1920,7 @@ sub list_items  : Chained('list_single') PathPart('items') Args(0) : ActionClass
 sub list_items_POST {
     my $self = shift;
     my $c = shift;
-    my ($auth,$user_id) = _authenticate_user($c);
+    my ($auth,$user_id) = _authenticate_user($c, "lists", "write", _list_owner_id($c, $c->stash->{list_id}));
     my $clean_inputs = $c->stash->{clean_inputs};
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('Lists');
@@ -1907,7 +1933,7 @@ sub list_data  : Chained('list_single') PathPart('data') Args(0) : ActionClass('
 sub list_data_POST {
     my $self = shift;
     my $c = shift;
-    my ($auth,$user_id) = _authenticate_user($c);
+    my ($auth,$user_id) = _authenticate_user($c, "lists", "write", _list_owner_id($c, $c->stash->{list_id}));
     my $clean_inputs = $c->stash->{clean_inputs};
     my $brapi = $self->brapi_module;
     my $brapi_module = $brapi->brapi_wrapper('Lists');
@@ -2126,7 +2152,7 @@ sub programs_detail_PUT {
     my $c = shift;
     print STDERR "PROGRAM DETAIL PUT!\n";
     my ($auth,$user_id) = _authenticate_user($c, "breeding_programs", "write");
-    print STDERR "AUTH: $auth. USER ID: $user_id\n";
+    #print STDERR "AUTH: $auth. USER ID: $user_id\n";
     my $brapi_package_result;
     if ($auth) {
 	my $clean_inputs = $c->stash->{clean_inputs};
@@ -2165,7 +2191,7 @@ sub programs_search_retrieve : Chained('brapi') PathPart('search/programs') Args
     my $c = shift;
     my $search_id = shift;
 
-    print STDERR "SEARCH ID NOW: $search_id\n";
+    #print STDERR "SEARCH ID NOW: $search_id\n";
 
     my ($auth, $user_id) = _authenticate_user($c, "breeding_programs", "read");
     if ($auth) {
@@ -3466,7 +3492,7 @@ sub locations_list_POST {
     if ($auth) {
 	my $clean_inputs = $c->stash->{clean_inputs};
 	my $data = $clean_inputs;
-	print STDERR "LOCATION LIST: ".Dumper($data);
+	#print STDERR "LOCATION LIST: ".Dumper($data);
 	my @all_locations;
 	foreach my $location (values %{$data}) {
 	    push @all_locations, $location;
@@ -3514,7 +3540,7 @@ sub locations_detail_PUT {
     if ($auth) {
 	my $clean_inputs = $c->stash->{clean_inputs};
 	my $data = $clean_inputs;
-	print STDERR "DATA NOW: ".Dumper($data);
+	#print STDERR "DATA NOW: ".Dumper($data);
 	my @all_locations;
 	$data->{locationDbId} = $location_id;
 	push @all_locations, $data;
@@ -4115,7 +4141,7 @@ sub observations_PUT {
 		overwrite => 1,
 	    },$c);
     } elsif ($version eq 'v1'){
-	print STDERR "OBSERVATION PUT BRAPI V1\n";
+	#print STDERR "OBSERVATION PUT BRAPI V1\n";
 	my $clean_inputs = $c->stash->{clean_inputs};
 	my $observations = $clean_inputs->{observations};
 	save_observation_results($self, $c, $observations, 'v1');

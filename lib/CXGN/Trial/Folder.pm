@@ -131,6 +131,7 @@ sub BUILD {
     my $folder_for_genotyping_projects_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'folder_for_genotyping_projects', 'project_property')->cvterm_id();
     my $folder_for_tracking_activities_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'folder_for_tracking_activities', 'project_property')->cvterm_id();
     my $folder_for_transformations_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'folder_for_transformations', 'project_property')->cvterm_id();
+    my $folder_for_propagations_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'folder_for_propagations', 'project_property')->cvterm_id();
     my $folder_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema,'trial_folder', 'project_property')->cvterm_id();
     my $analyses_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema,'analysis_metadata_json', 'project_property')->cvterm_id();
     my $breeding_program_trial_relationship_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema,'breeding_program_trial_relationship', 'project_relationship')->cvterm_id();
@@ -160,8 +161,10 @@ sub BUILD {
 	    $self->folder_for_tracking_activities(1);
 	} elsif ($folder_type_row->type_id() == $folder_for_transformations_cvterm_id) {
 	    $self->folder_for_transformations(1);
+	} elsif ($folder_type_row->type_id() == $folder_for_propagations_cvterm_id) {
+	    $self->folder_for_propagations(1);
 	} elsif ($folder_type_row->type_id() == $additional_info_cvterm_id) {
-	    my $additional_info = decode_json($folder_type_row->value);
+	    my $additional_info = decode_stored_json($folder_type_row->value);
 	    $self->additional_info($additional_info);
 	}
     }
@@ -169,84 +172,35 @@ sub BUILD {
     if (!$self->folder_type) {
 	my $location_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'project location',  'project_property')->cvterm_id;
 
-	my $breeding_program_type_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema,'breeding_program', 'project_property')->cvterm_id();
-	my $folder_for_trials_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'folder_for_trials', 'project_property')->cvterm_id();
-	my $folder_for_crosses_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'folder_for_crosses', 'project_property')->cvterm_id();
-	my $folder_for_genotyping_trials_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'folder_for_genotyping_trials', 'project_property')->cvterm_id();
-	my $folder_for_genotyping_projects_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'folder_for_genotyping_projects', 'project_property')->cvterm_id();
-	my $folder_for_tracking_activities_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'folder_for_tracking_activities', 'project_property')->cvterm_id();
-	my $folder_for_transformations_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'folder_for_transformations', 'project_property')->cvterm_id();
-	my $folder_for_propagations_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'folder_for_propagations', 'project_property')->cvterm_id();
-	my $folder_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema,'trial_folder', 'project_property')->cvterm_id();
-	my $analyses_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema,'analysis_metadata_json', 'project_property')->cvterm_id();
-	my $breeding_program_trial_relationship_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema,'breeding_program_trial_relationship', 'project_relationship')->cvterm_id();
-	my $additional_info_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema,'project_additional_info', 'project_property')->cvterm_id();
-
-	$self->breeding_program_cvterm_id($breeding_program_type_id);
-	$self->folder_cvterm_id($folder_cvterm_id);
-	$self->breeding_program_trial_relationship_id($breeding_program_trial_relationship_id);
-
-	my $folder_type = $self->bcs_schema()->resultset('Project::Projectprop')-> search( { project_id => $self->folder_id() });
-	while (my $folder_type_row = $folder_type->next) {
-	    if ($folder_type_row->type_id() == $self->folder_cvterm_id() ) {
-		$self->folder_type("folder");
-		$self->is_folder(1);
-	    } elsif ($folder_type_row->type_id() == $self->breeding_program_cvterm_id()) {
-		$self->folder_type("breeding_program");
-		$self->breeding_program($row);
-	    } elsif ($folder_type_row->type_id() == $folder_for_trials_cvterm_id) {
-		$self->folder_for_trials(1);
-	    } elsif ($folder_type_row->type_id() == $folder_for_crosses_cvterm_id) {
-		$self->folder_for_crosses(1);
-	    } elsif ($folder_type_row->type_id() == $folder_for_genotyping_trials_cvterm_id) {
-		$self->folder_for_genotyping_trials(1);
-	    } elsif ($folder_type_row->type_id() == $folder_for_genotyping_projects_cvterm_id) {
-		$self->folder_for_genotyping_projects(1);
-	    } elsif ($folder_type_row->type_id() == $folder_for_tracking_activities_cvterm_id) {
-		$self->folder_for_tracking_activities(1);
-	    } elsif ($folder_type_row->type_id() == $folder_for_transformations_cvterm_id) {
-		$self->folder_for_transformations(1);
-	    } elsif ($folder_type_row->type_id() == $folder_for_propagations_cvterm_id) {
-		$self->folder_for_propagations(1);
-	    } elsif ($folder_type_row->type_id() == $additional_info_cvterm_id) {
-		my $additional_info = decode_stored_json($folder_type_row->value);
-		$self->additional_info($additional_info);
+	my $trial_type_rs = $self->bcs_schema->resultset("Project::Project")->search({ 'me.project_id' => $self->folder_id })->search_related('projectprops');
+	while (my $tt = $trial_type_rs->next()) {
+	    if ($tt->value eq 'crossing_trial') {
+		$self->folder_type("cross");
+	    } elsif ($tt->value eq 'genotyping_plate') {
+		$self->folder_type("genotyping_trial");
+	    } elsif ($tt->value eq 'genotyping_plate') {
+		$self->folder_type("genotyping_trial");
+	    } elsif (($tt->value eq 'genotype_data_project') || ($tt->value eq 'pcr_genotype_data_project')) {
+		$self->folder_type("genotyping_project");
+	    } elsif ($tt->value eq 'sampling_trial') {
+		$self->folder_type("sampling_trial");
+	    } elsif ($tt->value eq 'activity_record') {
+		$self->folder_type('activity');
+	    } elsif ($tt->value eq 'transformation_project') {
+		$self->folder_type('transformation');
+	    } elsif ($tt->value eq 'propagation_project') {
+		$self->folder_type('propagation');
+	    } elsif ($tt->type_id == $analyses_cvterm_id) {
+		$self->folder_type("analyses");
+	    } elsif ($tt->type_id == $location_cvterm_id) {
+		$self->location_id($tt->value + 0);
+		my $location = CXGN::Location->new( { bcs_schema => $self->bcs_schema, nd_geolocation_id => $self->location_id } );
+		$self->location_name($location->name());
 	    }
 	}
 
 	if (!$self->folder_type) {
-	    my $location_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->bcs_schema, 'project location',  'project_property')->cvterm_id;
-
-	    my $trial_type_rs = $self->bcs_schema->resultset("Project::Project")->search({ 'me.project_id' => $self->folder_id })->search_related('projectprops');
-	    while (my $tt = $trial_type_rs->next()) {
-		if ($tt->value eq 'crossing_trial') {
-		    $self->folder_type("cross");
-		} elsif ($tt->value eq 'genotyping_plate') {
-		    $self->folder_type("genotyping_trial");
-		} elsif ($tt->value eq 'genotyping_plate') {
-		    $self->folder_type("genotyping_trial");
-		} elsif (($tt->value eq 'genotype_data_project') || ($tt->value eq 'pcr_genotype_data_project')) {
-		    $self->folder_type("genotyping_project");
-		} elsif ($tt->value eq 'sampling_trial') {
-		    $self->folder_type("sampling_trial");
-		} elsif ($tt->value eq 'activity_record') {
-		    $self->folder_type('activity');
-		} elsif ($tt->value eq 'transformation_project') {
-		    $self->folder_type('transformation');
-		} elsif ($tt->value eq 'propagation_project') {
-		    $self->folder_type('propagation');
-		} elsif ($tt->type_id == $analyses_cvterm_id) {
-		    $self->folder_type("analyses");
-		} elsif ($tt->type_id == $location_cvterm_id) {
-		    $self->location_id($tt->value + 0);
-		    my $location = CXGN::Location->new( { bcs_schema => $self->bcs_schema, nd_geolocation_id => $self->location_id } );
-		    $self->location_name($location->name());
-		}
-	    }
-
-	    if (!$self->folder_type) {
-		$self->folder_type("trial");
-	    }
+	    $self->folder_type("trial");
 	}
     }
 
