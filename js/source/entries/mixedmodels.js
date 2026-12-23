@@ -9,7 +9,11 @@ export function init(main_div) {
         main_div = document.getElementById(main_div.startsWith("#") ? main_div.slice(1) : main_div);
     }
 
+    // the save dialogs use the dataset and the model of the results on the page,
+    // not what is selected in the first steps by the time the user saves
+    var prepared_dataset_id;
     var dataset_id;
+    var model_string;
 
     // alert("WELCOME TO MIXED MODELS!");
     get_select_box("datasets", "mixed_model_dataset_select", { "checkbox_name": "mixed_model_dataset_select_checkbox", "analysis_type":"Mixed Models", "show_compatibility":"yes" });
@@ -25,10 +29,9 @@ export function init(main_div) {
     $(document).on('click', '#open_store_adjusted_blups_dialog_button', function (e) {
         $('#generic_save_analysis_dialog').modal("show");
         $('#generic_save_analysis_model_properties').val(model_properties);
-        $('#generic_save_analysis_protocol').val($('#model_string').html());
+        $('#generic_save_analysis_protocol').val(model_string);
         $('#generic_save_analysis_dataset_id').val(dataset_id);
         $('#generic_save_analysis_accession_names').val(accession_names);
-        $('#generic_save_analysis_dataset_id').val(get_dataset_id());
         $('#generic_save_analysis_trait_names').val(traits);
         $('#generic_save_analysis_statistical_ontology_term').val('Adjusted means from BLUPs using LMER R|SGNSTAT:0000034');
         $('#generic_save_analysis_model_language').val('R');
@@ -45,10 +48,9 @@ export function init(main_div) {
     $(document).on('click', '#open_store_blups_dialog_button', function (e) {
         $('#generic_save_analysis_dialog').modal("show");
         $('#generic_save_analysis_model_properties').val(model_properties);
-        $('#generic_save_analysis_protocol').val($('#model_string').html());
+        $('#generic_save_analysis_protocol').val(model_string);
         $('#generic_save_analysis_dataset_id').val(dataset_id);
         $('#generic_save_analysis_accession_names').val(accession_names);
-        $('#generic_save_analysis_dataset_id').val(get_dataset_id());
         $('#generic_save_analysis_trait_names').val(traits);
         $('#generic_save_analysis_statistical_ontology_term').val('Phenotypic BLUPs using LMER R|SGNSTAT:0000035');
         $('#generic_save_analysis_model_language').val('R');
@@ -65,10 +67,9 @@ export function init(main_div) {
     $(document).on('click', '#open_store_adjusted_blues_dialog_button', function (e) {
         $('#generic_save_analysis_dialog').modal("show");
         $('#generic_save_analysis_model_properties').val(model_properties);
-        $('#generic_save_analysis_protocol').val($('#model_string').html());
+        $('#generic_save_analysis_protocol').val(model_string);
         $('#generic_save_analysis_dataset_id').val(dataset_id);
         $('#generic_save_analysis_accession_names').val(accession_names);
-        $('#generic_save_analysis_dataset_id').val(get_dataset_id());
         $('#generic_save_analysis_trait_names').val(traits);
         $('#generic_save_analysis_statistical_ontology_term').val('Adjusted means from BLUEs using LMER R|SGNSTAT:0000036');
         $('#generic_save_analysis_model_language').val('R');
@@ -86,10 +87,9 @@ export function init(main_div) {
     $(document).on('click', '#open_store_blues_dialog_button', function (e) {
         $('#generic_save_analysis_dialog').modal("show");
         $('#generic_save_analysis_model_properties').val(model_properties);
-        $('#generic_save_analysis_protocol').val($('#model_string').html());
+        $('#generic_save_analysis_protocol').val(model_string);
         $('#generic_save_analysis_dataset_id').val(dataset_id);
         $('#generic_save_analysis_accession_names').val(accession_names);
-        $('#generic_save_analysis_dataset_id').val(get_dataset_id());
         $('#generic_save_analysis_trait_names').val(traits);
         $('#generic_save_analysis_statistical_ontology_term').val('Phenotypic BLUEs using LMER R|SGNSTAT:0000037');
         $('#generic_save_analysis_model_language').val('R');
@@ -105,13 +105,13 @@ export function init(main_div) {
 
     $('#mixed_model_analysis_prepare_button').click(function () {
 
-        dataset_id = get_dataset_id();
+        var selected_dataset_id = get_dataset_id();
         var dataset_trait_outliers = $('#dataset_trait_outliers').is(':checked') ? 1 : 0;
 
-        if (dataset_id != false) {
+        if (selected_dataset_id != false) {
             $.ajax({
                 url: '/ajax/mixedmodels/prepare',
-                data: { 'dataset_id': get_dataset_id(),'dataset_trait_outliers': dataset_trait_outliers, },
+                data: { 'dataset_id': selected_dataset_id,'dataset_trait_outliers': dataset_trait_outliers, },
                 success: function (r) {
                     if (r.error) {
                         alert(r.error);
@@ -130,6 +130,7 @@ export function init(main_div) {
                         }
 
                         $('#tempfile').html(r.tempfile);
+                        prepared_dataset_id = selected_dataset_id;
                         //$('#workflow').
 
                     }
@@ -319,6 +320,8 @@ export function init(main_div) {
         var engine = $('input[name="select_engine"]:checked').val();
         //alert("Engine is "+engine);
         var tempfile = $('#tempfile').text();
+        var run_dataset_id = prepared_dataset_id;
+        var run_model_string = $('#model_string').html();
         // the same interaction and variable slope terms as in the model string
         var model_params = extract_model_parameters();
 
@@ -373,6 +376,8 @@ export function init(main_div) {
 			$('#blues_tab_link').show();
 		    }
 
+		    dataset_id = run_dataset_id;
+		    model_string = run_model_string;
 		    accession_names = JSON.stringify(r.accession_names);
 
             
