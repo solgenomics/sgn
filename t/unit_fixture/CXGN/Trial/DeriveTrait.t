@@ -222,4 +222,70 @@ my $plot_phenotypes_for_dry_matter_content = $tn->get_stock_phenotypes_for_trait
 #print STDERR Dumper $plot_phenotypes_for_dry_matter_content;
 ok(scalar(@$plot_phenotypes_for_dry_matter_content) == 3, "check num phenotype for plot is correct");
 
+# rounding, with two plants in each of three plots
+my $rounding_trait = 'fresh root weight|CO_334:0000012';
+my %plant_values = (
+    $plots[0] => [2, 2.4],    # mean 2.2
+    $plots[1] => [-3, -2],    # mean -2.5
+    $plots[2] => [5, 6],      # mean 5.5
+);
+
+sub store_values {
+    my ($values_hash) = @_;
+    my ($error) = CXGN::Phenotypes::StorePhenotypes->new(
+        basepath=>$fix->config->{basepath},
+        dbhost=>$fix->config->{dbhost},
+        dbname=>$fix->config->{dbname},
+        dbuser=>$fix->config->{dbuser},
+        dbpass=>$fix->config->{dbpass},
+        temp_file_nd_experiment_id=>$fix->config->{cluster_shared_tempdir}."/test_temp_nd_experiment_id_delete",
+        bcs_schema=>$fix->bcs_schema,
+        metadata_schema=>$fix->metadata_schema,
+        phenome_schema=>$fix->phenome_schema,
+        user_id=>41,
+        stock_list=>[sort keys %$values_hash],
+        trait_list=>[$rounding_trait],
+        values_hash=>$values_hash,
+        has_timestamps=>0,
+        overwrite_values=>0,
+        metadata_hash=>{ operator => 'janedoe', date => '2017-02-16_04:10:59' },
+        composable_validation_check_name=>$fix->config->{composable_validation_check_name}
+    )->store();
+    return $error;
+}
+
+sub generated_values {
+    my ($method, $rounding) = @_;
+    my ($info, $plots, $traits, $values) = CXGN::BreedersToolbox::DeriveTrait->new({
+        bcs_schema=>$fix->bcs_schema, trait_name=>$rounding_trait, trial_id=>$trial_id, method=>$method, rounding=>$rounding
+    })->generate_plot_phenotypes();
+    return $values;
+}
+
+my %plant_data;
+foreach my $plot (@plots) {
+    $plant_data{$plot."_plant_".$_}->{$rounding_trait} = [$plant_values{$plot}->[$_ - 1], ''] foreach (1, 2);
+}
+ok(!store_values(\%plant_data), "store plant values for the rounding tests");
+
+my %expected = (
+    no_rounding => [2.2, -2.5, 5.5],
+    round       => [2, -3, 6],
+    round_up    => [3, -2, 6],
+    round_down  => [2, -3, 5],
+);
+foreach my $rounding (sort keys %expected) {
+    my $means = generated_values('arithmetic_mean', $rounding);
+    is_deeply([map { $means->{$_}->{$rounding_trait}->[0] } @plots], $expected{$rounding}, "mean, $rounding");
+
+    # every value occurs once in its plot, so no plot has a single mode
+    my $modes = generated_values('mode', $rounding);
+    is_deeply([map { $modes->{$_}->{$rounding_trait}->[0] } @plots], ['', '', ''], "tied mode, $rounding");
+}
+
+ok(!store_values(generated_values('mode', 'round')), "store the generated values of tied modes");
+my $rounding_trait_id = SGN::Model::Cvterm->get_cvterm_row_from_trait_name($fix->bcs_schema, $rounding_trait)->cvterm_id();
+my $stored = $tn->get_stock_phenotypes_for_traits([$rounding_trait_id], 'plot', ['plot_of'], 'accession', 'subject');
+is_deeply([map { $_->[7] } @$stored], [], "a tied mode stores no plot value");
+
 done_testing();
