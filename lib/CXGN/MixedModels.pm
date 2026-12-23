@@ -429,7 +429,8 @@ with the tempfiles stem and the extensions .adjustedBLUPs and .BLUPs, if it was 
 fixed factor, the extension are .adjustedBLUEs and .BLUEs. The files have the
 accession identifiers in the first column, with the remaining columns being the
 adjusted BLUEs, BLUEs, adjusted BLUPs or BLUPs for all the initially selected
-traits.
+traits. Result files of a previous run on the same tempfile are removed before
+the run starts.
 
 The files from the dataset will contain trait names that are incompatible with R. These names are converted using the clean_file subroutine. The conversion takes place and is saved in a file with a .clean extension. Then, the .clean file is moved to the previous file name, such that there is not difference in file naming.
 
@@ -468,6 +469,13 @@ sub run_model {
 
     eval { 
 	
+	# remove the result files of a previous run on the same tempfile,
+	# so that a run that fails does not show the results of an older run
+	#
+	foreach my $f (map { $self->tempfile().".$_" } qw | adjustedBLUPs BLUPs BLUEs adjustedBLUEs anova varcomp |) {
+	    if (-e $f && !unlink($f)) { die "Can't remove old result file $f: $!\n"; }
+	}
+
 	if ($self->engine() eq "lme4") {
 	    ($model, $error) = $self->generate_model();
 	    $executable = " R/mixed_models.R ";
@@ -644,14 +652,19 @@ sub check_factor_names {
 	    return "The factor name \"$name\" is not allowed. Factor names may contain only letters, digits, _ and . and must start with a letter.";
 	}
     }
-    return undef;
+    return;
 }
 
 sub clean_file {
     my $self = shift;
     my $file = shift;
 
-    open(my $PF, "<", $file) || die "Can't open pheno file ".$file."_phenotype.txt";
+    # a rerun on the same tempfile reads the original file again, which
+    # has the trait names of the dataset (the cleaned file has R names)
+    #
+    my $source = -e $file.".before_clean" ? $file.".before_clean" : $file;
+
+    open(my $PF, "<", $source) || die "Can't open pheno file ".$source;
     open(my $CLEAN, ">", $file.".clean") || die "Can't open ".$file.".clean for writing";
 
     open(my $TRAITS, ">", $file.".traits") || die "Can't open ".$file.".traits for writing";
@@ -683,8 +696,10 @@ sub clean_file {
     }
 
     close($PF);
-    print STDERR "moving $file to $file.before_clean...\n";
-    move($file, $file.".before_clean");
+    if ($source eq $file) {
+	print STDERR "moving $file to $file.before_clean...\n";
+	move($file, $file.".before_clean");
+    }
 
     print STDERR "moving $file.clean to $file...\n";
     move($file.".clean", $file);
