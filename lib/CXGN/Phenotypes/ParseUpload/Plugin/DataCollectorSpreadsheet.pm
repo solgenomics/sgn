@@ -7,8 +7,8 @@ package CXGN::Phenotypes::ParseUpload::Plugin::DataCollectorSpreadsheet;
 # Parse Returns %parsed_result = (
 #   data => {
 #       plotname1 => {
-#           varname1 => [12, '2015-06-16T00:53:26Z']
-#           varname2 => [120, '']
+#           varname1 => [[12, '2015-06-16T00:53:26Z'], [14, '2015-06-23T00:53:26Z']]
+#           varname2 => [[120, '']]
 #       }
 #   },
 #   units => [plotname1],
@@ -256,7 +256,7 @@ sub parse {
             }
 
             if ( defined($trait_value) && defined($timestamp) ) {
-                $data{$plot_name}->{$trait_key} = [$trait_value, $timestamp];
+                push @{$data{$plot_name}->{$trait_key}}, [$trait_value, $timestamp];
             } else {
                 $parse_result{'error'} = "Value or timestamp missing.";
                 return \%parse_result;

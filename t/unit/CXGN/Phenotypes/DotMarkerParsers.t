@@ -26,8 +26,8 @@ my @markers = (['dot', '.'], ['NA', 'NA'], ['blank', ''], ['zero', '0']);
 my @formats = (
     ['PhenotypeSpreadsheetSimpleGeneric', 'csv', 0, 1, 0, 1],
     ['PhenotypeSpreadsheet', 'xlsx', 6, 9, 0, 1],
-    ['PhenotypeSpreadsheetCSV', 'csv', 0, 15, 11, 0],
-    ['DataCollectorSpreadsheet', 'xlsx', 0, 6, 0, 0],
+    ['PhenotypeSpreadsheetCSV', 'csv', 0, 15, 11, 1],
+    ['DataCollectorSpreadsheet', 'xlsx', 0, 6, 0, 1],
     ['PhenotypeSpreadsheetAssociatedImages', 'xlsx', 0, 2, 0, 0],
     ['AnalysisPhenotypeSpreadsheetCSV', 'csv', 0, 1, 0, 0],
     ['PhenotypeSpreadsheetSimple', 'xlsx', 0, 1, 0, 1],

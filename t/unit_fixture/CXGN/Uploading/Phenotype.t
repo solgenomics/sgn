@@ -848,7 +848,16 @@ ok($validate_file == 1, "Check if parse validate worksfor datacollector");
 $parsed_file = $parser->parse('datacollector spreadsheet', $filename, 0, 'plots', $f->bcs_schema);
 ok($parsed_file, "Check if parse parse datacollector works");
 
-is_deeply($parsed_file, {
+# The parser returns a list of readings; this file has one reading per plot and trait.
+my %single_readings;
+foreach my $plot (keys %{$parsed_file->{data}}) {
+    foreach my $trait (keys %{$parsed_file->{data}->{$plot}}) {
+        my $readings = $parsed_file->{data}->{$plot}->{$trait};
+        $single_readings{$plot}->{$trait} = @$readings == 1 ? $readings->[0] : $readings;
+    }
+}
+
+is_deeply({ %$parsed_file, data => \%single_readings }, {
 	'data' => {
 	                      'test_trial22' => {
 	                                          'fresh shoot weight|CO_334:0000016' => [
