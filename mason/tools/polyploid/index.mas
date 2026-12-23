@@ -57,6 +57,8 @@ $tool => ''
               <b>Call dosages</b><span>From read counts (updog) or SNP-array intensities (fitPoly, ClusterCall), before loading the genotypes.</span></button>
             <button type="button" class="bb-choice" data-wf="tubar"><span class="glyphicon glyphicon-picture"></span>
               <b>Tuber images</b><span>Shape and skin traits with TubAR from the plot photos already in Breedbase (plot list or dataset).</span></button>
+            <button type="button" class="bb-choice" data-wf="refmap"><span class="glyphicon glyphicon-road"></span>
+              <b>Reference linkage map</b><span>Store a published map of your species (suggested for this database) or upload your own; new MAPpoly maps can follow its groups and marker order.</span></button>
           </div>
         </div>
 
@@ -209,6 +211,49 @@ $tool => ''
         </div>
 
         <!-- uploads: TubAR -->
+        <div class="bb-card pp-wf pp-wf-refmap">
+          <h3>Reference linkage map</h3>
+          <div class="bb-segs" id="pp_r_source">
+            <button type="button" class="bb-seg on" data-v="catalogue">Suggested for this database</button>
+            <button type="button" class="bb-seg" data-v="file">Upload a map (template)</button>
+          </div>
+          <div class="pp-r-catalogue">
+            <p class="bb-help" id="pp_r_species"></p>
+            <div id="pp_r_entries"><span class="bb-spin"></span> Loading...</div>
+          </div>
+          <div class="pp-r-file" style="display:none">
+            <p class="bb-help">One row per marker. Required columns: <code>marker</code>, <code>linkage_group</code>, <code>position_cM</code>; optional: <code>chromosome</code> and <code>position_bp</code> (physical position, so markers named differently in your genotyping protocol can still be placed when they use the same genome assembly). CSV, tab-separated, Excel (.xlsx) or a zip holding one of them. Common other headers (SNP, LG, cM, chr, bp...) are recognised; markers named like <code>chr01_123456</code> get their chromosome and position from the name.</p>
+            <p><a class="btn btn-default btn-sm" href="/ajax/polyploid/map_template"><span class="glyphicon glyphicon-download-alt"></span> Download the template (CSV)</a></p>
+            <div class="form-inline pp-form-row">
+              <label>File <input type="file" id="pp_r_file" accept=".csv,.tsv,.txt,.xlsx,.xls,.zip" /></label>
+            </div>
+            <div class="form-inline pp-form-row">
+              <label>Map name <input class="form-control" id="pp_r_name" placeholder="e.g. Atlantic x B1829-5 2019" size="30" /></label>
+              <label>Species <input class="form-control" id="pp_r_species_in" list="pp_r_species_list" size="22" /><datalist id="pp_r_species_list"></datalist></label>
+              <label>Ploidy <input class="form-control pp-num" id="pp_r_ploidy" value="4" /></label>
+            </div>
+            <div class="form-inline pp-form-row">
+              <label>Mapping population <input class="form-control" id="pp_r_population" placeholder="e.g. F1, 156 individuals" size="26" /></label>
+              <label>Parents <input class="form-control" id="pp_r_parents" placeholder="P1 x P2" size="22" /></label>
+            </div>
+            <div class="form-inline pp-form-row">
+              <label>Citation <input class="form-control" id="pp_r_citation" size="50" placeholder="authors, year, journal" /></label>
+              <label>DOI <input class="form-control" id="pp_r_doi" size="22" placeholder="10.xxxx/..." /></label>
+            </div>
+            <details><summary>Other column names or an Excel sheet</summary>
+              <p class="pp-muted">Only when the headers are not recognised: write the header of each column as it is in your file.</p>
+              <div class="form-inline pp-form-row">
+                <label>marker <input class="form-control input-sm pp-r-col" data-k="marker" size="12" /></label>
+                <label>linkage group <input class="form-control input-sm pp-r-col" data-k="group" size="12" /></label>
+                <label>cM <input class="form-control input-sm pp-r-col" data-k="cM" size="10" /></label>
+                <label>chromosome <input class="form-control input-sm pp-r-col" data-k="chrom" size="10" /></label>
+                <label>bp <input class="form-control input-sm pp-r-col" data-k="bp" size="10" /></label>
+                <label>Excel sheet <input class="form-control input-sm" id="pp_r_sheet" size="10" placeholder="first" /></label>
+              </div>
+            </details>
+          </div>
+        </div>
+
         <div class="bb-card pp-wf pp-wf-tubar">
           <h3>Tuber photos stored in Breedbase</h3>
           <p class="bb-help">TubAR measures the photos already linked to the plots (or plants): taken on a light box and added from the plot page, Field Book or the image upload. Nothing is uploaded here. Choose the plots with a plot list or a dataset; the traits come back per plot (length, width, length/width, roundness, compactness, area, redness, lightness, skinning; Miller et al., 2023).</p>
@@ -237,6 +282,11 @@ $tool => ''
 
       <!-- ===================== 3. settings ===================== -->
       <section class="pp-step" data-step="3" style="display:none">
+        <div class="bb-card pp-wf pp-wf-refmap">
+          <h3>How the map is prepared</h3>
+          <p class="bb-help">The job downloads or reads the map, recognises its columns, and normalises it for MAPpoly: one position per marker (a duplicated marker keeps its first position), rows without a position left out, linkage groups named the same way (<code>LG01</code>, <code>chr01</code> and <code>1</code> all become <code>1</code>), markers sorted by cM. It reports what it changed. Nothing is stored until you click <b>Store the map</b> on the results.</p>
+          <p class="bb-help">A stored reference map appears in the map viewer and BrAPI <code>/maps</code>. In <b>Linkage map &amp; QTL</b>, choose <i>Group and order by a reference linkage map</i>: your markers are placed on it by name (or by chromosome and position on the same assembly), and MAPpoly estimates phases and distances in your family following its order.</p>
+        </div>
         <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas pp-newmap">
           <h3>Marker and sample filters</h3>
           <div class="form-inline pp-form-row">
@@ -262,6 +312,13 @@ $tool => ''
             <label class="bb-option"><input type="radio" name="pp_grouping" value="rf" />
               <span class="bb-option-title">Group and order from recombination</span>
               <span class="bb-option-text">UPGMA grouping and MDS ordering from the pairwise recombination fractions (no reference needed; slower).</span></label>
+            <label class="bb-option"><input type="radio" name="pp_grouping" value="reference" />
+              <span class="bb-option-title">Group and order by a reference linkage map</span>
+              <span class="bb-option-text">Linkage groups and marker order of a published map stored in Breedbase; MAPpoly estimates phases and distances in this family. Markers not on that map are left out.</span></label>
+          </div>
+          <div class="pp-ref-only form-inline pp-form-row" style="display:none">
+            <label>Reference map <select class="form-control" id="pp_m_refmap"><option value="">Loading...</option></select></label>
+            <button type="button" class="btn btn-link btn-sm" data-wf="refmap" data-go="2"><span class="glyphicon glyphicon-plus"></span> Store a reference map</button>
           </div>
           <div class="form-inline pp-form-row">
             <label>Markers per chromosome (max.) <input class="form-control pp-num" id="pp_m_max" value="150" /></label>
@@ -446,6 +503,8 @@ $tool => ''
 </div>
 
 <style>
+.pp-r-list .bb-option { min-width: 0; max-width: 100%; }
+.pp-r-list .bb-option-title, .pp-r-list .bb-option-text { overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
 /* shared look: /util/app_layout.mas (static/css/breedbase_app.css); below only what is specific to this page */
 .pp-app h3 { font-size: 18px; margin: 0 0 6px 0; font-weight: 600; }
 .pp-muted { color: var(--bb-muted); font-size: 12px; }

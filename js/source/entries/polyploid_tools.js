@@ -13,7 +13,7 @@
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 const COLORS = ['#2b7a4b', '#2563eb', '#d97706', '#9333ea', '#dc2626', '#0891b2', '#65a30d', '#db2777', '#4b5563', '#b45309', '#0f766e', '#7c3aed'];
-const WF_LABEL = { linkage_qtl: 'Linkage map & QTL', gwas: 'GWAS', dosage: 'Call dosages', tubar: 'Tuber images', updog: 'Dosage calling (updog)', fitpoly: 'Dosage calling (fitPoly)', clustercall: 'Dosage calling (ClusterCall)' };
+const WF_LABEL = { linkage_qtl: 'Linkage map & QTL', gwas: 'GWAS', dosage: 'Call dosages', tubar: 'Tuber images', refmap: 'Reference linkage map', updog: 'Dosage calling (updog)', fitpoly: 'Dosage calling (fitPoly)', clustercall: 'Dosage calling (ClusterCall)' };
 const SRC_LABEL = { field: 'field', nirs: 'NIRS', imagery: 'drone imagery', image_analysis: 'image analysis' };
 
 const state = {
@@ -83,6 +83,7 @@ function setWorkflow(wf) {
     $('.pp-wf-' + wf).show();
     $('#pp_step1_next').prop('disabled', false).text('Next: data');
     if (wf === 'tubar') loadTubarSources();
+    if (wf === 'refmap') loadCatalogue();
     refreshOptionCards();
     renderSummary();
 }
@@ -103,7 +104,12 @@ function refreshOptionCards() {
         : 'p-values of the score statistic at each position (QTLpoly defaults: forward 0.01, backward 0.0001).');
     const grouping = $('input[name=pp_grouping]:checked').val();
     $('.pp-rf-only').toggle(grouping === 'rf');
-    $('.pp-genome-only').toggle(grouping !== 'rf');
+    $('.pp-genome-only').toggle(grouping === 'chromosome');
+    $('.pp-ref-only').toggle(grouping === 'reference');
+    if (grouping === 'reference' && !state.maps) loadStoredMaps();
+    const rsrc = refSource();
+    $('.pp-r-catalogue').toggle(rsrc === 'catalogue');
+    $('.pp-r-file').toggle(rsrc === 'file');
     const de = $('input[name=pp_dosage_engine]:checked').val();
     $('.pp-dosage-updog').toggle(de === 'updog');
     $('#pp_dosage_file_help').text({
@@ -127,6 +133,87 @@ function refreshOptionCards() {
     $('#pp_d_p1, #pp_d_p2').attr('placeholder', fromProtocol ? 'accession name' : 'name in the file');
 }
 
+/** reference maps (and MAPpoly maps) that can group and order a new map */
+function fillRefMapSelect() {
+    const sel = $('#pp_m_refmap');
+    const cur = sel.val() || state.refMapWanted;
+    const maps = (state.maps || []).slice().sort((a, b) => (a.kind === 'reference' ? 0 : 1) - (b.kind === 'reference' ? 0 : 1));
+    if (!maps.length) { sel.html('<option value="">No map stored yet: store a reference map first</option>'); return; }
+    sel.html('<option value="">Choose a map...</option>' + maps.map(m => '<option value="' + m.map_id + '">' + esc(m.name) + ' (' + (m.kind === 'reference' ? 'reference' : 'MAPpoly')
+        + (m.species ? ', ' + m.species : '') + (m.ploidy ? ', ' + m.ploidy + 'x' : '') + ', ' + m.n_groups + ' groups, ' + m.n_markers + ' markers)</option>').join(''));
+    if (cur && maps.find(m => String(m.map_id) === String(cur))) sel.val(String(cur));
+}
+
+// ---------------------------------------------------------------------------
+// reference linkage maps: catalogue for the species of the database, or upload
+// ---------------------------------------------------------------------------
+
+function refSource() { return $('#pp_r_source .bb-seg.on').data('v') || 'catalogue'; }
+
+function loadCatalogue() {
+    if (state.catalogue) { renderCatalogue(); return; }
+    get('/ajax/polyploid/reference_catalogue').then(r => { state.catalogue = r; renderCatalogue(); })
+        .catch(e => $('#pp_r_entries').html(alertBox('danger', esc(e.message))));
+}
+
+function renderCatalogue() {
+    const r = state.catalogue;
+    const sp = asList(r.species);
+    $('#pp_r_species_list').html(sp.map(x => '<option value="' + esc(x.species) + '">').join(''));
+    if (!$('#pp_r_species_in').val() && sp.length) $('#pp_r_species_in').val(sp[0].species);
+    $('#pp_r_species').html(!sp.length ? 'No species found in the database.'
+        : sp[0].preferred ? 'This database is for <b><i>' + esc(sp[0].species) + '</i></b> (preferred species of the site): maps of this species and genus are offered.'
+        : 'This database holds accessions of ' + sp.slice(0, 5).map(x => '<i>' + esc(x.species) + '</i> (' + x.n_accessions + ')').join(', ') + ': maps of these species and genera are offered.');
+    const entries = asList(r.entries);
+    const card = e => '<label class="bb-option' + (state.refEntry === e.id ? ' on' : '') + (e.available ? '' : ' disabled') + '"><input type="radio" name="pp_r_entry" value="' + esc(e.id) + '"' + (e.available ? '' : ' disabled') + (state.refEntry === e.id ? ' checked' : '') + ' />'
+        + '<span class="bb-option-title">' + esc(e.name) + ' <span class="pp-muted">' + asList(e.species).map(x => '<i>' + esc(x) + '</i>').join(', ') + (e.ploidy ? ', ' + e.ploidy + 'x' : '') + '</span>'
+        + (e.match === 'species' ? ' <span class="bb-pill bb-pill-ok">your species</span>' : e.match === 'genus' ? ' <span class="bb-pill">same genus</span>' : '')
+        + (e.stored_map_id ? ' <span class="bb-pill bb-pill-open">already stored</span>' : '') + '</span>'
+        + '<span class="bb-option-text">' + esc(e.population || '') + (e.n_markers ? ' &middot; ' + e.n_markers + ' markers, ' + e.n_groups + ' groups' : '')
+        + (e.markers ? '<br>Markers: ' + esc(e.markers) : '') + '<br>' + esc(e.citation || '') + (e.doi ? ' <a href="https://doi.org/' + esc(e.doi) + '" target="_blank">doi:' + esc(e.doi) + '</a>' : '')
+        + '<br><span class="pp-muted pp-r-src">Source: ' + (/^https?:\/\//.test(e.source_label || '') ? '<a href="' + esc(e.source_label) + '" target="_blank" title="' + esc(e.source_label) + '">' + esc(e.source_label.replace(/^https?:\/\/([^/]+).*$/, '$1')) + '</a>' : esc(e.source_label || ''))
+            + (e.license ? ' &middot; ' + esc(e.license) : '') + '</span>'
+        + (e.stored_map_id ? '<br><a href="/cview/map.pl?map_id=' + e.stored_map_id + '" target="_blank">Open the stored copy</a>' : '')
+        + (e.available ? '' : '<br><b>Not available on this server.</b>') + '</span></label>';
+    // only maps of the species (or genus) of this database are offered
+    const h = entries.length ? '<div class="bb-options pp-r-list">' + entries.map(card).join('') + '</div>'
+        : alertBox('info', 'No published map in the catalogue is for the species of this database. Upload a map from a paper or a colleague with the template (<i>Upload a map</i>).');
+    $('#pp_r_entries').html(h);
+    renderSummary();
+}
+
+/** results of a reference map run: what was read and changed, then store */
+function refmapHtml(runId, res, meta) {
+    const m = res.map || {};
+    const ref = res.reference || {};
+    const notes = m.notes || {};
+    const cols = m.columns || {};
+    const groups = rows(m.groups);
+    const head = rows(m.head);
+    let h = '<div class="bb-card"><h3>Reference linkage map</h3><div class="bb-stats">' + stat(m.n_markers, 'markers') + stat(m.n_groups, 'linkage groups')
+        + stat(fmt(m.length_cM, 0) + ' cM', 'total length') + stat(m.with_physical, 'with physical position') + '</div>'
+        + '<p class="bb-help">Columns read: ' + ['marker', 'group', 'cM', 'chrom', 'bp'].filter(k => cols[k]).map(k => '<b>' + esc(k) + '</b> &larr; <code>' + esc(cols[k]) + '</code>').join(', ')
+        + '. ' + (notes.rows_in ? notes.rows_in + ' rows in the file' : '') + (notes.duplicated_markers ? ', ' + notes.duplicated_markers + ' duplicated marker(s) kept once' : '')
+        + (notes.rows_without_position ? ', ' + notes.rows_without_position + ' row(s) without a position left out' : '')
+        + (notes.positions_from_names ? ', chromosome and position read from ' + notes.positions_from_names + ' marker name(s)' : '')
+        + (notes.group_names ? '; group names normalised (' + asList(notes.group_names).slice(0, 6).map(esc).join(', ') + (asList(notes.group_names).length > 6 ? ', ...' : '') + ')' : '') + '.</p>'
+        + '<div class="bb-table-wrap"><table class="bb-table"><thead><tr><th>Group</th><th>Markers</th><th>Length (cM)</th><th>Largest gap (cM)</th><th>With physical position</th></tr></thead><tbody>'
+        + groups.map(g => '<tr><td>' + esc(g.group) + '</td><td>' + g.n_markers + '</td><td>' + fmt(g.length_cM, 1) + '</td><td>' + fmt(g.max_gap_cM, 1) + '</td><td>' + g.with_physical + '</td></tr>').join('')
+        + '</tbody></table></div>'
+        + (head.length ? '<details><summary>First rows</summary><div class="bb-table-wrap"><table class="bb-table"><thead><tr><th>group</th><th>marker</th><th>cM</th><th>chrom</th><th>bp</th></tr></thead><tbody>'
+            + head.map(x => '<tr><td>' + esc(x.group) + '</td><td>' + esc(x.marker) + '</td><td>' + esc(x.cM) + '</td><td>' + esc(x.chrom) + '</td><td>' + esc(x.bp) + '</td></tr>').join('') + '</tbody></table></div></details>' : '')
+        + '<div class="pp-files">' + fileLink(runId, (res.files || {}).map, 'Normalised map (CSV)') + '</div></div>';
+    const saved = (meta || {}).saved_map_id;
+    h += '<div class="bb-card"><h3>Store the map in Breedbase</h3><div id="pp_r_save_box">'
+        + (saved ? alertBox('success', 'Stored as map ' + saved + ': <a href="/cview/map.pl?map_id=' + saved + '" target="_blank">open it in the map viewer</a>.')
+            : '<p class="bb-help">Stored as a genetic map (map viewer, BrAPI /maps), with the normalised table archived. It then appears under <i>Group and order by a reference linkage map</i> in <b>Linkage map &amp; QTL</b>.</p>'
+            + '<div class="form-inline pp-form-row"><label>Name <input class="form-control" id="pp_r_save_name" size="40" value="' + esc(ref.name || '') + '" /></label></div>'
+            + '<label style="width:100%">Description <input class="form-control" id="pp_r_save_desc" style="width:100%" placeholder="optional: written from the citation and source when empty" /></label>'
+            + '<p><button class="btn btn-primary" id="pp_r_save" data-run="' + esc(runId) + '"><span class="glyphicon glyphicon-floppy-disk"></span> Store the map</button></p>')
+        + '<div id="pp_r_save_msg"></div></div></div>';
+    return h;
+}
+
 /** linkage map: built in the run, or stored in Breedbase */
 function mapSource() { return $('#pp_map_source .bb-seg.on').data('v') || 'new'; }
 
@@ -134,13 +221,17 @@ function loadStoredMaps() {
     return get('/ajax/polyploid/maps').then(r => {
         state.maps = asList(r.maps);
         state.canSaveMaps = !!r.can_save;
-        if (state.storedMap && !state.maps.find(m => m.map_id === state.storedMap)) state.storedMap = null;
-        if (!state.maps.length) {
-            $('#pp_stored_maps').html(alertBox('info', 'No map is stored yet. Build one ("Build a new map"), then use <b>Save map</b> on its results.'));
+        fillRefMapSelect();
+        // QTL starts from a MAPpoly result; reference maps only order markers
+        const qtlMaps = state.maps.filter(m => m.kind !== 'reference');
+        if (state.storedMap && !qtlMaps.find(m => m.map_id === state.storedMap)) state.storedMap = null;
+        if (!qtlMaps.length) {
+            $('#pp_stored_maps').html(alertBox('info', 'No MAPpoly map is stored yet. Build one ("Build a new map"), then use <b>Save map</b> on its results.'
+                + (state.maps.length ? ' Reference maps (' + state.maps.length + ') hold no genotype probabilities: they order the markers of a new map.' : '')));
             return;
         }
         $('#pp_stored_maps').html('<div class="bb-table-wrap"><table class="bb-table"><thead><tr><th></th><th>Map</th><th>Parents (P1 &times; P2)</th><th>Family</th><th>Ploidy</th><th>Groups / markers</th><th>Progeny</th><th>Protocol</th><th>Saved</th><th></th></tr></thead><tbody>'
-            + state.maps.map(m => '<tr><td><input type="radio" name="pp_stored_map" value="' + m.map_id + '"' + (state.storedMap === m.map_id ? ' checked' : '') + ' /></td>'
+            + qtlMaps.map(m => '<tr><td><input type="radio" name="pp_stored_map" value="' + m.map_id + '"' + (state.storedMap === m.map_id ? ' checked' : '') + ' /></td>'
                 + '<td><b>' + esc(m.name) + '</b>' + (m.description ? '<div class="pp-muted">' + esc(m.description) + '</div>' : '') + '</td>'
                 + '<td>' + esc((m.parent1 || '?') + ' \u00d7 ' + (m.parent2 || '?')) + '</td><td>' + esc(m.population || '') + '</td><td>' + esc(m.ploidy) + '</td>'
                 + '<td>' + m.n_groups + ' / ' + m.n_markers + '</td><td>' + m.n_progeny + '</td><td>' + esc(m.protocol || '') + '</td><td>' + esc(m.date || '') + '</td>'
@@ -461,7 +552,9 @@ function params() {
                    seg_pval: $('#pp_f_seg').is(':checked') ? 'bonferroni' : 'none' }
     };
     if (state.wf === 'linkage_qtl') {
-        p.map = { grouping: $('input[name=pp_grouping]:checked').val(), order: $('input[name=pp_grouping]:checked').val() === 'rf' ? 'mds' : 'genome',
+        const grp = $('input[name=pp_grouping]:checked').val();
+        p.map = { grouping: grp, order: grp === 'rf' ? 'mds' : grp === 'reference' ? 'reference' : 'genome',
+                  reference_map_id: grp === 'reference' ? $('#pp_m_refmap').val() : null,
                   max_markers: num('pp_m_max', 150), error: num('pp_m_error', 0.05), expected_groups: $('#pp_m_groups').val(),
                   chromosomes: $('#pp_m_chroms').val().split(/[\s,;]+/).filter(x => x) };
         p.qtl = { engine: $('input[name=pp_qtl_engine]:checked').val(), strategy: $('input[name=pp_q_strategy]:checked').val(),
@@ -498,6 +591,8 @@ function renderSummary() {
             items.push(['Population', popSource() === 'dataset' ? 'progeny of the dataset' : (state.family ? state.family.name : '-')]);
             items.push(['Parents', ($('#pp_p1').val() || '?') + ' \u00d7 ' + ($('#pp_p2').val() || '?')]);
             items.push(['Population check', $('#pp_popcheck').is(':checked') ? 'on (max ' + num('pp_pop_max', 5) + '% incompatible)' : 'off']);
+            const grp = $('input[name=pp_grouping]:checked').val();
+            items.push(['Groups and order', grp === 'rf' ? 'from recombination' : grp === 'reference' ? 'reference map: ' + ($('#pp_m_refmap').val() ? $('#pp_m_refmap option:selected').text() : '-') : 'reference genome']);
         }
         items.push(['Dataset', state.dataset ? state.dataset.name + ($('#pp_validated').is(':checked') ? ' (validated trials)' : '') : '-']);
         const pr = state.protocols.find(x => String(x.protocol_id) === $('#pp_protocol').val());
@@ -513,6 +608,14 @@ function renderSummary() {
             items.push(['Accessions', state.dataset ? state.dataset.name : 'every sample of the protocol']);
         } else {
             items.push(['File', ($('#pp_dosage_file')[0].files[0] || {}).name || '-']);
+        }
+    } else if (state.wf === 'refmap') {
+        if (refSource() === 'catalogue') {
+            const e = asList((state.catalogue || {}).entries).find(x => x.id === state.refEntry);
+            items.push(['Map', e ? e.name : '-'], ['Source', e ? e.source_label : '-']);
+        } else {
+            items.push(['File', ($('#pp_r_file')[0].files[0] || {}).name || '-'], ['Name', $('#pp_r_name').val() || '-'],
+                       ['Species', $('#pp_r_species_in').val() || '-'], ['Ploidy', $('#pp_r_ploidy').val()]);
         }
     } else if (state.wf === 'tubar') {
         const src = tubarSource();
@@ -530,6 +633,22 @@ function renderSummary() {
 function runCheck() {
     const box = $('#pp_check');
     $('#pp_run').prop('disabled', true);
+    if (state.wf === 'refmap') {
+        const errs = [];
+        if (state.catalogue && !state.catalogue.can_save) errs.push('Storing a reference map needs a submitter or curator account.');
+        if (refSource() === 'catalogue') {
+            if (!state.refEntry) errs.push('Choose a map of the list (step 2).');
+        } else {
+            if (!$('#pp_r_file')[0].files[0]) errs.push('Choose the map file (step 2).');
+            if (!$('#pp_r_name').val().trim()) errs.push('Give the map a name (step 2).');
+            if (!$('#pp_r_species_in').val().trim()) errs.push('Give the species (step 2).');
+            const pl = Number($('#pp_r_ploidy').val());
+            if (!(pl >= 2 && pl <= 16)) errs.push('Set the ploidy (2 to 16).');
+        }
+        box.html(checkList(errs, [], {}));
+        $('#pp_run').prop('disabled', errs.length > 0);
+        return;
+    }
     if (state.wf === 'dosage' || state.wf === 'tubar') {
         const file = state.wf === 'dosage' ? $('#pp_dosage_file')[0].files[0] : null;
         const errs = [];
@@ -600,7 +719,19 @@ function startRun() {
     $('#pp_run').prop('disabled', true);
     const notify = $('#pp_notify').is(':checked') ? 1 : 0;
     let req;
-    if (state.wf === 'dosage' || state.wf === 'tubar') {
+    if (state.wf === 'refmap') {
+        const fd = new FormData();
+        if (refSource() === 'catalogue') {
+            fd.append('catalogue_id', state.refEntry);
+        } else {
+            fd.append('file', $('#pp_r_file')[0].files[0]);
+            const f = { name: '#pp_r_name', species: '#pp_r_species_in', ploidy: '#pp_r_ploidy', population: '#pp_r_population', parents: '#pp_r_parents', citation: '#pp_r_citation', doi: '#pp_r_doi', sheet: '#pp_r_sheet' };
+            Object.keys(f).forEach(k => fd.append(k, $(f[k]).val().trim()));
+            $('.pp-r-col').each(function() { fd.append('col_' + $(this).data('k'), $(this).val().trim()); });
+        }
+        fd.append('notify', notify);
+        req = post('/ajax/polyploid/reference_run', fd, true);
+    } else if (state.wf === 'dosage' || state.wf === 'tubar') {
         const fd = new FormData();
         const tool = state.wf === 'tubar' ? 'tubar' : $('input[name=pp_dosage_engine]:checked').val();
         fd.append('tool', tool);
@@ -747,6 +878,7 @@ function renderResults(runId, r) {
     if (wf === 'linkage_qtl') h += saveMapHtml(runId, r) + populationHtml(runId, res) + linkageHtml(runId, res) + geneticsHtml(runId, res);
     else if (wf === 'gwas') h += gwasHtml(runId, res) + geneticsHtml(runId, res);
     else if (wf === 'tubar') h += tubarHtml(runId, res);
+    else if (wf === 'refmap') h += refmapHtml(runId, res, r.meta);
     else h += dosageHtml(runId, res);
     h += plotsHtml(runId, res) + diagnosticsHtml(res) + manifestHtml(runId, r);
     $('#pp_results').html(h);
@@ -1367,7 +1499,33 @@ export function init() {
 
     $(document).on('click', '.pp-next', function() { goTo($(this).data('goto')); });
     $('#pp_stepper').on('click', 'li', function() { if (state.wf || $(this).data('step') === 1) goTo($(this).data('step')); });
-    $(document).on('click', '[data-wf]', function() { setWorkflow($(this).data('wf')); if ($(this).closest('.pp-bridge').length) goTo(2); });
+    $(document).on('click', '[data-wf]', function() { setWorkflow($(this).data('wf')); if ($(this).closest('.pp-bridge').length || $(this).data('go')) goTo(2); });
+    $(document).on('click', '#pp_r_source .bb-seg', function() {
+        $('#pp_r_source .bb-seg').removeClass('on'); $(this).addClass('on'); refreshOptionCards(); renderSummary();
+    });
+    $(document).on('change', 'input[name=pp_r_entry]', function() { state.refEntry = this.value; renderCatalogue(); });
+    $(document).on('change', '#pp_r_file, #pp_r_name, #pp_r_species_in, #pp_r_ploidy, #pp_m_refmap', renderSummary);
+    $(document).on('click', '#pp_r_save', function() {
+        const btn = $(this).prop('disabled', true);
+        $('#pp_r_save_msg').html('<span class="bb-spin"></span> Storing...');
+        post('/ajax/polyploid/save_reference_map', { run_id: btn.data('run'), name: $('#pp_r_save_name').val(), description: $('#pp_r_save_desc').val() }).then(r => {
+            state.maps = null;
+            state.catalogue = null;
+            state.refMapWanted = r.map_id;
+            $('#pp_r_save_box').html(alertBox('success', (r.already ? 'Already stored' : 'Stored') + ' as <b>' + esc(r.name) + '</b>' + (r.n_markers ? ' (' + r.n_markers + ' markers in ' + r.n_groups + ' groups' + (r.new_markers ? ', ' + r.new_markers + ' new marker names' : '') + ')' : '')
+                + ': <a href="/cview/map.pl?map_id=' + r.map_id + '" target="_blank">open it in the map viewer</a>.')
+                + '<button class="btn btn-default btn-sm" id="pp_r_use" data-id="' + r.map_id + '"><span class="glyphicon glyphicon-random"></span> Build a linkage map ordered by it</button>');
+        }).catch(e => { $('#pp_r_save_msg').html(alertBox('danger', esc(e.message))); btn.prop('disabled', false); });
+    });
+    $(document).on('click', '#pp_r_use', function() {
+        state.refMapWanted = $(this).data('id');
+        if (window.history && window.history.replaceState) window.history.replaceState(null, '', '/tools/polyploid');
+        setWorkflow('linkage_qtl');
+        $('input[name=pp_grouping][value=reference]').prop('checked', true);
+        loadStoredMaps();
+        refreshOptionCards();
+        goTo(2);
+    });
     $('#pp_family_search').on('click', searchFamilies);
     $('#pp_family_q').on('keydown', e => { if (e.key === 'Enter') searchFamilies(); });
     $('#pp_family_results').on('click', '.pp-family', function() { chooseFamily($(this).data('id')); });

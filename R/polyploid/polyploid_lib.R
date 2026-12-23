@@ -203,12 +203,14 @@ pp_make_seq <- function(dat, mrk) {
 # group. With order 'genome' the markers are thinned evenly along the
 # chromosome to at most max_markers; 'mds' orders them from the
 # recombination fractions (no reference genome needed).
-pp_map_group <- function(dat, mrk, order = c("genome", "mds"), ncpus = 1, error = 0.05, max_markers = 150,
+# order 'reference': mrk is already in the order of a reference linkage
+# map; MAPpoly keeps it and estimates phases and distances in this family
+pp_map_group <- function(dat, mrk, order = c("genome", "mds", "reference"), ncpus = 1, error = 0.05, max_markers = 150,
                          gap_limit = 10) {
   order <- match.arg(order)
   if (length(mrk) > max_markers) {
     pos <- if (!is.null(dat$genome.pos)) as.numeric(dat$genome.pos[match(mrk, dat$mrk.names)]) else NULL
-    o <- if (!is.null(pos) && !all(is.na(pos))) order(pos) else seq_along(mrk)
+    o <- if (order != "reference" && !is.null(pos) && !all(is.na(pos))) order(pos) else seq_along(mrk)
     mrk <- mrk[o][unique(round(seq(1, length(mrk), length.out = max_markers)))]
   }
   seq <- pp_make_seq(dat, mrk)
@@ -216,7 +218,7 @@ pp_map_group <- function(dat, mrk, order = c("genome", "mds"), ncpus = 1, error 
   if (order == "mds") {
     mat <- mappoly::rf_list_to_matrix(tpt, verbose = FALSE)
     seq <- mappoly::make_seq_mappoly(mappoly::mds_mappoly(mat, verbose = FALSE))
-  } else {
+  } else if (order == "genome") {
     seq <- mappoly::make_seq_mappoly(mappoly::get_genomic_order(seq, verbose = FALSE))
   }
   map <- mappoly::est_rf_hmm_sequential(input.seq = seq, twopt = tpt, start.set = 3, thres.twopt = 10,
@@ -633,4 +635,183 @@ pp_plot_dosages <- function(dose, ploidy, main = "Dosage classes") {
   names(tb)[length(tb)] <- "NA"
   graphics::barplot(tb, col = c(grDevices::hcl.colors(ploidy + 1, "Teal"), "grey80"), main = main,
                     xlab = "ALT allele dosage", ylab = "calls", border = NA)
+}
+
+# ---------------------------------------------------------------------------
+# Reference linkage maps (downloaded from a catalogue entry, or uploaded)
+# ---------------------------------------------------------------------------
+
+# header names recognised for each column of a map table (lower case,
+# spaces and dots read as underscores)
+PP_MAP_COLUMNS <- list(
+  marker = c("marker", "marker_name", "markername", "marker_id", "snp", "snp_id", "snp_name", "locus", "loci", "name", "id", "probe", "probe_id"),
+  group  = c("linkage_group", "lg", "group", "linkage", "lg_name", "homology_group", "hg", "chromosome_lg"),
+  cM     = c("position_cm", "cm", "pos_cm", "genetic_position", "genetic_distance", "distance", "position", "map_position", "cm_position", "location"),
+  chrom  = c("chromosome", "chrom", "chr", "physical_chromosome", "scaffold", "seqid", "sequence"),
+  bp     = c("position_bp", "bp", "pos_bp", "physical_position", "genome_position", "genome_pos", "pos", "start", "coordinate")
+)
+
+pp_norm_header <- function(x) gsub("^_+|_+$", "", gsub("[^a-z0-9]+", "_", tolower(trimws(x))))
+
+# which column holds what: explicit names first (columns = list(marker = "SNP", ...)),
+# then the recognised header names; a chromosome column doubles as the
+# linkage group when there is no group column
+pp_map_detect <- function(tab, columns = list()) {
+  h <- pp_norm_header(names(tab))
+  pick <- function(k) {
+    if (!is.null(columns[[k]])) {
+      i <- match(pp_norm_header(columns[[k]]), h)
+      if (is.na(i)) stop(sprintf("The column '%s' (%s) is not in the file; its columns are: %s.", columns[[k]], k, paste(names(tab), collapse = ", ")))
+      return(i)
+    }
+    i <- match(PP_MAP_COLUMNS[[k]], h)
+    i[!is.na(i)][1]
+  }
+  idx <- lapply(setNames(names(PP_MAP_COLUMNS), names(PP_MAP_COLUMNS)), pick)
+  # a header used twice keeps its first meaning (marker > group > cM > chrom > bp)
+  used <- integer(0)
+  for (k in names(idx)) { if (!is.na(idx[[k]]) && idx[[k]] %in% used) idx[[k]] <- NA; used <- c(used, idx[[k]][!is.na(idx[[k]])]) }
+  if (is.na(idx$group) && !is.na(idx$chrom)) { idx$group <- idx$chrom }
+  if (is.na(idx$marker) || is.na(idx$group) || is.na(idx$cM))
+    stop(sprintf("The map needs the columns marker, linkage_group and position_cM; this file has: %s.", paste(names(tab), collapse = ", ")))
+  idx
+}
+
+# chromosome / linkage-group key, for matching names written differently:
+# 'chr01', 'Chr1', 'ST4.03ch01', 'LG1', 'Ib01', '1' -> '1'; '1A', 'LG1a' -> '1a';
+# subgenome groups 'LG1-1', 'Fvb1-1' -> '1-1'; roman 'chromosomeIV' -> '4'
+pp_chrom_key <- function(x) {
+  x <- tolower(trimws(as.character(x)))
+  rom <- grepl("^(chromosome|chrom|chr|lg|group)?[ _.-]*[ivxl]+$", x)
+  if (any(rom)) x[rom] <- as.character(as.integer(utils::as.roman(toupper(sub("^(chromosome|chrom|chr|lg|group)?[ _.-]*", "", x[rom])))))
+  pat <- "[0-9]+([-.][0-9]+)?[a-z]?$"
+  k <- x
+  has <- grepl(pat, x)
+  k[has] <- gsub("(^|[-.])0+([0-9])", "\\1\\2", regmatches(x, regexpr(pat, x)))
+  k
+}
+
+# reads a map file (csv, tsv, txt, xlsx/xls; sheet and skip optional)
+pp_read_map_file <- function(file, sheet = NULL, skip = 0) {
+  ext <- tolower(tools::file_ext(file))
+  if (ext %in% c("xlsx", "xls")) {
+    tab <- as.data.frame(readxl::read_excel(file, sheet = sheet %||% 1, skip = skip %||% 0, .name_repair = "minimal"), stringsAsFactors = FALSE)
+  } else {
+    first <- readLines(file, n = (skip %||% 0) + 1, warn = FALSE)
+    line <- first[length(first)]
+    sep <- if (grepl("\t", line)) "\t" else if (grepl(",", line)) "," else if (grepl(";", line)) ";" else ""
+    tab <- utils::read.table(file, header = TRUE, sep = sep, skip = skip %||% 0, quote = "\"'", comment.char = "",
+                             stringsAsFactors = FALSE, check.names = FALSE, fill = TRUE, strip.white = TRUE)
+  }
+  tab[, names(tab) != "", drop = FALSE]
+}
+
+# the normalised map: group, marker, cM (+ chrom, bp when known), sorted by
+# group (natural order) and cM. Duplicated markers keep their first
+# position; markers named like chromosome_position give chrom and bp.
+# name_regex: a Perl regular expression whose two groups are the chromosome
+# and base pair of a marker name (e.g. '^Tf_(?:Tl_)?S(\\d+)_(\\d+)'); marker_prefix:
+# list(pattern, prefix) prefixes the names matching pattern (e.g. SolCAP names
+# published without 'solcap_snp_')
+pp_normalize_map <- function(tab, columns = list(), group_prefix_strip = TRUE, name_regex = NULL, marker_prefix = NULL) {
+  idx <- pp_map_detect(tab, columns)
+  num <- function(v) suppressWarnings(as.numeric(gsub(",", ".", as.character(v))))
+  m <- data.frame(group = trimws(as.character(tab[[idx$group]])), marker = trimws(as.character(tab[[idx$marker]])),
+                  cM = num(tab[[idx$cM]]), stringsAsFactors = FALSE)
+  m$chrom <- if (!is.na(idx$chrom)) trimws(as.character(tab[[idx$chrom]])) else NA_character_
+  m$chrom[!is.na(m$chrom) & m$chrom == ""] <- NA
+  m$bp <- if (!is.na(idx$bp)) num(tab[[idx$bp]]) else NA_real_
+  notes <- list(columns = lapply(idx, function(i) if (is.na(i)) NULL else names(tab)[i]), rows_in = nrow(m))
+  if (!is.null(marker_prefix) && !is.null(marker_prefix$pattern)) {
+    hit <- grepl(marker_prefix$pattern, m$marker, perl = TRUE)
+    m$marker[hit] <- paste0(marker_prefix$prefix, m$marker[hit])
+    notes$names_prefixed <- sum(hit)
+  }
+  if (!is.null(name_regex)) {
+    hit <- is.na(m$bp) & grepl(name_regex, m$marker, perl = TRUE)
+    if (any(hit)) {
+      mm <- regmatches(m$marker[hit], regexec(name_regex, m$marker[hit], perl = TRUE))
+      m$chrom[hit] <- vapply(mm, `[`, "", 2)
+      m$bp[hit] <- as.numeric(vapply(mm, `[`, "", 3))
+      notes$positions_from_names <- sum(hit)
+    }
+  }
+  bad <- is.na(m$marker) | m$marker == "" | is.na(m$cM) | is.na(m$group) | m$group == ""
+  notes$rows_without_position <- sum(bad)
+  m <- m[!bad, ]
+  if (!nrow(m)) stop("No row has a marker, a linkage group and a numeric position in cM.")
+  # chromosome and position from names like S1_12345, chr01_12345, Chr1:12345
+  # only when the part before the position looks like a chromosome (chr01, A01, S2, Fvb1-1, scaffold12)
+  pat <- "^(.*?)[_:]([0-9]{3,})$"
+  chr_like <- "^(chr|chromosome|ch|scaffold|scf|contig|lg)?[A-Za-z]{0,3}[0-9]+([-.][0-9]+)?[A-Za-z]?$"
+  from_name <- is.na(m$bp) & grepl(pat, m$marker) & grepl(chr_like, sub(pat, "\\1", m$marker), ignore.case = TRUE)
+  if (any(from_name)) {
+    m$chrom[from_name & is.na(m$chrom)] <- sub(pat, "\\1", m$marker[from_name & is.na(m$chrom)])
+    m$bp[from_name] <- as.numeric(sub(pat, "\\2", m$marker[from_name]))
+    notes$positions_from_names <- (notes$positions_from_names %||% 0) + sum(from_name)
+  }
+  dup <- duplicated(m$marker)
+  notes$duplicated_markers <- sum(dup)
+  if (any(dup)) notes$duplicated_examples <- utils::head(unique(m$marker[dup]), 5)
+  m <- m[!dup, ]
+  key <- pp_chrom_key(m$group)
+  num_key <- suppressWarnings(as.numeric(sub("[-.].*$", "", sub("[a-z]$", "", key))))
+  sub_key <- suppressWarnings(as.numeric(ifelse(grepl("[-.]", key), sub("^[0-9]+[-.]([0-9]+).*$", "\\1", key), 0)))
+  m <- m[order(is.na(num_key), num_key, sub_key, key, m$cM), ]
+  # only when no two group names fall on the same key ('LG1-1' and 'LG1-2' stay apart)
+  if (group_prefix_strip && all(grepl("^[0-9]+([-.][0-9]+)?[a-z]?$", pp_chrom_key(m$group))) &&
+      length(unique(pp_chrom_key(m$group))) == length(unique(m$group))) {
+    # '01', 'LG1', 'chr01' -> '1' when every group has a number; the original stays in notes
+    notes$group_names <- unique(m$group)
+    m$group <- toupper(pp_chrom_key(m$group))
+  }
+  rownames(m) <- NULL
+  list(map = m, notes = notes)
+}
+
+pp_map_summary <- function(m) {
+  do.call(rbind, lapply(split(m, factor(m$group, levels = unique(m$group))), function(g) {
+    d <- diff(sort(g$cM))
+    data.frame(group = g$group[1], n_markers = nrow(g), start_cM = min(g$cM), length_cM = round(max(g$cM) - min(g$cM), 2),
+               max_gap_cM = if (length(d)) round(max(d), 2) else 0,
+               with_physical = sum(!is.na(g$bp)), stringsAsFactors = FALSE)
+  }))
+}
+
+pp_plot_reference_map <- function(m, main = "Reference linkage map") {
+  gs <- unique(m$group)
+  len <- tapply(m$cM, factor(m$group, levels = gs), max)
+  graphics::par(mar = c(4, 4, 3, 1))
+  graphics::plot(NA, xlim = c(0.5, length(gs) + 0.5), ylim = rev(c(0, max(len, na.rm = TRUE) * 1.02)), xaxt = "n",
+                 xlab = "Linkage group", ylab = "cM", main = main)
+  graphics::axis(1, at = seq_along(gs), labels = gs, las = if (length(gs) > 15) 2 else 1, cex.axis = 0.8)
+  for (i in seq_along(gs)) {
+    y <- m$cM[m$group == gs[i]]
+    graphics::rect(i - 0.18, min(y), i + 0.18, max(y), col = "grey92", border = "grey40")
+    graphics::segments(i - 0.18, y, i + 0.18, y, col = "#3465a4", lwd = 0.6)
+  }
+}
+
+# markers of a MAPpoly dataset placed on a reference map: by marker name
+# (exact, then case-insensitive), then by chromosome and base pair when both
+# sides have physical positions. Returns data.frame(marker, group, cM, by).
+pp_reference_match <- function(mrk, chrom, pos, ref) {
+  out <- data.frame(marker = mrk, group = NA_character_, cM = NA_real_, by = NA_character_, stringsAsFactors = FALSE)
+  i <- match(mrk, ref$marker)
+  j <- match(tolower(mrk), tolower(ref$marker))
+  i[is.na(i)] <- j[is.na(i)]
+  out$group[!is.na(i)] <- ref$group[i[!is.na(i)]]
+  out$cM[!is.na(i)] <- ref$cM[i[!is.na(i)]]
+  out$by[!is.na(i)] <- "name"
+  ok <- !is.na(ref$bp) & !is.na(ref$chrom)
+  if (any(ok) && !is.null(pos)) {
+    rk <- paste(pp_chrom_key(ref$chrom[ok]), round(ref$bp[ok]))
+    dk <- paste(pp_chrom_key(chrom), round(as.numeric(pos)))
+    k <- match(dk, rk)
+    use <- is.na(out$group) & !is.na(k) & !is.na(pos)
+    out$group[use] <- ref$group[ok][k[use]]
+    out$cM[use] <- ref$cM[ok][k[use]]
+    out$by[use] <- "position"
+  }
+  out
 }

@@ -28,6 +28,7 @@ use File::Temp qw | tempdir |;
 use File::Path qw | make_path |;
 use File::Slurp qw | read_file write_file |;
 use JSON;
+use CXGN::Polyploid::LinkageMap;
 use CXGN::Polyploid;
 
 my $f = SGN::Test::Fixture->new();
@@ -235,18 +236,30 @@ ok(!$dbh->selectrow_array("SELECT map_id FROM sgn.map WHERE map_id = ?", undef, 
 ok(!(grep { $_->{map_id} == $saved->{map_id} } @{ get_json('/ajax/polyploid/maps')->{maps} }), 'map no longer listed');
 
 # ------------------------------------------------------------------ 5. optional population check (pedigree)
-# new_test_cross: test_accession4 x test_accession5, 10 progeny. One progeny
-# gets another recorded father, one is recorded as a self.
-my ($cross) = $dbh->selectrow_array("SELECT stock_id FROM stock WHERE uniquename = 'new_test_cross'");
-my %sid = map { $_ => scalar $dbh->selectrow_array("SELECT stock_id FROM stock WHERE uniquename = ?", undef, $_) }
-    qw(new_test_crossP001 new_test_crossP002 test_accession1 test_accession4);
-my %rt = map { $_ => scalar $dbh->selectrow_array("SELECT cvterm_id FROM cvterm WHERE name = ?", undef, $_) } qw(female_parent male_parent);
-my @added;
-foreach my $r ([ $sid{new_test_crossP001}, 'female_parent', $sid{test_accession4} ], [ $sid{new_test_crossP001}, 'male_parent', $sid{test_accession1} ],
-               [ $sid{new_test_crossP002}, 'female_parent', $sid{test_accession4} ], [ $sid{new_test_crossP002}, 'male_parent', $sid{test_accession4} ]) {
-    $dbh->do("DELETE FROM stock_relationship WHERE object_id = ? AND type_id = ?", undef, $r->[0], $rt{ $r->[1] });
-    push @added, $dbh->selectrow_array("INSERT INTO stock_relationship (subject_id, object_id, type_id) VALUES (?, ?, ?) RETURNING stock_relationship_id",
-                                       undef, $r->[2], $r->[0], $rt{ $r->[1] });
+# A temporary cross test_accession4 x test_accession5 with 10 progeny, made and
+# removed here: the fixture crosses stay untouched (later tests count them and
+# list their progeny in storage order). One progeny has another recorded
+# father, one is recorded as a self.
+my %sid = map { $_ => scalar $dbh->selectrow_array("SELECT stock_id FROM stock WHERE uniquename = ?", undef, $_) } qw(test_accession1 test_accession4 test_accession5);
+my %ct = map { $_->[0] => scalar $dbh->selectrow_array("SELECT cvterm_id FROM cvterm c JOIN cv USING (cv_id) WHERE c.name = ? AND cv.name = ?", undef, @$_) }
+    ([ 'cross', 'stock_type' ], [ 'accession', 'stock_type' ]);
+my %rt = map { $_ => scalar $dbh->selectrow_array("SELECT cvterm_id FROM cvterm c JOIN cv USING (cv_id) WHERE c.name = ? AND cv.name = 'stock_relationship'", undef, $_) }
+    qw(female_parent male_parent offspring_of);
+my ($org) = $dbh->selectrow_array("SELECT organism_id FROM stock WHERE stock_id = ?", undef, $sid{test_accession4});
+my %seq = map { $_ => scalar $dbh->selectrow_array("SELECT last_value FROM ${_}") } qw(stock_stock_id_seq stock_relationship_stock_relationship_id_seq);
+my $new_stock = sub { $dbh->selectrow_array("INSERT INTO stock (organism_id, name, uniquename, type_id) VALUES (?, ?, ?, ?) RETURNING stock_id", undef, $org, $_[0], $_[0], $_[1]) };
+my $rel = sub { $dbh->do("INSERT INTO stock_relationship (subject_id, object_id, type_id, value) VALUES (?, ?, ?, ?)", undef, @_) };
+my $cross = $new_stock->('pp_test_cross', $ct{cross});
+$rel->($sid{test_accession4}, $cross, $rt{female_parent}, 'biparental');
+$rel->($sid{test_accession5}, $cross, $rt{male_parent}, undef);
+my @kids;
+foreach my $k (1 .. 10) {
+    my $id = $new_stock->(sprintf('pp_test_cross_%03d', $k), $ct{accession});
+    push @kids, $id;
+    $rel->($id, $cross, $rt{offspring_of}, undef);
+    my $father = $k == 1 ? $sid{test_accession1} : $k == 2 ? $sid{test_accession4} : $sid{test_accession5};
+    $rel->($sid{test_accession4}, $id, $rt{female_parent}, $k == 2 ? 'self' : 'biparental');
+    $rel->($father, $id, $rt{male_parent}, undef);
 }
 my $pc = sub {
     $mech->post_ok("$base/ajax/polyploid/check", [ params => encode_json({ workflow => 'linkage_qtl', protocol_id => $reads_protocol, ploidy => 4,
@@ -259,11 +272,13 @@ ok(!$off->{facts}->{population}, 'population check off: nothing reported');
 my $on = $pc->(1);
 my %ex = map { $_->{name} => $_->{reason} } @{ $on->{facts}->{population}->{excluded} };
 is($on->{facts}->{progeny}, 8, 'population check on: 2 progeny left out');
-like($ex{new_test_crossP001} // '', qr/not P1 x P2/, 'progeny of another father left out');
-like($ex{new_test_crossP002} // '', qr/self of test_accession4/, 'self left out');
+like($ex{pp_test_cross_001} // '', qr/not P1 x P2/, 'progeny of another father left out');
+like($ex{pp_test_cross_002} // '', qr/self of test_accession4/, 'self left out');
 ok(exists $on->{facts}->{population}->{cross_types}, 'cross type read');
 ok((grep { /^Population: 2 progeny are left out/ } @{ $on->{warnings} }), 'the user is told');
-$dbh->do("DELETE FROM stock_relationship WHERE stock_relationship_id = ANY(?)", undef, \@added);
+$dbh->do("DELETE FROM stock WHERE stock_id = ANY(?)", undef, [ $cross, @kids ]);    # relationships follow
+$dbh->do("SELECT setval(?, ?)", undef, $_, $seq{$_}) for keys %seq;
+ok(!$dbh->selectrow_array("SELECT count(*) FROM stock WHERE uniquename LIKE 'pp_test_cross%'"), 'the temporary cross is removed');
 
 # ------------------------------------------------------------------ 6. TubAR: photos of the plots of a list
 use CXGN::Image;
@@ -398,6 +413,60 @@ $dbh->do("DELETE FROM nd_experiment_phenotype WHERE phenotype_id > ?", undef, $m
 $dbh->do("DELETE FROM phenotype WHERE phenotype_id > ?", undef, $max_ph);
 $dbh->do("DELETE FROM nd_experiment WHERE nd_experiment_id = ANY(?)", undef, $nde) if @$nde;
 unlink(map { "$work/$tub_run.$_" } qw(phenotypes.csv meta.json));
+
+# ------------------------------------------------------------------ 8. reference linkage maps
+# species of the database (preferred_species: Manihot esculenta), the catalogue,
+# the upload template, a map read and normalised by reference_map.R, stored,
+# then offered to order a new map (not to start a QTL run)
+my $cat = get_json('/ajax/polyploid/reference_catalogue');
+is($cat->{species}->[0]->{species}, 'Manihot esculenta', 'database species: the preferred species first');
+ok($cat->{species}->[0]->{preferred}, 'marked as preferred');
+my ($cassava) = grep { $_->{id} eq 'cassava_icgmc_2015' } @{ $cat->{entries} };
+ok($cassava && $cassava->{match} eq 'species' && !exists $cassava->{source}, 'the cassava map is offered, without the download details');
+ok(!(grep { $_->{id} eq 'potato_solcap_b2721' } @{ $cat->{entries} }), 'maps of species not in the database are not offered');
+$mech->post("$base/ajax/polyploid/reference_run", [ catalogue_id => 'potato_solcap_b2721' ]);
+like(decode_json($mech->content)->{error} // '', qr/not for a species of this database/, 'and cannot be downloaded');
+$mech->get_ok("$base/ajax/polyploid/map_template", 'template');
+like($mech->content, qr/^marker,linkage_group,position_cM,chromosome,position_bp\n/, 'template header');
+
+my $ref_run = 'pp_20261223_120000_TeSt06';
+write_file("$work/$ref_run.input.csv", join("\n", 'SNP;LG;Position (cM)',
+    (map { "pp_ref_mk$_;LG0" . ($_ <= 8 ? 1 : 2) . ';' . (($_ - 1) % 8) * 3 } 1 .. 16), 'pp_ref_mk3;LG02;9', 'chr01_5000;LG01;30') . "\n");
+write_file("$work/$ref_run.params.json", encode_json({ workflow => 'refmap', reference => { source => 'file', name => 'pp test reference', species => 'Solanum tuberosum', ploidy => 4,
+                                                                                        file_name => 'ref.csv', citation => 'Test (2026)' } }));
+is(system("Rscript $conf->{basepath}/R/polyploid/reference_map.R --params=$work/$ref_run.params.json --input=$work/$ref_run.input.csv --out=$work/$ref_run > $work/$ref_run.log 2>&1"),
+   0, 'reference map read and normalised') or diag(read_file("$work/$ref_run.log"));
+my $rres = decode_json(read_file("$work/$ref_run.results.json"));
+is($rres->{map}->{n_markers}, 17, '17 markers (a duplicated one kept once)');
+is($rres->{map}->{columns}->{group}, 'LG', 'linkage group column recognised');
+is_deeply([ map { $_->{group} } @{ $rres->{map}->{groups} } ], [ 1, 2 ], 'group names normalised (LG01 -> 1)');
+is($rres->{map}->{with_physical}, 1, 'chromosome and position read from a marker name');
+write_file("$work/$ref_run.meta.json", encode_json({ run_id => $ref_run, workflow => 'refmap', sp_person_id => $person_id, name => 'reference test',
+                                                     created => '2026-12-23 12:00:00', params => decode_json(read_file("$work/$ref_run.params.json")) }));
+$mech->post_ok("$base/ajax/polyploid/save_reference_map", [ run_id => $ref_run, name => 'pp test reference' ], 'store the reference map');
+my $rsaved = decode_json($mech->content);
+ok($rsaved->{map_id}, 'reference map stored') or diag($mech->content);
+is($rsaved->{n_markers}, 17, '17 positions stored');
+my ($rm) = grep { $_->{map_id} == ($rsaved->{map_id} // -1) } @{ get_json('/ajax/polyploid/maps')->{maps} };
+is($rm->{kind} // '', 'reference', 'listed as a reference map');
+is($rm->{species} // '', 'Solanum tuberosum', 'species recorded');
+my $rrows = CXGN::Polyploid::LinkageMap->new({ schema => $schema, archive_path => $conf->{archive_path} })->rows($rsaved->{map_id});
+my ($phys) = grep { $_->{marker} eq 'chr01_5000' } @$rrows;
+is(($phys->{chrom} // '') . ':' . ($phys->{bp} // ''), 'chr01:5000', 'the archived table keeps the physical positions');
+$mech->post_ok("$base/ajax/polyploid/check", [ params => encode_json({ workflow => 'linkage_qtl', stored_map_id => $rsaved->{map_id}, traits => [], qtl => { engine => 'qtlpoly' } }) ]);
+ok((grep { /is a reference map/ } @{ decode_json($mech->content)->{errors} }), 'a reference map does not start a QTL run');
+my ($fixture_cross) = $dbh->selectrow_array("SELECT stock_id FROM stock WHERE uniquename = 'new_test_cross'");    # read only
+my $refchk = sub {
+    $mech->post_ok("$base/ajax/polyploid/check", [ params => encode_json({ workflow => 'linkage_qtl', protocol_id => $reads_protocol, ploidy => 4,
+        family_id => $fixture_cross, traits => [], map => { grouping => 'reference', reference_map_id => shift } }) ]);
+    return decode_json($mech->content);
+};
+ok((grep { /Choose the reference linkage map/ } @{ $refchk->(undef)->{errors} }), 'grouping by a reference map needs the map');
+my $rc = $refchk->($rsaved->{map_id});
+is($rc->{facts}->{reference_map}->{name} // '', 'pp test reference', 'the reference map is checked');
+ok((grep { /reference map is for Solanum tuberosum/ } @{ $rc->{warnings} }), 'another species than the protocol is reported');
+$mech->post_ok("$base/ajax/polyploid/delete_map", [ map_id => $rsaved->{map_id} ], 'delete the reference map');
+unlink(glob("$work/$ref_run.*"));
 
 # ------------------------------------------------------------------ clean up
 unlink(map { "$work/$map_run.$_" } qw(map.csv genoprob.rds results.json meta.json));

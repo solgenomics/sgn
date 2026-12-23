@@ -25,6 +25,12 @@ JSON. QTL runs start from this file instead of rebuilding the map.
 
 =back
 
+A reference map (published, downloaded from the catalogue, or uploaded by
+a user) is stored the same way, with filetype 'polyploid_reference_map':
+its archived file is the normalised map table (group, marker, cM, chrom,
+bp). It has no genotype probabilities: it gives the groups and the marker
+order of a new MAPpoly map, it is not a starting point for QTL.
+
 No database patch is needed: only existing columns are used.
 
 =head1 AUTHOR
@@ -38,6 +44,7 @@ use warnings;
 use Moose;
 use JSON;
 use Try::Tiny;
+use Text::CSV;
 
 has 'schema' => (isa => 'Bio::Chado::Schema', is => 'rw', required => 1);
 
@@ -45,6 +52,8 @@ has 'schema' => (isa => 'Bio::Chado::Schema', is => 'rw', required => 1);
 has 'archive_path' => (isa => 'Maybe[Str]', is => 'rw');
 
 our $FILETYPE = 'polyploid_linkage_map';
+our $REF_FILETYPE = 'polyploid_reference_map';
+my %KIND = ($FILETYPE => 'mappoly', $REF_FILETYPE => 'reference');
 
 sub _dbh { return shift->schema->storage->dbh; }
 
@@ -121,30 +130,32 @@ sub store {
     return $res;
 }
 
-=head2 list({ map_id })
+=head2 list({ map_id, kind })
 
 The stored polyploid maps (not obsolete), newest first: [{ map_id, name,
 description, date, parent1, parent2, population, owner_id, file_id, info,
-n_markers, n_groups }]. info is the JSON description from md_files.comment.
+n_markers, n_groups, kind }]. info is the JSON description from
+md_files.comment; kind is 'mappoly' (a MAPpoly result) or 'reference'.
 
 =cut
 
 sub list {
     my ($self, $args) = @_;
     my $dbh = $self->_dbh;
-    my @bind = ($FILETYPE);
+    my @types = ($args && $args->{kind}) ? grep { $KIND{$_} eq $args->{kind} } keys %KIND : keys %KIND;
+    my @bind = ([ @types ]);
     my $where = '';
     if ($args && $args->{map_id}) { $where = ' AND m.map_id = ?'; push @bind, $args->{map_id}; }
     my $rows = $dbh->selectall_arrayref(
         "SELECT m.map_id, m.short_name, m.abstract, mv.date_loaded, mv.map_version_id,
                 p1.uniquename, p2.uniquename, pop.uniquename, m.parent1_stock_id, m.parent2_stock_id, m.population_stock_id,
-                md.create_person_id, f.file_id, f.comment, f.dirname, f.basename,
+                md.create_person_id, f.file_id, f.comment, f.dirname, f.basename, f.filetype,
                 (SELECT count(*) FROM sgn.marker_location l WHERE l.map_version_id = mv.map_version_id),
                 (SELECT count(*) FROM sgn.linkage_group g WHERE g.map_version_id = mv.map_version_id)
            FROM sgn.map m
            JOIN sgn.map_version mv ON mv.map_id = m.map_id AND mv.current_version
            JOIN metadata.md_metadata md ON md.metadata_id = mv.metadata_id AND coalesce(md.obsolete, 0) = 0
-           JOIN metadata.md_files f ON f.metadata_id = md.metadata_id AND f.filetype = ?
+           JOIN metadata.md_files f ON f.metadata_id = md.metadata_id AND f.filetype = ANY(?)
            LEFT JOIN stock p1 ON p1.stock_id = m.parent1_stock_id
            LEFT JOIN stock p2 ON p2.stock_id = m.parent2_stock_id
            LEFT JOIN stock pop ON pop.stock_id = m.population_stock_id
@@ -157,7 +168,7 @@ sub list {
             parent1 => $_->[5], parent2 => $_->[6], population => $_->[7],
             parent1_stock_id => $_->[8], parent2_stock_id => $_->[9], population_stock_id => $_->[10],
             owner_id => $_->[11], file_id => $_->[12], info => $info, path => $self->_full_path($_->[14], $_->[15]),
-            n_markers => $_->[16] + 0, n_groups => $_->[17] + 0,
+            kind => $KIND{ $_->[16] }, n_markers => $_->[17] + 0, n_groups => $_->[18] + 0,
         }
     } @$rows ];
 }
@@ -170,6 +181,41 @@ sub _full_path {
     $root =~ s{/+$}{};
     $rel =~ s{^/+}{};
     return "$root/$rel";
+}
+
+=head2 rows($map_id)
+
+The positions of a stored map, in map order: [{ group, marker, cM, chrom,
+bp }]. A reference map is read from its archived table (which keeps the
+physical positions), any other map from the map tables.
+
+=cut
+
+sub rows {
+    my ($self, $map_id) = @_;
+    my $m = $self->get($map_id) or return [];
+    if ($m->{kind} eq 'reference' && -e $m->{path}) {
+        my $csv = Text::CSV->new({ binary => 1 });
+        open(my $F, '<:encoding(UTF-8)', $m->{path}) or die "Cannot read $m->{path}\n";
+        $csv->column_names(@{ $csv->getline($F) || [] });
+        my @rows;
+        while (my $r = $csv->getline_hr($F)) {
+            push @rows, { group => $r->{group}, marker => $r->{marker}, cM => $r->{cM},
+                          chrom => (defined $r->{chrom} && $r->{chrom} ne '') ? $r->{chrom} : undef,
+                          bp => (defined $r->{bp} && $r->{bp} ne '') ? $r->{bp} : undef };
+        }
+        close($F);
+        return \@rows;
+    }
+    my $r = $self->_dbh->selectall_arrayref(
+        "SELECT g.lg_name, a.alias, l.position
+           FROM sgn.map_version mv
+           JOIN sgn.linkage_group g ON g.map_version_id = mv.map_version_id
+           JOIN sgn.marker_location l ON l.lg_id = g.lg_id
+           JOIN sgn.marker_experiment e ON e.location_id = l.location_id
+           JOIN sgn.marker_alias a ON a.marker_id = e.marker_id AND a.preferred
+          WHERE mv.map_id = ? AND mv.current_version ORDER BY g.lg_order, l.position", undef, $map_id);
+    return [ map { { group => $_->[0], marker => $_->[1], cM => $_->[2] + 0, chrom => undef, bp => undef } } @$r ];
 }
 
 =head2 get($map_id)

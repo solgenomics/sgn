@@ -76,6 +76,7 @@ use CXGN::Dataset;
 use CXGN::Job;
 use CXGN::Polyploid;
 use CXGN::Polyploid::LinkageMap;
+use CXGN::Polyploid::ReferenceMaps;
 use Text::CSV;
 use CXGN::UploadFile;
 use SGN::Image;
@@ -527,8 +528,20 @@ sub _check {
         # old protocols: no marker details (chromosome, position) stored
         if ($wf eq 'gwas') {
             push @errors, 'This protocol has no marker positions (it was loaded in the old format without marker details); GWAS needs chromosome and position. Reload the genotypes from a VCF.';
-        } elsif (($p->{map}->{grouping} // '') ne 'rf') {
+        } elsif (($p->{map}->{grouping} // '') !~ /^(rf|reference)$/) {
             push @warnings, 'This protocol has no marker positions: markers will be grouped and ordered from recombination fractions (slower).';
+        }
+    }
+    if ($wf eq 'linkage_qtl' && ($p->{map}->{grouping} // '') eq 'reference') {
+        my $ref = CXGN::Polyploid::LinkageMap->new({ schema => $schema, archive_path => $c->config->{archive_path} })->get($p->{map}->{reference_map_id});
+        if (!$ref) {
+            push @errors, 'Choose the reference linkage map that groups and orders the markers.';
+        } else {
+            my $ri = $ref->{info} || {};
+            $facts{reference_map} = { map_id => $ref->{map_id}, name => $ref->{name}, n_markers => $ref->{n_markers}, n_groups => $ref->{n_groups}, species => $ri->{species} };
+            push @warnings, "The reference map is for $ri->{species}, the genotyping protocol for $proto->{species}."
+                if $ri->{species} && $proto->{species} && lc($ri->{species}) ne lc($proto->{species});
+            push @warnings, 'The markers are placed on the reference map by name, or by chromosome and position when both use the same genome assembly; markers not on the map are left out (the run reports how many).';
         }
     }
     push @warnings, 'The protocol has no reference assembly recorded: candidate genes cannot be looked up.' if !$proto->{reference_genome};
@@ -573,6 +586,8 @@ sub _check_stored_map {
     my $versions = package_versions($c);
     my $map = CXGN::Polyploid::LinkageMap->new({ schema => $schema, archive_path => $c->config->{archive_path} })->get($p->{stored_map_id});
     return { ok => 0, errors => ['The stored map was not found (it may have been deleted).'], warnings => [], facts => {} } if !$map;
+    return { ok => 0, errors => ["'$map->{name}' is a reference map (marker positions only, no genotype probabilities of a family): QTL runs start from a map built by MAPpoly. Use it to order the markers of a new map instead."], warnings => [], facts => {} }
+        if ($map->{kind} // '') eq 'reference';
     my $info = $map->{info} || {};
     $facts{stored_map} = { map_id => $map->{map_id}, name => $map->{name}, n_markers => $map->{n_markers}, n_groups => $map->{n_groups} };
     push @errors, 'The MAPpoly file of this map is missing on the server; save the map again from its run.' if !-e $map->{path};
@@ -702,7 +717,9 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
         }
         my $m = $p->{map} || {};
         $params{map} = {
-            grouping => ($m->{grouping} // '') eq 'rf' ? 'rf' : 'chromosome',
+            grouping => (($m->{grouping} // '') =~ /^(rf|reference)$/) ? $m->{grouping} : 'chromosome',
+            (($m->{grouping} // '') eq 'reference' ? (reference_map_id => $chk->{facts}->{reference_map}->{map_id} + 0,
+                                                      reference_map_name => $chk->{facts}->{reference_map}->{name}) : ()),
             order => ($m->{order} // '') eq 'mds' ? 'mds' : 'genome',
             max_markers => int(_num($m->{max_markers}, 150)),
             error => _num($m->{error}, 0.05),
@@ -747,6 +764,17 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
     my $log = _shell_quote("$base.log");
     # database connection for the genotype step: read once, then deleted
     my $dbconf = $stored ? undef : _write_dbconf($c, $base);
+    # groups and marker order from a reference map: its table goes with the run
+    my $refcsv = '';
+    if ($wf eq 'linkage_qtl' && !$stored && $params{map}->{reference_map_id}) {
+        my $rows = CXGN::Polyploid::LinkageMap->new({ schema => $schema, archive_path => $c->config->{archive_path} })->rows($params{map}->{reference_map_id});
+        my $csv = Text::CSV->new({ binary => 1, eol => "\n" });
+        open(my $F, '>:encoding(UTF-8)', "$base.refmap.csv") or die "Cannot write the reference map";
+        $csv->print($F, [qw(group marker cM chrom bp)]);
+        $csv->print($F, [ @$_{qw(group marker cM chrom bp)} ]) for @$rows;
+        close($F);
+        $refcsv = ' --reference_map=' . _shell_quote("$base.refmap.csv");
+    }
     my $cmd = $stored
         ? '( Rscript ' . _shell_quote("$basepath/R/polyploid/linkage_qtl.R") . ' --stored_map=' . _shell_quote($stored->{path})
           . ' --pheno=' . _shell_quote("$base.pheno.txt") . ' --params=' . _shell_quote("$base.params.json")
@@ -756,7 +784,7 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
         . " --ploidy=$params{ploidy} --out=" . _shell_quote("$base.geno.txt") . ' --report=' . _shell_quote("$base.report.json")
         . ' && Rscript ' . _shell_quote("$basepath/R/polyploid/$script") . ' --geno=' . _shell_quote("$base.geno.txt")
         . ($has_pheno ? ' --pheno=' . _shell_quote("$base.pheno.txt") : '')
-        . ' --params=' . _shell_quote("$base.params.json") . ' --report=' . _shell_quote("$base.report.json")
+        . ' --params=' . _shell_quote("$base.params.json") . ' --report=' . _shell_quote("$base.report.json") . $refcsv
         . ' --out=' . _shell_quote($base) . " ) > $log 2>&1; echo \$? > " . _shell_quote("$base.exit");
 
     my $label = $wf eq 'gwas' ? 'GWAS' : $stored ? "QTL on map $stored->{name}" : 'Linkage map' . ($params{qtl}->{engine} ne 'none' ? ' and QTL' : '');
@@ -1542,7 +1570,8 @@ sub maps : Path('/ajax/polyploid/maps') Args(0) {
             population => $_->{population} // $i->{family_name},
             n_markers => $_->{n_markers}, n_groups => $_->{n_groups},
             ploidy => $i->{ploidy}, species => $i->{species}, protocol => $i->{protocol_name}, reference_genome => $i->{reference_genome},
-            n_progeny => scalar(@{ $i->{progeny} || [] }),
+            n_progeny => scalar(@{ $i->{progeny} || [] }), kind => $_->{kind},
+            citation => $i->{citation}, doi => $i->{doi}, source => $i->{source_label}, with_physical => $i->{with_physical},
             can_delete => ($cur || ($_->{owner_id} // -1) == $pid) ? 1 : 0,
         }
     } @$list ] };
@@ -1803,6 +1832,164 @@ sub archive_vcf : Path('/ajax/polyploid/archive_vcf') Args(0) {
             reference_genome => '', species => '', has_positions => 1,
         },
     };
+}
+
+
+# ---------------------------------------------------------------------------
+# Reference linkage maps: suggested for the species of the database
+# (catalogue), or uploaded from the template; stored as genetic maps and
+# used to group and order the markers of a new MAPpoly map
+# ---------------------------------------------------------------------------
+
+sub reference_catalogue : Path('/ajax/polyploid/reference_catalogue') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    my $dbh = _schema($c)->storage->dbh;
+    my $species = CXGN::Polyploid::ReferenceMaps->database_species($dbh, $c->config->{preferred_species});
+    # only maps of the species (or genus) of this database
+    my $entries = [ grep { $_->{match} } @{ CXGN::Polyploid::ReferenceMaps->for_species([ map { $_->{species} } @$species ]) } ];
+    my $versions = package_versions($c);
+    my %stored = map { (($_->{info} || {})->{catalogue_id} // '') => $_->{map_id} }
+                 @{ CXGN::Polyploid::LinkageMap->new({ schema => _schema($c), archive_path => $c->config->{archive_path} })->list({ kind => 'reference' }) };
+    foreach my $e (@$entries) {
+        my $src = $e->{source};
+        $e->{available} = ($src->{type} eq 'mappoly' && !$versions->{mappoly}) ? 0 : 1;
+        $e->{source_label} = $src->{type} eq 'mappoly' ? "MAPpoly R package ($src->{object}), no download" : $src->{url};
+        $e->{stored_map_id} = $stored{ $e->{id} } if $stored{ $e->{id} };
+        delete $e->{source};
+    }
+    $c->stash->{rest} = { species => $species, entries => $entries, can_save => _can_upload_genotypes($c) ? 1 : 0 };
+}
+
+sub map_template : Path('/ajax/polyploid/map_template') Args(0) {
+    my ($self, $c) = @_;
+    $c->res->content_type('text/csv');
+    $c->res->header('Content-Disposition' => 'attachment; filename="linkage_map_template.csv"');
+    $c->res->body(join("\n",
+        'marker,linkage_group,position_cM,chromosome,position_bp',
+        'solcap_snp_c2_51460,1,0.0,chr01,151147',
+        'solcap_snp_c2_36608,1,3.2,chr01,251032',
+        'chr01_2504114,1,5.9,chr01,2504114',
+        'solcap_snp_c1_8018,2,0.0,chr02,212765',
+        'solcap_snp_c2_23149,2,1.7,,',
+    ) . "\n");
+}
+
+# downloads (catalogue) or reads (upload) a map in a background job
+sub reference_run : Path('/ajax/polyploid/reference_run') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    if (!_can_upload_genotypes($c)) { $c->stash->{rest} = { error => 'Storing a reference map needs a submitter or curator account.' }; return; }
+    my %ref;
+    my ($upload, $fname, $ext);
+    my $cat_id = $c->req->param('catalogue_id') // '';
+    if ($cat_id ne '') {
+        my $species = CXGN::Polyploid::ReferenceMaps->database_species(_schema($c)->storage->dbh, $c->config->{preferred_species});
+        my ($e) = grep { $_->{id} eq $cat_id && $_->{match} } @{ CXGN::Polyploid::ReferenceMaps->for_species([ map { $_->{species} } @$species ]) };
+        if (!$e) { $c->stash->{rest} = { error => 'This reference map is not for a species of this database.' }; return; }
+        if ($e->{source}->{type} eq 'mappoly' && !package_versions($c)->{mappoly}) { $c->stash->{rest} = { error => 'MAPpoly is not installed on this server.' }; return; }
+        %ref = (%{ $e->{source} }, source => $e->{source}->{type}, catalogue_id => $e->{id},
+                map { $_ => $e->{$_} } qw(name ploidy population parents citation doi license markers));
+        $ref{species} = $e->{species}->[0];
+        $fname = $e->{name};
+    } else {
+        $upload = $c->req->upload('file');
+        if (!$upload) { $c->stash->{rest} = { error => 'Choose the map file (see the template).' }; return; }
+        $fname = basename($upload->filename);
+        $ext = lc(($fname =~ /\.([A-Za-z0-9]+)$/)[0] // '');
+        if (!grep { $_ eq $ext } qw(csv tsv txt xlsx xls zip)) { $c->stash->{rest} = { error => 'Upload a .csv, .tsv, .txt, .xlsx or .zip file.' }; return; }
+        my %in = map { $_ => scalar($c->req->param($_)) // '' } qw(name species ploidy population parents citation doi description);
+        s/^\s+|\s+$//g for values %in;
+        my @need = grep { $in{$_} eq '' } qw(name species ploidy);
+        if (@need) { $c->stash->{rest} = { error => 'Give the ' . join(', ', @need) . ' of the map.' }; return; }
+        if ($in{ploidy} !~ /^\d+$/ || $in{ploidy} < 2 || $in{ploidy} > 16) { $c->stash->{rest} = { error => 'Set the ploidy (2 to 16).' }; return; }
+        %ref = (source => 'file', file_name => $fname, %in, ploidy => $in{ploidy} + 0);
+        my %cols = map { $_ => scalar($c->req->param("col_$_")) // '' } qw(marker group cM chrom bp);
+        $ref{columns} = { map { $_ => $cols{$_} } grep { $cols{$_} =~ /\S/ } keys %cols };
+        $ref{sheet} = $c->req->param('sheet') if ($c->req->param('sheet') // '') =~ /\S/;
+    }
+    my $dir = _work_dir($c);
+    my $run_id = _new_run_id();
+    my $base = "$dir/$run_id";
+    my $input = '';
+    if ($upload) {
+        $input = "$base.input.$ext";
+        copy($upload->tempname, $input) or do { $c->stash->{rest} = { error => 'The file could not be saved.' }; return; };
+    }
+    my %params = (workflow => 'refmap', ploidy => ($ref{ploidy} // 0) + 0, input_name => $fname, reference => \%ref,
+                  inputs => { source => $ref{source}, species => $ref{species} });
+    write_file("$base.params.json", { binmode => ':raw' }, _json()->encode(\%params));
+    my $basepath = $c->config->{basepath};
+    my $cmd = '( Rscript ' . _shell_quote("$basepath/R/polyploid/reference_map.R") . ' --params=' . _shell_quote("$base.params.json")
+        . ($input ? ' --input=' . _shell_quote($input) : '') . ' --out=' . _shell_quote($base)
+        . ' ) > ' . _shell_quote("$base.log") . ' 2>&1; echo $? > ' . _shell_quote("$base.exit");
+    my $meta = { run_id => $run_id, workflow => 'refmap', name => "Reference linkage map: $fname", sp_person_id => _person_id($c),
+                 created => strftime('%Y-%m-%d %H:%M:%S', localtime), params => \%params };
+    my $err = _submit($c, $run_id, $cmd, $meta->{name}, $meta);
+    if ($err) { $c->stash->{rest} = { error => $err }; return; }
+    $c->stash->{rest} = { run_id => $run_id, job_id => $meta->{job_id} };
+}
+
+sub save_reference_map : Path('/ajax/polyploid/save_reference_map') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    if (!_can_upload_genotypes($c)) { $c->stash->{rest} = { error => 'Storing a reference map needs a submitter or curator account.' }; return; }
+    my $run_id = $c->req->param('run_id');
+    my ($meta, $dir) = _run($c, $run_id);
+    if (!$meta || ($meta->{workflow} // '') ne 'refmap') { $c->stash->{rest} = { error => 'Reference map run not found.' }; return; }
+    my $schema = _schema($c);
+    my $lm = CXGN::Polyploid::LinkageMap->new({ schema => $schema, archive_path => $c->config->{archive_path} });
+    if ($meta->{saved_map_id} && (my $m = $lm->get($meta->{saved_map_id}))) {
+        $c->stash->{rest} = { map_id => $m->{map_id}, name => $m->{name}, already => 1 };
+        return;
+    }
+    my $base = "$dir/$run_id";
+    my $res = try { decode_json(read_file("$base.results.json", binmode => ':raw')) } catch { {} };
+    if (($res->{status} // '') ne 'ok' || !-e "$base.map.csv") { $c->stash->{rest} = { error => 'This run has no finished map to store.' }; return; }
+    my $name = $c->req->param('name') // '';
+    $name =~ s/^\s+|\s+$//g;
+    if ($name eq '' || length($name) > 200) { $c->stash->{rest} = { error => 'Give the map a name (at most 200 characters).' }; return; }
+    my $ref = $meta->{params}->{reference} || {};
+    my $rows = try { _read_csv("$base.map.csv") } catch { undef };
+    if (!$rows || !@$rows) { $c->stash->{rest} = { error => 'The map table of this run could not be read.' }; return; }
+    my $info = {
+        kind => 'reference', run_id => $run_id, created => $meta->{created},
+        catalogue_id => $ref->{catalogue_id}, source => $ref->{source}, url => $ref->{url}, file_name => $ref->{file_name},
+        source_label => $ref->{catalogue_id} ? ($ref->{source} eq 'mappoly' ? "MAPpoly R package ($ref->{object})" : $ref->{url}) : "uploaded file $ref->{file_name}",
+        (map { $_ => $ref->{$_} } qw(species ploidy population parents citation doi license markers)),
+        n_markers => $res->{map}->{n_markers}, n_groups => $res->{map}->{n_groups}, with_physical => $res->{map}->{with_physical},
+        columns => $res->{map}->{columns}, warnings => $res->{warnings},
+    };
+    my $person = $c->user->get_object;
+    my ($file_id) = try {
+        CXGN::UploadFile->new({
+            tempfile => "$base.map.csv", subdirectory => 'polyploid_reference_map', archive_path => $c->config->{archive_path},
+            archive_filename => "$run_id.reference_map.csv", timestamp => strftime('%Y-%m-%d_%H:%M:%S', localtime),
+            user_id => $person->get_sp_person_id(), user_role => $person->get_user_type(),
+            file_type => $CXGN::Polyploid::LinkageMap::REF_FILETYPE, metadata_schema => $c->dbic_schema('CXGN::Metadata::Schema'),
+        })->archive();
+    } catch { () };
+    if (!$file_id) { $c->stash->{rest} = { error => 'The map table could not be archived.' }; return; }
+    my $dbh = $schema->storage->dbh;
+    my ($md_id) = $dbh->selectrow_array("SELECT metadata_id FROM metadata.md_files WHERE file_id = ?", undef, $file_id);
+    $dbh->do("UPDATE metadata.md_files SET comment = ? WHERE file_id = ?", undef, _json()->encode($info), $file_id);
+    my $abstract = ($c->req->param('description') // '') =~ /\S/ ? $c->req->param('description')
+        : "Reference linkage map of $ref->{species}" . ($ref->{ploidy} ? " (ploidy $ref->{ploidy})" : '')
+          . ($ref->{population} ? ", $ref->{population}" : '') . ". $info->{source_label}." . ($ref->{citation} ? " $ref->{citation}" : '')
+          . ($ref->{doi} ? " doi:$ref->{doi}" : '');
+    my $stored = try {
+        $lm->store({ name => $name, description => $abstract, metadata_id => $md_id,
+                     rows => [ map { { group => $_->{group}, marker => $_->{marker}, cM => $_->{cM} } } @$rows ] });
+    } catch {
+        my $err = "$_";
+        $dbh->do("UPDATE metadata.md_metadata SET obsolete = 1, obsolete_note = 'reference map not stored' WHERE metadata_id = ?", undef, $md_id);
+        $c->stash->{rest} = { error => "The map could not be stored: $err" };
+        undef;
+    };
+    return if !$stored;
+    $meta->{saved_map_id} = $stored->{map_id} + 0;
+    try { write_file("$dir/$run_id.meta.json", { binmode => ':raw' }, _json()->encode($meta)) };
+    $c->stash->{rest} = { %$stored, name => $name };
 }
 
 1;

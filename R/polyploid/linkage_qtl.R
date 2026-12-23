@@ -5,6 +5,8 @@
 #   --params=<params json> --report=<genotype report json> --out=<output prefix>
 #   [--stored_map=<rds of a stored map>]  QTL on a map saved in Breedbase: the
 #                                         genotypes and the mapping are skipped
+#   [--reference_map=<csv>]               groups and marker order from a reference
+#                                         linkage map (params$map$grouping 'reference')
 #
 # Writes <out>.results.json, <out>.map.csv, <out>.qtl.csv, <out>.profile.csv,
 # <out>.genoprob.rds (maps + genotype probabilities), <out>.diagnostics.csv
@@ -157,10 +159,32 @@ if (is.null(a$stored_map)) {
   # ---------------------------------------------------------------- groups
   mrk <- seg$seq$seq.mrk.names
   chrom <- if (!is.null(dat$chrom)) as.character(dat$chrom[match(mrk, dat$mrk.names)]) else rep(NA, length(mrk))
-  use_genome <- !identical(params$map$grouping, "rf") && mean(!is.na(chrom) & chrom != "") > 0.5
-  if (!use_genome && !identical(params$map$grouping, "rf")) warn("Most markers have no chromosome: markers were grouped from recombination fractions.")
+  use_genome <- !(params$map$grouping %||% "chromosome") %in% c("rf", "reference") && mean(!is.na(chrom) & chrom != "") > 0.5
+  if (!use_genome && !(params$map$grouping %||% "chromosome") %in% c("rf", "reference")) warn("Most markers have no chromosome: markers were grouped from recombination fractions.")
   groups <- list()
-  if (use_genome) {
+  if (identical(params$map$grouping, "reference")) {
+    # groups and marker order of a reference linkage map stored in Breedbase
+    use_genome <- FALSE
+    rm_ <- stage("reference", "Placing the markers on the reference linkage map", {
+      ref <- utils::read.csv(a$reference_map, stringsAsFactors = FALSE, colClasses = c(group = "character", marker = "character", chrom = "character"))
+      ref$chrom[!is.na(ref$chrom) & ref$chrom == ""] <- NA
+      ref$bp <- suppressWarnings(as.numeric(ref$bp))
+      pos <- if (!is.null(dat$genome.pos)) dat$genome.pos[match(mrk, dat$mrk.names)] else NULL
+      pp_reference_match(mrk, chrom, pos, ref)
+    })
+    hit <- rm_[!is.na(rm_$group), ]
+    results$reference_map <- list(map_id = params$map$reference_map_id, name = params$map$reference_map_name,
+                                  markers = length(mrk), placed = nrow(hit), by_name = sum(hit$by == "name"),
+                                  by_position = sum(hit$by == "position"))
+    if (nrow(hit) < 20)
+      fail(sprintf("Only %d of the %d markers are on the reference map '%s' (matched by marker name, or by chromosome and position).",
+                   nrow(hit), length(mrk), params$map$reference_map_name %||% ""),
+           "The genotyping markers must share names (or genome positions on the same assembly) with the reference map; otherwise group by chromosome or by recombination.")
+    if (nrow(hit) < length(mrk)) warn(sprintf("%d of %d markers are not on the reference map and were left out.", length(mrk) - nrow(hit), length(mrk)))
+    hit <- hit[order(hit$cM), ]
+    for (g in unique(hit$group)) groups[[g]] <- hit$marker[hit$group == g]
+    params$map$order <- "reference"
+  } else if (use_genome) {
     if (any(is.na(chrom) | chrom == "")) warn(sprintf("%d marker(s) without a chromosome were left out.", sum(is.na(chrom) | chrom == "")))
     for (ch in unique(chrom[!is.na(chrom) & chrom != ""])) groups[[ch]] <- mrk[which(chrom == ch)]
     if (length(params$map$chromosomes)) groups <- groups[intersect(names(groups), params$map$chromosomes)]

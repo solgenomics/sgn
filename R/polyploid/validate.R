@@ -114,6 +114,29 @@ if (requireNamespace("polyqtlR", quietly = TRUE)) {
   check("polyqtlR is refused above hexaploid", inherits(tryCatch(pp_polyqtlr(maps, off, data.frame(geno = character()), 8), error = function(e) e), "error"))
 }
 
+# ---------------------------------------------------------------- reference maps
+section("Reference linkage maps -> normalised table", character(0))
+check("chromosome keys: chr01, Chr1, ST4.03ch01, LG1 and 1 are the same",
+      length(unique(pp_chrom_key(c("chr01", "Chr1", "ST4.03ch01", "LG1", "1")))) == 1)
+check("chromosome keys: subgenome groups stay apart (LG1-1, LG1-2), roman numerals read",
+      identical(pp_chrom_key(c("LG1-1", "LG1-2", "Fvb1-1", "chromosomeIV")), c("1-1", "1-2", "1-1", "4")))
+tb <- data.frame(SNP = c("chr01_1000", "m2", "m3", "m2", "S2_500", "m5", "x_L13_PA_9000", "m7"), LG = c("LG01", "LG01", "LG01", "LG02", "LG02", "LG02", "LG03", "LG03"),
+                 `Position (cM)` = c("0", "3,5", "7", "1", "0", "4", "0", "2"), check.names = FALSE, stringsAsFactors = FALSE)
+nm <- pp_normalize_map(tb)
+check("map: headers recognised, decimal commas read, duplicates kept once", nrow(nm$map) == 7 && nm$map$cM[nm$map$marker == "m2"] == 3.5 && nm$notes$duplicated_markers == 1)
+check("map: group names normalised (LG01 -> 1)", identical(unique(nm$map$group), c("1", "2", "3")))
+check("map: positions read only from chromosome-like names", identical(nm$map$bp[match(c("chr01_1000", "S2_500", "x_L13_PA_9000"), nm$map$marker)], c(1000, 500, NA)))
+sp <- pp_normalize_map(data.frame(marker = c("a", "b", "c"), group = c("LG1-2", "LG1-1", "LG2-1"), cM = c(0, 0, 0)))
+check("map: subgenome groups kept and sorted (1-1, 1-2, 2-1)", identical(unique(sp$map$group), c("1-1", "1-2", "2-1")))
+bt <- pp_normalize_map(data.frame(marker = c("Tf_Tl_S1_29275_S1_1326265", "Tl_S2_173480", "Tf_S3_32030"), lg = c(1, 1, 2), cm = c(0, 1, 0)),
+                       name_regex = "^Tf_(?:Tl_)?S([0-9]+)_([0-9]+)")
+check("map: I. trifida positions read from sweetpotato BT names", identical(bt$map$bp, c(29275, NA, 32030)))
+pf <- pp_normalize_map(data.frame(marker = c("c2_51460", "solcap_snp_c1_1"), LG = 1, cM = c(0, 1)), marker_prefix = list(pattern = "^c[0-9]+_[0-9]+$", prefix = "solcap_snp_"))
+check("map: SolCAP prefix restored", identical(pf$map$marker, c("solcap_snp_c2_51460", "solcap_snp_c1_1")))
+ref <- data.frame(group = c("1", "1", "2"), marker = c("k1", "k2", "k3"), cM = c(0, 5, 0), chrom = c("chr01", "chr01", "chr02"), bp = c(100, 200, 300), stringsAsFactors = FALSE)
+mt <- pp_reference_match(c("K1", "other", "z"), c("1", "1", "2"), c(NA, 200, 999), ref)
+check("reference: matched by name (any case), then by chromosome and position", identical(mt$by, c("name", "position", NA)) && identical(mt$cM, c(0, 5, NA)))
+
 # ---------------------------------------------------------------- GWASpoly
 section("GWASpoly potato example -> GWASpoly", "GWASpoly")
 suppressPackageStartupMessages(library(GWASpoly))
