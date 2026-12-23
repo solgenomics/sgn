@@ -15,7 +15,7 @@ For downloading phenotypes in a matrix where columns contain the phenotypes
 and rows contain the observation unit (as used from
 SGN::Controller::BreedersToolbox::Download->download_phenotypes_action which
 is used from the wizard, trial detail page, and manage trials page for
-downlading phenotypes):
+downloading phenotypes):
 
 There a number of optional keys for filtering down the phenotypes
 (trait_list, year_list, location_list, etc). Keys can be entirely ignored
@@ -63,6 +63,7 @@ use Moose::Role;
 use CXGN::Trial;
 use CXGN::Phenotypes::PhenotypeMatrix;
 use CXGN::Phenotypes::MetaDataMatrix;
+use CXGN::Phenotypes::SeparateComposedTraits;
 use Data::Dumper;
 
 sub verify {
@@ -140,6 +141,9 @@ sub download {
             repetitive_measurements => $repetitive_measurements,
         );
         @data = $phenotypes_search->get_phenotype_matrix();
+        if ($self->separate_composed_traits()) {
+            @data = CXGN::Phenotypes::SeparateComposedTraits->separate_matrix($schema, \@data);
+        }
     }
     #print STDERR Dumper \@data;
 

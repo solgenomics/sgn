@@ -33,6 +33,7 @@ use CXGN::Location::LocationLookup;
 use CXGN::Stock::StockLookup;
 use CXGN::Phenotypes::PhenotypeMatrix;
 use CXGN::Phenotypes::MetaDataMatrix;
+use CXGN::Phenotypes::SeparateComposedTraits;
 use CXGN::Genotype::Search;
 use CXGN::Login;
 use CXGN::Genotype::DownloadFactory;
@@ -254,6 +255,7 @@ sub download_phenotypes_action : Path('/breeders/trials/phenotype/download') Arg
     my $include_intercrop_stocks = $c->req->param("intercrop") && $c->req->param("intercrop") ne 'null' && $c->req->param("intercrop") ne 'undefined' ? $c->req->param("intercrop") : 0;
     my $include_entry_numbers = $c->req->param("entry_numbers") && $c->req->param("entry_numbers") ne 'null' ? $c->req->param("entry_numbers") : 0;
     my $include_trait_synonyms = $c->req->param("trait_synonyms") && $c->req->param("trait_synonyms") ne 'null' ? $c->req->param("trait_synonyms") : 0;
+    my $separate_composed_traits = $c->req->param("separate_composed_traits") && $c->req->param("separate_composed_traits") ne 'null' ? $c->req->param("separate_composed_traits") : 0;
     my $trait_list = $c->req->param("trait_list");
     my $trait_component_list = $c->req->param("trait_component_list");
     my $year_list = $c->req->param("year_list");
@@ -489,6 +491,7 @@ sub download_phenotypes_action : Path('/breeders/trials/phenotype/download') Arg
         include_intercrop_stocks => $include_intercrop_stocks,
         include_entry_numbers => $include_entry_numbers,
         include_trait_synonyms => $include_trait_synonyms,
+        separate_composed_traits => $separate_composed_traits,
         exclude_phenotype_outlier => $exclude_phenotype_outlier,
         trait_contains => \@trait_contains_list,
         phenotype_min_value => $phenotype_min_value,
@@ -587,6 +590,7 @@ sub download_action : Path('/breeders/download_action') Args(0) {
     my $include_trait_synonyms = $c->req->param("trait_synonyms") || 0;
     my $timestamp_included = $c->req->param("timestamp") || 0;
     my $include_pedigree_parents = $c->req->param("pedigrees") || 0;
+    my $separate_composed_traits = $c->req->param("separate_composed_traits") || 0;
 
     # parameters for outliers download
     my @trait_ids     = split(',', $c->req->param("trait_ids_list"));
@@ -706,6 +710,9 @@ sub download_action : Path('/breeders/download_action') Args(0) {
             include_pedigree_parents=>$include_pedigree_parents,
     	);
     	@data = $phenotypes_search->get_phenotype_matrix();
+        if ($separate_composed_traits) {
+            @data = CXGN::Phenotypes::SeparateComposedTraits->separate_matrix($schema, \@data);
+        }
     }
 
     if ($format eq "html") { #dump html in browser
@@ -933,7 +940,7 @@ sub download_pedigree_action : Path('/breeders/download_pedigree_action') {
         @accession_ids = split(',',$id_string);
         $source_description = "Pedigrees of provided Accession IDs: $id_string";
     }
-    elsif ($input_format eq 'list_id') {        #get accession names from list and tranform them to ids
+    elsif ($input_format eq 'list_id') {        #get accession names from list and transform them to ids
         my $accession_list_id = $c->req->param("pedigree_accession_list_list_select");
         my $accession_data = SGN::Controller::AJAX::List->retrieve_list($c, $accession_list_id);
         my @accession_list = map { $_->[1] } @$accession_data;
@@ -1165,7 +1172,7 @@ sub download_gbs_action : Path('/breeders/download_gbs_action') {
         }
     }
 
-    elsif ($format eq 'list_id') {        #get accession names from list and tranform them to ids
+    elsif ($format eq 'list_id') {        #get accession names from list and transform them to ids
         my $accession_list_id = $c->req->param("genotype_accession_list_list_select");
         $protocol_id = $c->req->param("genotyping_protocol_select");
 

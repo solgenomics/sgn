@@ -35,7 +35,7 @@ For downloading phenotypes in a matrix where columns contain the phenotypes
 and rows contain the observation unit (as used from
 SGN::Controller::BreedersToolbox::Download->download_phenotypes_action which
 is used from the wizard, trial detail page, and manage trials page for
-downlading phenotypes):
+downloading phenotypes):
 
 There a number of optional keys for filtering down the phenotypes
 (trait_list, year_list, location_list, etc). Keys can be entirely ignored
@@ -221,6 +221,7 @@ has 'include_pedigree_parents' => (isa => 'Bool', is => 'ro', default => 0);
 has 'include_intercrop_stocks' => (isa => 'Bool|Undef', is => 'ro', default => 0);
 has 'include_entry_numbers' => (isa => 'Bool|Undef', is => 'ro', default => 0);
 has 'include_trait_synonyms' => (isa => 'Bool|Undef', is => 'ro', default => 0);
+has 'separate_composed_traits' => (isa => 'Bool|Undef', is => 'ro', default => 0); # components of composed traits as columns (CXGN::Phenotypes::SeparateComposedTraits)
 has 'exclude_phenotype_outlier' => (isa => 'Bool', is => 'ro', default => 0);
 has 'has_header' => (isa => 'Bool', is => 'ro', default => 1);
 has 'trait_contains' => (isa => 'ArrayRef[Str]|Undef', is => 'rw');

@@ -11,7 +11,7 @@ This plugin module is loaded from CXGN::Trial::Download
 
 =head1 DESCRIPTION
 
-For downloading phenotypes in a matrix where columns contain the phenotypes and rows contain the observation unit (as used from SGN::Controller::BreedersToolbox::Download->download_phenotypes_action which is used from the wizard, trial detail page, and manage trials page for downlading phenotypes):
+For downloading phenotypes in a matrix where columns contain the phenotypes and rows contain the observation unit (as used from SGN::Controller::BreedersToolbox::Download->download_phenotypes_action which is used from the wizard, trial detail page, and manage trials page for downloading phenotypes):
 
 There are a number of optional keys for filtering down the phenotypes (trait_list, year_list, location_list, etc). Keys can be entirely ignored if you don't need to filter by them.
 
@@ -66,6 +66,7 @@ use Excel::Writer::XLSX;
 use CXGN::Trial;
 use CXGN::Phenotypes::PhenotypeMatrix;
 use CXGN::Phenotypes::MetaDataMatrix;
+use CXGN::Phenotypes::SeparateComposedTraits;
 use Data::Dumper;
 
 sub verify {
@@ -141,6 +142,9 @@ sub download {
             include_pedigree_parents=>$include_pedigree_parents,
         );
         @data = $phenotypes_search->get_phenotype_matrix();
+        if ($self->separate_composed_traits()) {
+            @data = CXGN::Phenotypes::SeparateComposedTraits->separate_matrix($schema, \@data);
+        }
     }
     #print STDERR Dumper \@data;
 
