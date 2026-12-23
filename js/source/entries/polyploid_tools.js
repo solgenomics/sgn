@@ -82,6 +82,7 @@ function setWorkflow(wf) {
     $('.pp-wf').hide();
     $('.pp-wf-' + wf).show();
     $('#pp_step1_next').prop('disabled', false).text('Next: data');
+    if (wf === 'tubar') loadTubarSources();
     refreshOptionCards();
     renderSummary();
 }
@@ -145,6 +146,115 @@ function loadStoredMaps() {
                 + (m.can_delete ? ' <button class="btn btn-default btn-xs pp-del-map" data-id="' + m.map_id + '" title="Delete the stored map"><span class="glyphicon glyphicon-trash"></span></button>' : '') + '</td></tr>').join('')
             + '</tbody></table></div>');
     }).catch(e => $('#pp_stored_maps').html(alertBox('danger', esc(e.message))));
+}
+
+/** TubAR: the plots of a list or a dataset, and their photos in Breedbase */
+function tubarSource() { return $('#pp_t_source .bb-seg.on').data('v') || 'list'; }
+
+function tubarSelection() {
+    const src = tubarSource();
+    const id = $(src === 'list' ? '#pp_t_list' : '#pp_t_dataset').val();
+    if (!id) return null;
+    const sel = src === 'list' ? { list_id: id } : { dataset_id: id };
+    sel.tag = $('#pp_t_tag').val().trim();
+    sel.exclude = Object.keys(state.tubarExcluded || {}).join(',');
+    return sel;
+}
+
+function loadTubarSources() {
+    if (state.tubarLoaded) return;
+    state.tubarLoaded = true;
+    get('/list/available').then(lists => {
+        const ok = asList(lists).filter(l => ['plots', 'plants', 'subplots'].includes(l[5]));
+        $('#pp_t_list').html('<option value="">' + (ok.length ? 'choose a list' : 'no plot list yet') + '</option>'
+            + ok.map(l => '<option value="' + l[0] + '">' + esc(l[1]) + ' (' + l[3] + ' ' + esc(l[5]) + ')</option>').join(''));
+    }).catch(() => $('#pp_t_list').html('<option value="">lists could not be loaded</option>'));
+    get('/ajax/dataset/by_user').then(r => {
+        const ds = asList(r);
+        $('#pp_t_dataset').html('<option value="">choose a dataset</option>' + ds.map(d => '<option value="' + d[0] + '">' + esc(d[1]) + '</option>').join(''));
+    }).catch(() => $('#pp_t_dataset').html('<option value="">datasets could not be loaded</option>'));
+}
+
+let tubarTimer = null;
+/** looks up the photos again (new list, dataset or tag): the selection restarts */
+function previewTubar() {
+    state.tubarExcluded = {};
+    loadTubarPhotos();
+}
+
+function loadTubarPhotos() {
+    clearTimeout(tubarTimer);
+    state.tubar = null;
+    const sel = tubarSelection();
+    if (!sel) { $('#pp_t_preview').html(''); renderSummary(); return; }
+    sel.exclude = '';    // every photo, to draw the selection
+    $('#pp_t_preview').html('<span class="bb-spin"></span> Looking for the photos of these plots...');
+    tubarTimer = setTimeout(() => get('/ajax/polyploid/tubar_images', sel).then(r => {
+        state.tubar = r;
+        state.tubarPhotos = asList(r.photos);
+        renderTubarPhotos();
+    }).catch(e => $('#pp_t_preview').html(alertBox('danger', esc(e.message)))), 300);
+}
+
+function tubarCounts() {
+    const ph = state.tubarPhotos || [];
+    const ex = state.tubarExcluded || {};
+    const usable = ph.filter(x => x.state !== 'skipped');
+    const chosen = usable.filter(x => !ex[x.image_id]);
+    const plots = new Set(chosen.map(x => x.unit));
+    return { usable: usable.length, chosen: chosen.length, plots: plots.size, skipped: ph.length - usable.length };
+}
+
+function renderTubarPhotos() {
+    const r = state.tubar;
+    if (!r) return;
+    const ex = state.tubarExcluded || {};
+    const k = tubarCounts();
+    const tags = Object.keys(r.tags || {});
+    let h = '<div class="bb-stats">' + stat(r.n_units, 'plots') + stat(r.n_units_with_images, 'with photos') + stat(k.chosen + ' / ' + k.usable, 'photos chosen')
+        + stat(k.plots, 'plots to measure') + '</div>';
+    if (k.skipped) h += '<p class="pp-muted">' + k.skipped + ' photo(s) cannot be measured (not JPEG, or the file is missing on the server): shown greyed.</p>';
+    if (!k.usable) h += alertBox('warning', 'None of these plots has a JPEG photo' + (r.tag ? ' tagged "' + esc(r.tag) + '"' : '') + '.');
+    if (r.truncated) h += alertBox('info', 'The first 3000 of ' + r.truncated + ' photos are shown; the others are used unless you filter by tag.');
+    if (tags.length) h += '<p class="pp-muted">Tags on these photos: ' + tags.map(t => '<a href="#" class="pp-t-usetag" data-tag="' + esc(t) + '">' + esc(t) + '</a> (' + r.tags[t] + ')').join(', ') + '</p>';
+    if (k.usable) {
+        h += '<div class="btn-group btn-group-xs"><button class="btn btn-default pp-t-pick" data-v="all">All photos</button>'
+            + '<button class="btn btn-default pp-t-pick" data-v="none">None</button>'
+            + '<button class="btn btn-default pp-t-pick" data-v="latest">Latest photo of each plot</button>'
+            + '<button class="btn btn-default pp-t-pick" data-v="first">Oldest photo of each plot</button></div>';
+        const byUnit = {};
+        state.tubarPhotos.forEach(x => { (byUnit[x.unit] = byUnit[x.unit] || []).push(x); });
+        h += '<div class="pp-tphotos">' + Object.keys(byUnit).map(u => '<div class="pp-tplot"><b>' + esc(u) + ' <span class="pp-muted">(' + byUnit[u].length + ' photo' + (byUnit[u].length > 1 ? 's' : '') + ')</span></b>'
+            + byUnit[u].map(x => {
+                const bad = x.state === 'skipped';
+                const on = !bad && !ex[x.image_id];
+                return '<label class="pp-tph ' + (bad ? 'bad' : on ? 'on' : 'off') + '" title="' + esc((x.filename || '') + (x.tags ? ' [' + x.tags + ']' : '') + (bad ? ' - ' + x.reason : '')) + '">'
+                    + '<img loading="lazy" src="' + esc(x.thumb || '') + '" alt="" onerror="this.style.visibility=\'hidden\'" />'
+                    + '<input type="checkbox" class="pp-t-photo" value="' + x.image_id + '"' + (on ? ' checked' : '') + (bad ? ' disabled' : '') + ' />'
+                    + esc((x.created || '').slice(0, 10)) + ' <a href="/image/view/' + x.image_id + '" target="_blank" title="open the photo">&#8599;</a>'
+                    + (bad ? '<div class="pp-muted">' + esc(x.reason) + '</div>' : '') + '</label>';
+            }).join('') + '</div>').join('') + '</div>';
+    }
+    $('#pp_t_preview').html(h);
+    renderSummary();
+}
+
+/** quick selections: all, none, latest / oldest photo of each plot */
+function pickTubar(mode) {
+    const ex = {};
+    const ph = (state.tubarPhotos || []).filter(x => x.state !== 'skipped');
+    if (mode === 'none') ph.forEach(x => { ex[x.image_id] = 1; });
+    if (mode === 'latest' || mode === 'first') {
+        const keep = {};
+        ph.forEach(x => {
+            const k = keep[x.unit];
+            const newer = !k || (x.created || '') > (k.created || '') || ((x.created || '') === (k.created || '') && x.image_id > k.image_id);
+            if (!k || (mode === 'latest' ? newer : !newer)) keep[x.unit] = x;
+        });
+        ph.forEach(x => { if (keep[x.unit] !== x) ex[x.image_id] = 1; });
+    }
+    state.tubarExcluded = ex;
+    renderTubarPhotos();
 }
 
 /** optional check of the mapping population: pedigree and dosages */
@@ -400,7 +510,12 @@ function renderSummary() {
             items.push(['File', ($('#pp_dosage_file')[0].files[0] || {}).name || '-']);
         }
     } else if (state.wf === 'tubar') {
-        items.push(['Images', ($('#pp_tubar_file')[0].files[0] || {}).name || '-']);
+        const src = tubarSource();
+        items.push([src === 'list' ? 'Plot list' : 'Dataset', $(src === 'list' ? '#pp_t_list' : '#pp_t_dataset').find('option:selected').val() ? $(src === 'list' ? '#pp_t_list' : '#pp_t_dataset').find('option:selected').text() : '-']);
+        if ($('#pp_t_tag').val()) items.push(['Image tag', $('#pp_t_tag').val()]);
+        const k = tubarCounts();
+        items.push(['Photos', state.tubar ? k.chosen + ' photo(s) of ' + k.plots + ' plot(s)' : '-']);
+        items.push(['Several photos of a plot', $('input[name=pp_t_combine]:checked').val() === 'mean' ? 'average the photos' : 'pool the tubers']);
     }
     $('#pp_summary').html('<dl>' + items.map(i => '<dt>' + esc(i[0]) + '</dt><dd>' + esc(i[1]) + '</dd>').join('') + '</dl>');
 }
@@ -409,9 +524,13 @@ function runCheck() {
     const box = $('#pp_check');
     $('#pp_run').prop('disabled', true);
     if (state.wf === 'dosage' || state.wf === 'tubar') {
-        const file = state.wf === 'dosage' ? $('#pp_dosage_file')[0].files[0] : $('#pp_tubar_file')[0].files[0];
+        const file = state.wf === 'dosage' ? $('#pp_dosage_file')[0].files[0] : null;
         const errs = [];
-        if (state.wf === 'dosage' && dosageFromProtocol()) {
+        if (state.wf === 'tubar') {
+            if (!tubarSelection()) errs.push('Choose a plot list or a dataset (step 2).');
+            else if (state.tubar && !tubarCounts().usable) errs.push('None of the plots has a JPEG photo' + (state.tubar.tag ? ' tagged "' + state.tubar.tag + '"' : '') + '.');
+            else if (state.tubar && !tubarCounts().chosen) errs.push('Every photo is unticked: tick the photos to measure (step 2).');
+        } else if (state.wf === 'dosage' && dosageFromProtocol()) {
             const pr = state.protocols.find(x => String(x.protocol_id) === $('#pp_d_counts_protocol').val());
             if (!pr) errs.push('Choose the genotyping protocol with the read counts (step 2).');
             else if (!pr.n_markers) errs.push('This protocol has no marker details (old format): its read counts cannot be exported. Upload the VCF instead.');
@@ -468,12 +587,16 @@ function startRun() {
         const fd = new FormData();
         const tool = state.wf === 'tubar' ? 'tubar' : $('input[name=pp_dosage_engine]:checked').val();
         fd.append('tool', tool);
-        if (state.wf === 'dosage' && dosageFromProtocol()) {
+        if (state.wf === 'tubar') {
+            const sel = tubarSelection();
+            Object.keys(sel).forEach(k => fd.append(k, sel[k]));
+            fd.append('combine', $('input[name=pp_t_combine]:checked').val() || 'pool');
+        } else if (state.wf === 'dosage' && dosageFromProtocol()) {
             fd.append('source', 'protocol');
             fd.append('counts_protocol_id', $('#pp_d_counts_protocol').val());
             fd.append('dataset_id', state.dataset.dataset_id);
         } else {
-            fd.append('file', state.wf === 'tubar' ? $('#pp_tubar_file')[0].files[0] : $('#pp_dosage_file')[0].files[0]);
+            fd.append('file', $('#pp_dosage_file')[0].files[0]);
         }
         if (state.wf === 'dosage' && (tool === 'fitpoly' || tool === 'clustercall')) fd.append('positions_protocol_id', $('#pp_d_pos_protocol').val());
         fd.append('ploidy', $('#pp_d_ploidy').val());
@@ -482,7 +605,6 @@ function startRun() {
         fd.append('p1', $('#pp_d_p1').val());
         fd.append('p2', $('#pp_d_p2').val());
         fd.append('colorcard', $('#pp_t_card').val());
-        fd.append('unit_pattern', $('#pp_t_pattern').val());
         fd.append('notify', notify);
         req = post('/ajax/polyploid/upload_run', fd, true);
     } else {
@@ -599,6 +721,7 @@ function renderResults(runId, r) {
     $('#pp_results').html(h);
     if (wf === 'gwas') drawGwas(res);
     if (wf === 'linkage_qtl') drawLinkage(res);
+    if (wf === 'tubar') loadTubarSave(runId);
 }
 
 /** heritability, loci per trait (number of genes) and candidate regions */
@@ -1052,14 +1175,52 @@ function sendToLoader() {
     });
 }
 
+/** TubAR: choose the trait of each measurement, then store the plot values */
+const TUBAR_TRAITS_KEY = 'pp_tubar_traits';
+function loadTubarSave(runId) {
+    const box = $('#pp_tubar_save');
+    get('/ajax/polyploid/tubar_traits', { run_id: runId }).then(r => {
+        let remembered = {};
+        try { remembered = JSON.parse(window.localStorage.getItem(TUBAR_TRAITS_KEY) || '{}'); } catch (e) { remembered = {}; }
+        const st = r.stored;
+        let h = '<h3>Save the traits in Breedbase</h3>'
+            + '<p class="bb-help">Choose the trait of each measurement you want to keep: a variable of the trait ontology (' + esc(asList(r.ontologies).join(', ')) + ') or a post-composed trait. '
+            + 'Measurements left empty are not saved. The values go to the ' + r.n_plots + ' plots of the run, like a phenotype upload, and then come with the trials in datasets, for GWAS or QTL here.</p>'
+            + '<p class="pp-muted"><b>Units:</b> sizes are in <b>pixels</b> of the photo; they compare only between photos taken at the same camera height and zoom. Choose traits whose scale fits (pixels, or a ratio / index for length/width, roundness, compactness).</p>'
+            + '<p><a class="btn btn-default btn-sm" href="/tools/compose" target="_blank"><span class="glyphicon glyphicon-plus"></span> Create a post-composed trait</a> '
+            + '<a class="btn btn-link btn-sm" href="/search/traits" target="_blank">Search the traits</a> <span class="pp-muted">Created a trait in another tab? Type its name below.</span></p>';
+        if (st) h += alertBox('info', 'Already saved on ' + esc(st.date) + ': ' + st.n_values + ' values of ' + st.n_plots + ' plots (' + Object.keys(st.mapping || {}).map(k => esc(k) + ' &rarr; ' + esc(st.mapping[k])).join('; ') + ').');
+        h += '<div class="bb-table-wrap"><table class="bb-table"><thead><tr><th>TubAR measurement</th><th>Unit</th><th>Plots with a value</th><th>Breedbase trait</th></tr></thead><tbody>'
+            + asList(r.columns).map(x => '<tr><td>' + esc(x.label) + ' <code class="pp-muted">' + esc(x.column) + '</code></td><td>' + esc(x.unit || '') + '</td><td>' + x.n_values + '</td>'
+                + '<td><input class="form-control input-sm pp-t-trait" data-col="' + esc(x.column) + '" list="pp_t_trait_list" placeholder="type to search, e.g. tuber length" autocomplete="off" size="44" value="'
+                + esc((st && st.mapping && st.mapping[x.column]) || remembered[x.column] || '') + '" /></td></tr>').join('')
+            + '</tbody></table></div><datalist id="pp_t_trait_list"></datalist>';
+        if (!r.can_store) {
+            h += alertBox('info', 'Saving phenotypes needs a submitter or curator account: download the phenotype file instead, with the trait names as column headers.');
+        } else {
+            h += (r.can_overwrite ? '<div class="checkbox"><label><input type="checkbox" id="pp_t_overwrite" /> Overwrite values already stored for these plots and traits</label></div>' : '')
+                + '<button class="btn btn-primary" id="pp_t_store" data-run="' + esc(runId) + '"><span class="glyphicon glyphicon-floppy-disk"></span> Save the chosen traits</button> <span id="pp_t_store_msg"></span>';
+        }
+        box.html(h);
+    }).catch(e => box.html(alertBox('warning', esc(e.message))));
+}
+
+let traitTimer = null;
+function suggestTraits(term) {
+    clearTimeout(traitTimer);
+    if (!term || term.length < 2 || term.indexOf('|') >= 0) return;
+    traitTimer = setTimeout(() => get('/ajax/polyploid/trait_search', { term: term }).then(r =>
+        $('#pp_t_trait_list').html(asList(r.traits).map(t => '<option value="' + esc(t.trait) + '">' + (t.composed ? 'post-composed' : esc(t.db)) + '</option>').join(''))), 250);
+}
+
 function tubarHtml(runId, res) {
     const t = rows(res.table);
     const cols = t.length ? Object.keys(t[0]) : [];
-    return '<div class="bb-card"><h3>Tuber traits (TubAR)</h3><div class="bb-stats">' + stat(res.n_images, 'images') + stat(asList(res.traits).length, 'traits') + '</div>'
-        + '<p>The phenotype file has one row per plot (<code>observationunit_name</code>) and one column per trait: rename the columns to the trait names of your ontology and load it with <a href="/breeders/phenotyping">Manage &gt; Phenotyping</a>. The traits can then be mapped here like any other.</p>'
+    return '<div class="bb-card"><h3>Tuber traits (TubAR)</h3><div class="bb-stats">' + stat(res.n_images, 'photos') + stat(res.n_units || '', 'plots') + stat(res.combine === 'mean' ? 'photos averaged' : 'tubers pooled', 'several photos of a plot') + stat(asList(res.traits).length, 'traits') + '</div>'
+        + '<p>The phenotype file has one row per plot (<code>observationunit_name</code>, the plot names of Breedbase; several photos of a plot are averaged) and one column per trait: rename the columns to the trait names of your ontology and load it with <a href="/breeders/phenotyping">Manage &gt; Phenotyping</a>. The traits then come with the trials in a dataset, for GWAS or QTL here like any other trait.</p>'
         + (t.length ? '<div class="bb-table-wrap"><table class="bb-table"><thead><tr>' + cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr></thead><tbody>'
             + t.slice(0, 100).map(r => '<tr>' + cols.map(c => '<td>' + esc(typeof r[c] === 'number' ? fmt(r[c], 3) : r[c]) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>' : '')
-        + '<div class="pp-files">' + fileLink(runId, (res.files || {}).phenotypes, 'Phenotype upload file (CSV)') + fileLink(runId, (res.files || {}).tubar, 'Per image (CSV)') + fileLink(runId, (res.files || {}).objects, 'Per tuber (CSV)') + '</div></div>';
+        + '<div class="pp-files">' + fileLink(runId, (res.files || {}).phenotypes, 'Phenotype upload file (CSV)') + fileLink(runId, (res.files || {}).plots, 'Per plot with photo and tuber counts (CSV)') + fileLink(runId, (res.files || {}).tubar, 'Per photo (CSV)') + fileLink(runId, (res.files || {}).objects, 'Per tuber (CSV)') + '</div></div><div class="bb-card" id="pp_tubar_save"><span class="bb-spin"></span> Loading the measurements...</div>';
 }
 
 // ---------------------------------------------------------------------------
@@ -1142,6 +1303,40 @@ export function init() {
     $('#pp_new').on('click', () => { clearTimeout(state.poll); state.runId = null; window.history.replaceState(null, '', '/tools/polyploid'); goTo(1); });
     $('#pp_open_runs').on('click', () => { loadRuns(); $('#pp_runs_modal').modal('show'); });
     $('#pp_open_engines').on('click', () => $('#pp_engines_modal').modal('show'));
+    $(document).on('click', '#pp_t_source .bb-seg', function() {
+        $('#pp_t_source .bb-seg').removeClass('on'); $(this).addClass('on');
+        $('.pp-t-src-list').toggle(tubarSource() === 'list'); $('.pp-t-src-dataset').toggle(tubarSource() === 'dataset');
+        previewTubar();
+    });
+    $(document).on('change', '#pp_t_list, #pp_t_dataset', previewTubar);
+    $(document).on('change', '.pp-t-photo', function() {
+        state.tubarExcluded = state.tubarExcluded || {};
+        if (this.checked) delete state.tubarExcluded[this.value]; else state.tubarExcluded[this.value] = 1;
+        $(this).closest('.pp-tph').toggleClass('on', this.checked).toggleClass('off', !this.checked);
+        renderTubarPhotos();
+    });
+    $(document).on('click', '.pp-t-pick', function() { pickTubar($(this).data('v')); });
+    $(document).on('input', '.pp-t-trait', function() { suggestTraits($(this).val()); });
+    $(document).on('click', '#pp_t_store', function() {
+        const btn = $(this);
+        const mapping = {};
+        $('.pp-t-trait').each(function() { const v = $(this).val().trim(); if (v) mapping[$(this).data('col')] = v; });
+        if (!Object.keys(mapping).length) { $('#pp_t_store_msg').html(alertBox('warning', 'Choose the trait of at least one measurement.')); return; }
+        const bad = Object.keys(mapping).filter(k => !/\S\|\S+:\S+/.test(mapping[k]));
+        if (bad.length) { $('#pp_t_store_msg').html(alertBox('warning', 'Pick the trait from the suggestions (name|ONTOLOGY:id) for: ' + esc(bad.join(', ')))); return; }
+        try { window.localStorage.setItem(TUBAR_TRAITS_KEY, JSON.stringify(mapping)); } catch (e) { /* private mode */ }
+        btn.prop('disabled', true);
+        $('#pp_t_store_msg').html('<span class="bb-spin"></span> Checking and saving the values...');
+        post('/ajax/polyploid/tubar_store', { run_id: btn.data('run'), mapping: JSON.stringify(mapping), overwrite: $('#pp_t_overwrite').is(':checked') ? 1 : 0 }).then(r => {
+            $('#pp_t_store_msg').html(alertBox('success', r.n_values + ' values saved for ' + r.n_plots + ' plots.' + (r.warnings ? '<pre class="pp-pre">' + esc(r.warnings) + '</pre>' : '')));
+        }).catch(e => {
+            btn.prop('disabled', false);
+            $('#pp_t_store_msg').html(alertBox('danger', '<pre class="pp-pre">' + esc(e.message) + '</pre>'));
+        });
+    });
+    $(document).on('change', 'input[name=pp_t_combine]', function() { refreshOptionCards(); renderSummary(); });
+    $(document).on('change', '#pp_t_tag', previewTubar);
+    $(document).on('click', '.pp-t-usetag', function(e) { e.preventDefault(); $('#pp_t_tag').val($(this).data('tag')); previewTubar(); });
     $(document).on('change', '#pp_popcheck', function() { $('.pp-popcheck-opts').toggle(this.checked); renderSummary(); });
     $(document).on('click', '#pp_map_source .bb-seg', function() {
         $('#pp_map_source .bb-seg').removeClass('on'); $(this).addClass('on');

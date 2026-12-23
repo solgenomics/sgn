@@ -166,6 +166,54 @@ sub pedigree_of {
     return \%ped;
 }
 
+=head2 observation_units(\@names)
+
+Plots, plants and subplots by name: [{stock_id, name, type}], in the order
+given; names that are not observation units are left out.
+
+=cut
+
+sub observation_units {
+    my ($self, $names) = @_;
+    my @n = grep { defined && $_ ne '' } @{ $names || [] };
+    return [] if !@n;
+    my $rows = $self->schema->storage->dbh->selectall_arrayref(
+        "SELECT s.stock_id, s.uniquename, t.name FROM stock s JOIN cvterm t ON t.cvterm_id = s.type_id
+          WHERE t.name IN ('plot', 'plant', 'subplot') AND s.is_obsolete = false AND s.uniquename = ANY(?)", undef, \@n);
+    my %by = map { $_->[1] => { stock_id => $_->[0], name => $_->[1], type => $_->[2] } } @$rows;
+    return [ map { $by{$_} || () } @n ];
+}
+
+=head2 unit_images(\@stock_ids, $tag)
+
+Images linked to observation units (phenome.stock_image), not obsolete,
+newest first; with $tag only images with that tag (metadata.md_tag):
+[{stock_id, unit, image_id, original_filename, file_ext, created, tags}].
+
+=cut
+
+sub unit_images {
+    my ($self, $ids, $tag) = @_;
+    my @ids = grep { defined && /^\d+$/ } @{ $ids || [] };
+    return [] if !@ids;
+    my @bind = (\@ids);
+    my $tag_sql = '';
+    if (defined $tag && $tag ne '') {
+        $tag_sql = " AND EXISTS (SELECT 1 FROM metadata.md_tag_image ti JOIN metadata.md_tag tg ON tg.tag_id = ti.tag_id
+                                  WHERE ti.image_id = i.image_id AND lower(tg.name) = lower(?))";
+        push @bind, $tag;
+    }
+    my $rows = $self->schema->storage->dbh->selectall_arrayref(
+        "SELECT si.stock_id, s.uniquename, i.image_id, i.original_filename, i.file_ext, i.create_date,
+                (SELECT string_agg(tg.name, ', ') FROM metadata.md_tag_image ti JOIN metadata.md_tag tg ON tg.tag_id = ti.tag_id WHERE ti.image_id = i.image_id)
+           FROM phenome.stock_image si JOIN stock s ON s.stock_id = si.stock_id
+           JOIN metadata.md_image i ON i.image_id = si.image_id AND coalesce(i.obsolete, false) = false
+          WHERE si.stock_id = ANY(?) $tag_sql
+          ORDER BY s.uniquename, i.create_date DESC, i.image_id DESC", undef, @bind);
+    return [ map { { stock_id => $_->[0], unit => $_->[1], image_id => $_->[2], original_filename => $_->[3],
+                     file_ext => $_->[4], created => $_->[5], tags => $_->[6] } } @$rows ];
+}
+
 =head2 accession_by_name($name)
 
 The accession with this name (uniquename, case-insensitive, or a synonym):

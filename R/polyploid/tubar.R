@@ -1,7 +1,11 @@
 # Tools for polyploids - tuber shape and skin traits from images (TubAR)
 #
-# Rscript tubar.R --engine=tubar --input=<zip of JPEG images> \
+# Rscript tubar.R --engine=tubar --images=<tsv: unit, image_id, path> \
 #   --params=<params json> --out=<output prefix>
+#
+# The photos are those stored in Breedbase for the plots (or plants) of a
+# plot list or a dataset; the page writes their paths. (--input=<zip of JPEG
+# images> still works from the command line.)
 #
 # One image per plot (or per sample), taken on a light box as TubAR expects.
 # Shape traits come from TubAR::shape.all (length, width, length/width,
@@ -28,7 +32,8 @@ source(file.path(here, "polyploid_lib.R"))
 suppressPackageStartupMessages(library(jsonlite))
 
 a <- pp_args()
-for (k in c("input", "params", "out")) if (is.null(a[[k]])) stop("missing --", k)
+for (k in c("params", "out")) if (is.null(a[[k]])) stop("missing --", k)
+if (is.null(a$input) && is.null(a$images)) stop("missing --images (or --input)")
 params <- fromJSON(a$params, simplifyVector = TRUE)
 out <- normalizePath(a$out, mustWork = FALSE)
 o <- params$options %||% list()
@@ -62,17 +67,37 @@ fail <- function(msg, hint = NULL) finish("failed", msg, hint)
 stage <- function(id, label, expr, fatal = TRUE) pp_stage(diag, id, label, expr, fatal = fatal, on_fatal = fail)
 
 if (!requireNamespace("TubAR", quietly = TRUE)) fail("The R package TubAR is not installed on this server.")
+# TubAR 1.1.0 runs plan(multiprocess) with n.core > 1, a strategy removed
+# from future (1.32+): give that name to multisession, where TubAR looks
+# for it (its namespace reaches the global environment)
+if (requireNamespace("future", quietly = TRUE) && !exists("multiprocess", envir = asNamespace("future"), inherits = FALSE))
+  assign("multiprocess", future::multisession, envir = globalenv())
 
 # TubAR reads every JPEG of the working directory
 img_dir <- paste0(out, "_images")
-stage("unzip", "Unpacking the images", {
-  dir.create(img_dir, showWarnings = FALSE)
-  utils::unzip(a$input, exdir = img_dir, junkpaths = TRUE)
-})
+dir.create(img_dir, showWarnings = FALSE)
+if (!is.null(a$images)) {
+  # photos stored in Breedbase: linked (not copied) as <unit>__<image id>.jpg
+  im <- utils::read.delim(a$images, stringsAsFactors = FALSE, quote = "")
+  stage("images", sprintf("Collecting %d photo(s) stored in Breedbase", nrow(im)), {
+    gone <- !file.exists(im$path)
+    if (any(gone)) warn(sum(gone), "photo file(s) are missing on the server and were skipped.")
+    im <- im[!gone, , drop = FALSE]
+    safe <- gsub("[^A-Za-z0-9._-]", "_", im$unit)
+    # i<image id>__<plot>.jpg: TubAR's export matches the tubers of a photo by
+    # name prefix, so no name may start another one (unit__1 vs unit__10)
+    target <- file.path(img_dir, paste0("i", im$image_id, "__", safe, ".jpg"))
+    ok <- file.symlink(normalizePath(im$path), target)
+    if (any(!ok)) ok[!ok] <- file.copy(im$path[!ok], target[!ok])
+    unit_of <<- stats::setNames(im$unit, basename(target))
+  })
+} else {
+  stage("unzip", "Unpacking the images", utils::unzip(a$input, exdir = img_dir, junkpaths = TRUE))
+}
 files <- list.files(img_dir, pattern = "\\.(jpe?g)$", ignore.case = TRUE)
 other <- setdiff(list.files(img_dir), files)
 if (length(other)) warn(length(other), "file(s) that are not JPEG images were ignored.")
-if (!length(files)) fail("The zip file holds no JPEG image.", "TubAR reads .jpg / .jpeg photos taken on a light box.")
+if (!length(files)) fail("No JPEG photo to measure.", "TubAR reads .jpg / .jpeg photos taken on a light box.")
 # TubAR expects lower-case .jpg
 for (f in files) if (!grepl("\\.jpg$", f)) file.rename(file.path(img_dir, f), file.path(img_dir, sub("\\.(jpe?g)$", ".jpg", f, ignore.case = TRUE)))
 files <- list.files(img_dir, pattern = "\\.jpg$")
@@ -105,19 +130,64 @@ med <- as.data.frame(stage("summary", "Median traits per image", {
 setwd(old)
 image <- rownames(med)
 unit <- sub("\\.jpg$", "", basename(image), ignore.case = TRUE)
-if (nzchar(o$unit_pattern %||% "")) {
+if (exists("unit_of")) {
+  # Breedbase photos: the plot name is known
+  hit <- basename(image) %in% names(unit_of) | paste0(basename(image), ".jpg") %in% names(unit_of)
+  key <- ifelse(grepl("\\.jpg$", basename(image)), basename(image), paste0(basename(image), ".jpg"))
+  unit[hit] <- unit_of[key[hit]]
+} else if (nzchar(o$unit_pattern %||% "")) {
   m <- regmatches(unit, regexpr(o$unit_pattern, unit))
   hit <- regexpr(o$unit_pattern, unit) > 0
   unit[hit] <- m
   if (any(!hit)) warn(sum(!hit), "image name(s) did not match the observation unit pattern; the file name was used.")
 }
 tab <- data.frame(image = image, observationunit_name = unit, med, check.names = FALSE, row.names = NULL)
+# tubers per photo (TubAR drops the label as a non-round object, roundness <= 0.7)
+obj <- per_object
+obj$roundness <- suppressWarnings(as.numeric(obj$roundness))
+obj <- obj[!is.na(obj$roundness) & obj$roundness > 0.7, , drop = FALSE]
+key <- sub("\\.jpg$", "", basename(image), ignore.case = TRUE)
+tab$n_tubers <- as.integer(table(factor(obj$image, levels = key))[key])
+# length / width of each tuber (longest / shortest side of the minimal box),
+# the median per photo as for the other traits
+obj$lw_ratio <- suppressWarnings(as.numeric(obj$bbox.height) / as.numeric(obj$bbox.width))
+tab$lw_ratio <- vapply(key, function(k) { v <- obj$lw_ratio[obj$image == k]; if (length(v)) stats::median(v, na.rm = TRUE) else NA_real_ }, 0)
 utils::write.csv(tab, paste0(out, ".tubar.csv"), row.names = FALSE)
-utils::write.csv(tab[, setdiff(names(tab), "image")], paste0(out, ".phenotypes.csv"), row.names = FALSE)
+
+# one row per observation unit. combine = 'pool': the median of every tuber
+# of the plot (shape traits; skin traits, measured per photo by TubAR, are
+# averaged weighting each photo by its tubers); 'mean': the mean of the photos
+combine <- if (identical(o$combine, "mean")) "mean" else "pool"
+num <- setdiff(names(tab)[vapply(tab, is.numeric, TRUE)], "n_tubers")
+n_photos <- table(tab$observationunit_name)
+units <- sort(unique(tab$observationunit_name))
+per_unit <- data.frame(observationunit_name = units, n_photos = as.integer(n_photos[units]), stringsAsFactors = FALSE)
+per_unit$n_tubers <- vapply(units, function(u) sum(tab$n_tubers[tab$observationunit_name == u], na.rm = TRUE), 0)
+obj$unit <- tab$observationunit_name[match(obj$image, key)]
+for (col in num) {
+  per_unit[[col]] <- vapply(units, function(u) {
+    rows <- tab$observationunit_name == u
+    if (combine == "pool" && col %in% names(obj)) {
+      v <- suppressWarnings(as.numeric(obj[[col]][obj$unit %in% u]))
+      if (any(!is.na(v))) return(stats::median(v, na.rm = TRUE))
+    }
+    v <- tab[[col]][rows]; w <- tab$n_tubers[rows]
+    if (combine == "pool" && sum(w[!is.na(v)], na.rm = TRUE) > 0) return(stats::weighted.mean(v, w, na.rm = TRUE))
+    mean(v, na.rm = TRUE)
+  }, 0)
+}
+results$n_units <- nrow(per_unit)
+results$combine <- combine
+if (any(n_photos > 1)) pp_log(sprintf("%d unit(s) with several photos: %s", sum(n_photos > 1),
+                                      if (combine == "pool") "their tubers are pooled" else "their photos are averaged"))
+# the phenotype upload: plot + traits only; photo and tuber counts in plots.csv
+utils::write.csv(per_unit[, setdiff(names(per_unit), c("n_photos", "n_tubers")), drop = FALSE], paste0(out, ".phenotypes.csv"), row.names = FALSE)
+utils::write.csv(per_unit, paste0(out, ".plots.csv"), row.names = FALSE)
 unlink(img_dir, recursive = TRUE)
 
-results$traits <- setdiff(names(tab), c("image", "observationunit_name"))
-results$table <- utils::head(tab, 500)
+results$traits <- setdiff(names(tab), c("image", "observationunit_name", "n_tubers"))
+results$table <- utils::head(per_unit, 500)
+results$photos <- utils::head(tab, 500)
 results$files <- list(tubar = basename(paste0(out, ".tubar.csv")), objects = basename(paste0(out, ".tubar_objects.csv")),
-                      phenotypes = basename(paste0(out, ".phenotypes.csv")))
+                      phenotypes = basename(paste0(out, ".phenotypes.csv")), plots = basename(paste0(out, ".plots.csv")))
 finish("ok")

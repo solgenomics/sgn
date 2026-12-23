@@ -9,7 +9,11 @@
 #     keeping the four alleles;
 #  4. the map of a linkage run is saved as a Breedbase genetic map with its
 #     MAPpoly file archived (/ajax/polyploid/save_map), listed, offered to
-#     QTL runs and deleted.
+#     QTL runs and deleted;
+#  5. the optional population check (pedigree);
+#  6. TubAR takes the photos stored for the plots of a list (no upload);
+#  7. the TubAR measurements are saved to the plots in the traits the user
+#     chooses (standard phenotype storage).
 # No R package is run here: the R steps are checked by R/polyploid/validate.R.
 
 use strict;
@@ -246,6 +250,100 @@ like($ex{new_test_crossP002} // '', qr/self of test_accession4/, 'self left out'
 ok(exists $on->{facts}->{population}->{cross_types}, 'cross type read');
 ok((grep { /^Population: 2 progeny are left out/ } @{ $on->{warnings} }), 'the user is told');
 $dbh->do("DELETE FROM stock_relationship WHERE stock_relationship_id = ANY(?)", undef, \@added);
+
+# ------------------------------------------------------------------ 6. TubAR: photos of the plots of a list
+use CXGN::Image;
+my $plots = $dbh->selectall_arrayref("SELECT s.stock_id, s.uniquename FROM stock s JOIN cvterm t ON t.cvterm_id = s.type_id AND t.name = 'plot'
+                                       ORDER BY s.stock_id LIMIT 3");
+my ($plots_type) = $dbh->selectrow_array("SELECT c.cvterm_id FROM cvterm c JOIN cv USING (cv_id) WHERE c.name = 'plots' AND cv.name = 'list_types'");
+my ($list_id) = $dbh->selectrow_array("INSERT INTO sgn_people.list (name, owner, type_id) VALUES ('pp_test_plots', ?, ?) RETURNING list_id", undef, $person_id, $plots_type);
+$dbh->do("INSERT INTO sgn_people.list_item (list_id, content) VALUES (?, ?)", undef, $list_id, $_->[1]) for @$plots;
+my ($tag_id) = $dbh->selectrow_array("INSERT INTO metadata.md_tag (name) VALUES ('pp_test_tuber') RETURNING tag_id");
+my $image_dir = $conf->{static_datasets_path} . '/' . $conf->{image_dir};
+my (@img, @files);
+# plot 1: a JPEG with its file and the tag, and a PNG; plot 2: a JPEG whose file is missing
+foreach my $i ([ $plots->[0], '.jpg', 1, 1 ], [ $plots->[0], '.png', 0, 0 ], [ $plots->[1], '.jpg', 0, 0 ]) {
+    my $md5 = join('', map { sprintf('%x', int(rand(16))) } 1 .. 32);
+    my ($iid) = $dbh->selectrow_array("INSERT INTO metadata.md_image (original_filename, file_ext, md5sum, sp_person_id) VALUES (?, ?, ?, ?) RETURNING image_id",
+                                      undef, "pp_test_tuber_" . scalar(@img), $i->[1], $md5, $person_id);
+    $dbh->do("INSERT INTO phenome.stock_image (stock_id, image_id) VALUES (?, ?)", undef, $i->[0]->[0], $iid);
+    $dbh->do("INSERT INTO metadata.md_tag_image (image_id, tag_id) VALUES (?, ?)", undef, $iid, $tag_id) if $i->[3];
+    if ($i->[2]) {
+        my $path = CXGN::Image->new(dbh => $dbh, image_id => $iid, image_dir => $image_dir)->get_filename('original');
+        make_path($path =~ s{/[^/]+$}{}r);
+        write_file($path, 'jpeg bytes');
+        push @files, $path;
+    }
+    push @img, $iid;
+}
+my $ti = get_json("/ajax/polyploid/tubar_images?list_id=$list_id");
+ok(!$ti->{error}, 'photos of a plot list') or diag(explain($ti));
+is($ti->{n_units}, 3, '3 plots in the list');
+is($ti->{n_units_with_images}, 2, '2 plots with photos');
+is($ti->{n_images}, 3, '3 photos');
+is($ti->{n_used}, 1, 'one JPEG with its file is measured');
+is($ti->{n_skipped}, 2, 'the PNG and the missing file are skipped');
+my %st = map { $_->{image_id} => $_ } @{ $ti->{photos} };
+is(scalar(keys %st), 3, 'every photo listed for the selection');
+is($st{ $img[0] }->{state}, 'used', 'the JPEG is chosen');
+is($st{ $img[0] }->{unit}, $plots->[0]->[1], 'photo named by its plot');
+like($st{ $img[1] }->{reason} // '', qr/not JPEG/, 'the PNG is shown as not usable');
+like($st{ $img[2] }->{reason} // '', qr/missing/, 'the missing file is shown as not usable');
+my $tx = get_json("/ajax/polyploid/tubar_images?list_id=$list_id&exclude=$img[0]");
+is($tx->{n_used} . '/' . $tx->{n_excluded}, '0/1', 'an unticked photo is not measured');
+$mech->post("$base/ajax/polyploid/upload_run", [ tool => 'tubar', list_id => $list_id, exclude => $img[0] ]);
+like(decode_json($mech->content)->{error} // '', qr/(unticked|not installed)/, 'no run with every photo unticked');
+is($ti->{tags}->{pp_test_tuber}, 1, 'tags of the photos listed');
+is(get_json("/ajax/polyploid/tubar_images?list_id=$list_id&tag=pp_test_tuber")->{n_images}, 1, 'photos filtered by tag');
+is(get_json("/ajax/polyploid/tubar_images?list_id=$list_id&tag=pp_test_none")->{n_used}, 0, 'no photo with an unknown tag');
+$mech->post("$base/ajax/polyploid/upload_run", [ tool => 'tubar', list_id => $list_id, tag => 'pp_test_none' ]);
+my $tr = decode_json($mech->content);
+like($tr->{error} // '', qr/(has a JPEG photo|not installed)/, 'TubAR is not started without photos') or diag($mech->content);
+is(get_json('/ajax/polyploid/tubar_images')->{error}, 'Choose a plot list or a dataset.', 'a source is needed');
+
+$dbh->do("DELETE FROM metadata.md_tag_image WHERE tag_id = ?", undef, $tag_id);
+$dbh->do("DELETE FROM metadata.md_tag WHERE tag_id = ?", undef, $tag_id);
+$dbh->do("DELETE FROM phenome.stock_image WHERE image_id = ANY(?)", undef, \@img);
+$dbh->do("DELETE FROM metadata.md_image WHERE image_id = ANY(?)", undef, \@img);
+$dbh->do("DELETE FROM sgn_people.list_item WHERE list_id = ?", undef, $list_id);
+$dbh->do("DELETE FROM sgn_people.list WHERE list_id = ?", undef, $list_id);
+unlink(@files);
+
+# ------------------------------------------------------------------ 7. TubAR traits saved in Breedbase
+my $tub_run = 'pp_20261223_120000_TeSt03';
+my $tplots = $dbh->selectcol_arrayref("SELECT s.uniquename FROM stock s JOIN cvterm t ON t.cvterm_id = s.type_id AND t.name = 'plot'
+                                        JOIN nd_experiment_stock es ON es.stock_id = s.stock_id ORDER BY s.stock_id LIMIT 3");
+write_file("$work/$tub_run.phenotypes.csv", join("\n", '"observationunit_name","area","roundness","lw_ratio"',
+    map { qq{"$tplots->[$_]",} . (1000 + $_) . ',0.8' . $_ . ',' . ($_ == 2 ? 'NA' : '1.5') } 0 .. 2) . "\n");
+write_file("$work/$tub_run.meta.json", encode_json({ run_id => $tub_run, workflow => 'tubar', sp_person_id => $person_id, name => 'tubar test', params => { workflow => 'tubar' } }));
+my $max_ph = $dbh->selectrow_array("SELECT coalesce(max(phenotype_id), 0) FROM phenotype");
+
+my $tt = get_json("/ajax/polyploid/tubar_traits?run_id=$tub_run");
+is($tt->{n_plots}, 3, 'TubAR run: 3 plots');
+my %tc = map { $_->{column} => $_ } @{ $tt->{columns} };
+is($tc{area}->{unit}, 'pixels²', 'area is in pixels');
+is($tc{lw_ratio}->{n_values}, 2, 'NA values are not counted');
+is($tt->{can_store}, 1, 'janedoe can save phenotypes');
+my $ts = get_json('/ajax/polyploid/trait_search?term=fresh%20root%20weight');
+ok((grep { $_->{trait} eq 'fresh root weight|CO_334:0000012' } @{ $ts->{traits} }), 'trait search finds the ontology variable');
+
+$mech->post("$base/ajax/polyploid/tubar_store", [ run_id => $tub_run, mapping => encode_json({ area => 'fresh root weight|CO_334:0000012', roundness => 'fresh root weight|CO_334:0000012' }) ]);
+like(decode_json($mech->content)->{error} // '', qr/One trait per measurement/, 'one trait cannot take two measurements');
+$mech->post("$base/ajax/polyploid/tubar_store", [ run_id => $tub_run, mapping => encode_json({ area => 'no such trait|CO_334:9999999' }) ]);
+ok(decode_json($mech->content)->{error}, 'an unknown trait is refused by the phenotype checks');
+$mech->post_ok("$base/ajax/polyploid/tubar_store", [ run_id => $tub_run, mapping => encode_json({ area => 'fresh root weight|CO_334:0000012', compactness => '' }) ], 'save the area');
+my $st = decode_json($mech->content);
+is($st->{n_values} . '/' . $st->{n_plots}, '3/3', '3 values saved') or diag($mech->content);
+my $saved = $dbh->selectcol_arrayref("SELECT p.value FROM phenotype p JOIN cvterm t ON t.cvterm_id = p.cvalue_id
+                                       WHERE p.phenotype_id > ? AND t.name = 'fresh root weight' ORDER BY p.value", undef, $max_ph);
+is_deeply($saved, [ 1000, 1001, 1002 ], 'values stored as phenotypes of the plots');
+is(get_json("/ajax/polyploid/tubar_traits?run_id=$tub_run")->{stored}->{mapping}->{area}, 'fresh root weight|CO_334:0000012', 'the run records what was saved');
+
+my $nde = $dbh->selectcol_arrayref("SELECT nd_experiment_id FROM nd_experiment_phenotype WHERE phenotype_id > ?", undef, $max_ph);
+$dbh->do("DELETE FROM nd_experiment_phenotype WHERE phenotype_id > ?", undef, $max_ph);
+$dbh->do("DELETE FROM phenotype WHERE phenotype_id > ?", undef, $max_ph);
+$dbh->do("DELETE FROM nd_experiment WHERE nd_experiment_id = ANY(?)", undef, $nde) if @$nde;
+unlink(map { "$work/$tub_run.$_" } qw(phenotypes.csv meta.json));
 
 # ------------------------------------------------------------------ clean up
 unlink(map { "$work/$map_run.$_" } qw(map.csv genoprob.rds results.json meta.json));

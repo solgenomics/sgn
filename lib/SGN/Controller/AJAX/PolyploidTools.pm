@@ -78,6 +78,10 @@ use CXGN::Polyploid;
 use CXGN::Polyploid::LinkageMap;
 use Text::CSV;
 use CXGN::UploadFile;
+use SGN::Image;
+use CXGN::Onto;
+use CXGN::Phenotypes::StorePhenotypes;
+use CXGN::BreederSearch;
 use CXGN::Trial::Search;
 use CXGN::BreedersToolbox::Projects;
 
@@ -797,8 +801,22 @@ sub upload_run : Path('/ajax/polyploid/upload_run') Args(0) {
     if (!$versions->{$pkg{$tool}}) { $c->stash->{rest} = { error => "$pkg{$tool} is not installed on this server." }; return; }
     # read counts of updog: an uploaded VCF, or a protocol already loaded in Breedbase
     my $source = ($tool eq 'updog' && ($c->req->param('source') // '') eq 'protocol') ? 'protocol' : 'file';
-    my ($upload, $fname, $ext, $counts_protocol, $samples);
-    if ($source eq 'protocol') {
+    # TubAR: photos already in Breedbase, linked to the plots of a list or a dataset
+    $source = 'images' if $tool eq 'tubar';
+    my ($upload, $fname, $ext, $counts_protocol, $samples, $images);
+    if ($source eq 'images') {
+        my $sel = _tubar_images($c, { map { $_ => scalar $c->req->param($_) } qw(list_id dataset_id tag per_unit exclude) });
+        if ($sel->{error}) { $c->stash->{rest} = { error => $sel->{error} }; return; }
+        if (!$sel->{n_used} && $sel->{n_excluded}) { $c->stash->{rest} = { error => 'Every photo is unticked: tick the photos to measure.' }; return; }
+        if (!$sel->{n_used}) {
+            $c->stash->{rest} = { error => 'None of the ' . $sel->{n_units} . ' observation units has a JPEG photo' . ($sel->{tag} ? " tagged '$sel->{tag}'" : '')
+                . '. Add the photos to the plots first (plot page, Field Book or the image upload).' };
+            return;
+        }
+        $images = $sel;
+        $fname = "$sel->{n_used} photo(s) of $sel->{n_units_with_images} unit(s) from $sel->{source_name}";
+        $ext = 'tsv';
+    } elsif ($source eq 'protocol') {
         my $pid = $c->req->param('counts_protocol_id') // '';
         my $dsid = $c->req->param('dataset_id') // '';
         if ($pid !~ /^\d+$/) { $c->stash->{rest} = { error => 'Choose the genotyping protocol with the read counts.' }; return; }
@@ -842,6 +860,10 @@ sub upload_run : Path('/ajax/polyploid/upload_run') Args(0) {
     if ($upload) {
         copy($upload->tempname, $input) or do { $c->stash->{rest} = { error => 'The file could not be saved.' }; return; };
     }
+    if ($images) {
+        # unit, image id, path of the original: the job links them as <unit>__<image id>.jpg
+        write_file($input, join('', "unit\timage_id\tpath\n", map { "$_->{unit}\t$_->{image_id}\t$_->{path}\n" } @{ $images->{used} }));
+    }
 
     my %params = (
         workflow => $tool, ploidy => $ploidy + 0, input_name => $fname, ncpus => ($c->config->{polyploid_ncpus} || 0) + 0,
@@ -852,9 +874,15 @@ sub upload_run : Path('/ajax/polyploid/upload_run') Args(0) {
             min_prob => _num(scalar($c->req->param('min_prob')), 0.95),
             colorcard => scalar($c->req->param('colorcard')) // 'none',
             unit_pattern => scalar($c->req->param('unit_pattern')) // '',
+            # several photos of a plot: pool their tubers, or average the photos
+            combine => (($c->req->param('combine') // '') eq 'mean') ? 'mean' : 'pool',
         },
     );
     $params{inputs} = { source => $source };
+    if ($images) {
+        $params{inputs}->{$_} = $images->{$_} for qw(list_id dataset_id source_name tag per_unit n_units n_units_with_images n_used n_skipped n_excluded);
+        $params{inputs}->{excluded_image_ids} = [ map { $_->{image_id} + 0 } @{ $images->{excluded} } ];
+    }
     if ($counts_protocol) {
         $params{inputs}->{counts_protocol_id} = $counts_protocol->{protocol_id} + 0;
         $params{inputs}->{protocol_id} = $counts_protocol->{protocol_id} + 0;
@@ -881,7 +909,7 @@ sub upload_run : Path('/ajax/polyploid/upload_run') Args(0) {
     } elsif ($pos_pid) {
         $export = "$perl --protocol=$pos_pid --markers=" . _shell_quote("$base.markers.txt") . ' && ';
     }
-    my $cmd = '( ' . $export . 'Rscript ' . _shell_quote("$basepath/R/polyploid/$script{$tool}") . " --engine=$tool --input=" . _shell_quote($input)
+    my $cmd = '( ' . $export . 'Rscript ' . _shell_quote("$basepath/R/polyploid/$script{$tool}") . " --engine=$tool " . ($images ? '--images=' : '--input=') . _shell_quote($input)
         . ' --params=' . _shell_quote("$base.params.json") . ' --out=' . _shell_quote($base)
         . ($pos_pid ? ' --markers=' . _shell_quote("$base.markers.txt") : '')
         . ' ) > ' . _shell_quote("$base.log") . ' 2>&1; echo $? > ' . _shell_quote("$base.exit");
@@ -1488,6 +1516,235 @@ sub delete_map : Path('/ajax/polyploid/delete_map') Args(0) {
     my $err;
     try { $lm->delete($m->{map_id}) } catch { $err = "$_" };
     $c->stash->{rest} = $err ? { error => "The map could not be deleted: $err" } : { deleted => $m->{map_id} + 0 };
+}
+
+
+# ---------------------------------------------------------------------------
+# TubAR on photos stored in Breedbase
+# ---------------------------------------------------------------------------
+
+# observation units of a plot list or a dataset, and their JPEG photos.
+# per_unit: 'all' (every photo, traits averaged per unit) or 'latest'
+sub _tubar_images {
+    my ($c, $a) = @_;
+    my $schema = _schema($c);
+    my $poly = CXGN::Polyploid->new({ schema => $schema });
+    my $dbh = $schema->storage->dbh;
+    my ($units, $name, %src);
+    if (($a->{list_id} // '') =~ /^\d+$/) {
+        my ($lname, $owner, $public, $type) = $dbh->selectrow_array(
+            "SELECT l.name, l.owner, l.is_public, t.name FROM sgn_people.list l LEFT JOIN cvterm t ON t.cvterm_id = l.type_id WHERE l.list_id = ?", undef, $a->{list_id});
+        return { error => 'List not found.' } if !defined $lname;
+        return { error => 'This list is private to another user.' } if !$public && ($owner // -1) != _person_id($c);
+        my $items = $dbh->selectcol_arrayref("SELECT content FROM sgn_people.list_item WHERE list_id = ? ORDER BY list_item_id", undef, $a->{list_id});
+        $units = $poly->observation_units($items);
+        return { error => "The list '$lname' has no plots, plants or subplots" . ($type ? " (it is a list of $type)" : '') . '.' } if !@$units;
+        $name = "list $lname";
+        %src = (list_id => $a->{list_id} + 0);
+    } elsif (($a->{dataset_id} // '') =~ /^\d+$/) {
+        my $ds = try { CXGN::Dataset->new({ people_schema => _people_schema($c), schema => $schema, sp_dataset_id => $a->{dataset_id} }) };
+        return { error => 'Dataset not found.' } if !$ds;
+        my $plots = try { $ds->retrieve_plots() } || [];
+        my $plants = try { $ds->retrieve_plants() } || [];
+        $units = [ map { { stock_id => $_->[0], name => $_->[1] } } @$plots, @$plants ];
+        return { error => 'The dataset has no plots or plants (add its trials, or choose a plot list).' } if !@$units;
+        $name = 'dataset ' . $ds->name();
+        %src = (dataset_id => $a->{dataset_id} + 0);
+    } else {
+        return { error => 'Choose a plot list or a dataset.' };
+    }
+    my $tag = $a->{tag} // '';
+    $tag =~ s/^\s+|\s+$//g;
+    my $per_unit = ($a->{per_unit} // '') eq 'latest' ? 'latest' : 'all';
+    # photos the user unticked
+    my %excl = map { $_ => 1 } grep { /^\d+$/ } split /[\s,]+/, ($a->{exclude} // '');
+    my $imgs = $poly->unit_images([ map { $_->{stock_id} } @$units ], $tag);
+    my (@used, @excluded, @skip, %seen, %with, $skipped, %tags);
+    foreach my $i (@$imgs) {
+        $tags{$_}++ for grep { $_ ne '' } split /,\s*/, ($i->{tags} // '');
+        $with{ $i->{stock_id} } = 1;
+        next if $per_unit eq 'latest' && $seen{ $i->{stock_id} }++;
+        my $img = try { SGN::Image->new($dbh, $i->{image_id}, $c) };
+        my $path = $img ? $img->get_filename('original') : undef;
+        # TubAR reads JPEG: the original, or the JPEG copy Breedbase made of it
+        if (!$path || !-e $path || $path !~ /\.jpe?g$/i) {
+            my $conv = $img ? $img->get_filename('original_converted') : undef;
+            $path = ($conv && -e $conv) ? $conv : undef;
+        }
+        my %ph = (unit => $i->{unit}, image_id => $i->{image_id}, filename => ($i->{original_filename} // '') . ($i->{file_ext} // ''),
+                  created => $i->{created}, tags => $i->{tags}, _img => $img);
+        if (!$path) {
+            $skipped++;
+            push @skip, { %ph, reason => (($i->{file_ext} // '') =~ /jpe?g/i ? 'file missing on the server' : 'not JPEG (' . ($i->{file_ext} // '?') . ')') };
+            next;
+        }
+        if ($excl{ $i->{image_id} }) { push @excluded, \%ph; next; }
+        push @used, { %ph, path => $path };
+    }
+    return {
+        %src, source_name => $name, tag => $tag, per_unit => $per_unit,
+        n_units => scalar(@$units), n_units_with_images => scalar(keys %with), n_images => scalar(@$imgs),
+        n_used => scalar(@used), n_skipped => $skipped // 0, n_excluded => scalar(@excluded), tags => \%tags,
+        used => \@used, excluded => \@excluded, skipped => \@skip,
+    };
+}
+
+sub tubar_images : Path('/ajax/polyploid/tubar_images') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    my $sel = _tubar_images($c, { map { $_ => scalar $c->req->param($_) } qw(list_id dataset_id tag per_unit exclude) });
+    if ($sel->{error}) { $c->stash->{rest} = { error => $sel->{error} }; return; }
+    # every photo, for the selection: used, unticked, or not usable
+    my @photos = ((map { { %$_, state => 'used' } } @{ $sel->{used} }), (map { { %$_, state => 'excluded' } } @{ $sel->{excluded} }),
+                  (map { { %$_, state => 'skipped' } } @{ $sel->{skipped} }));
+    my $max = 3000;
+    my $truncated = @photos > $max ? scalar(@photos) : 0;
+    @photos = sort { $a->{unit} cmp $b->{unit} || ($b->{created} // '') cmp ($a->{created} // '') } @photos;
+    @photos = @photos[0 .. $max - 1] if $truncated;
+    foreach my $x (@photos) {
+        my $img = delete $x->{_img};
+        $x->{thumb} = $img ? (try { $img->get_image_url('thumbnail') }) : undef;
+        delete $x->{path};
+    }
+    delete $sel->{$_} for qw(used excluded skipped);
+    $c->stash->{rest} = { %$sel, photos => \@photos, truncated => $truncated };
+}
+
+
+# ---------------------------------------------------------------------------
+# TubAR traits saved in Breedbase: each measurement goes to a trait of the
+# ontology (or a post-composed trait) chosen by the user
+# ---------------------------------------------------------------------------
+
+# what each TubAR column is, and its unit (sizes are in pixels of the photo)
+my %TUBAR_COLUMN = (
+    'bbox.height' => [ 'Tuber length (longest side of the minimal box)', 'pixels' ],
+    'bbox.width' => [ 'Tuber width (shortest side of the minimal box)', 'pixels' ],
+    'lw_ratio' => [ 'Length / width ratio', 'ratio' ],
+    'max.length' => [ 'Longest distance across the outline', 'pixels' ],
+    'perim' => [ 'Perimeter', 'pixels' ],
+    'convex.perim' => [ 'Perimeter of the convex hull', 'pixels' ],
+    'area' => [ 'Area', 'pixels²' ],
+    'chull.area' => [ 'Area of the convex hull', 'pixels²' ],
+    'roundness' => [ 'Roundness (4π hull area / hull perimeter²)', '0-1' ],
+    'compactness' => [ 'Compactness (4π area / perimeter²)', '0-1' ],
+);
+
+sub _trait_dbs {
+    my $schema = shift;
+    my %db;
+    foreach my $n (CXGN::Onto->new({ schema => $schema })->get_root_nodes(['trait_ontology', 'composed_trait_ontology'])) {
+        my ($d) = split /:/, $n->[1];
+        $db{$d} = 1 if $d;
+    }
+    return [ sort keys %db ];
+}
+
+# ontology variables and post-composed traits matching a term
+sub trait_search : Path('/ajax/polyploid/trait_search') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    my $term = $c->req->param('term') // '';
+    $term =~ s/^\s+|\s+$//g;
+    if (length($term) < 2) { $c->stash->{rest} = { traits => [] }; return; }
+    my $schema = _schema($c);
+    my $dbs = _trait_dbs($schema);
+    my $rows = $schema->storage->dbh->selectall_arrayref(
+        "SELECT DISTINCT t.name, db.name, x.accession
+           FROM cvterm t JOIN dbxref x ON x.dbxref_id = t.dbxref_id JOIN db ON db.db_id = x.db_id
+          WHERE db.name = ANY(?) AND t.is_obsolete = 0 AND t.is_relationshiptype = 0
+            AND (t.name ILIKE ? OR EXISTS (SELECT 1 FROM cvtermsynonym sy WHERE sy.cvterm_id = t.cvterm_id AND sy.synonym ILIKE ?))
+            AND (db.name LIKE 'COMP%' OR EXISTS (SELECT 1 FROM cvterm_relationship r JOIN cvterm rt ON rt.cvterm_id = r.type_id AND rt.name = 'VARIABLE_OF'
+                                               WHERE r.subject_id = t.cvterm_id))
+          ORDER BY t.name LIMIT 40", undef, $dbs, "%$term%", "%$term%");
+    $c->stash->{rest} = { traits => [ map { { trait => "$_->[0]|$_->[1]:$_->[2]", name => $_->[0], db => $_->[1], composed => $_->[1] =~ /^COMP/ ? 1 : 0 } } @$rows ] };
+}
+
+# the TubAR columns of a finished run, to choose their traits
+sub tubar_traits : Path('/ajax/polyploid/tubar_traits') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    my $run_id = $c->req->param('run_id');
+    my ($meta, $dir) = _run($c, $run_id);
+    if (!$meta || ($meta->{workflow} // '') ne 'tubar') { $c->stash->{rest} = { error => 'TubAR run not found.' }; return; }
+    my $f = "$dir/$run_id.phenotypes.csv";
+    my $rows = -e $f ? (try { _read_csv($f) } || []) : [];
+    if (!@$rows) { $c->stash->{rest} = { error => 'This run has no plot values to save.' }; return; }
+    my @cols = grep { $_ ne 'observationunit_name' } keys %{ $rows->[0] };
+    my @columns = map {
+        my $col = $_;
+        my $n = grep { defined $_->{$col} && $_->{$col} =~ /^-?[0-9.]+(e[-+]?\d+)?$/i } @$rows;
+        { column => $col, label => ($TUBAR_COLUMN{$col} || [ "TubAR $col" ])->[0], unit => ($TUBAR_COLUMN{$col} || [ undef, '' ])->[1], n_values => $n + 0 }
+    } sort { (exists $TUBAR_COLUMN{$a} ? 0 : 1) <=> (exists $TUBAR_COLUMN{$b} ? 0 : 1) || $a cmp $b } @cols;
+    my $role = $c->user->get_object->get_user_type() // '';
+    $c->stash->{rest} = {
+        columns => \@columns, n_plots => scalar(@$rows), stored => $meta->{stored_traits},
+        can_store => ($role eq 'submitter' || $role eq 'curator') ? 1 : 0, can_overwrite => $role eq 'curator' ? 1 : 0,
+        ontologies => _trait_dbs(_schema($c)),
+    };
+}
+
+# stores the chosen columns as phenotypes of the plots (standard phenotype storage)
+sub tubar_store : Path('/ajax/polyploid/tubar_store') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    my $role = $c->user->get_object->get_user_type() // '';
+    if ($role ne 'submitter' && $role ne 'curator') { $c->stash->{rest} = { error => 'Saving phenotypes needs a submitter or curator account.' }; return; }
+    my $overwrite = $c->req->param('overwrite') ? 1 : 0;
+    if ($overwrite && $role ne 'curator') { $c->stash->{rest} = { error => 'Only a curator can overwrite values already stored.' }; return; }
+    my $run_id = $c->req->param('run_id');
+    my ($meta, $dir) = _run($c, $run_id);
+    if (!$meta || ($meta->{workflow} // '') ne 'tubar') { $c->stash->{rest} = { error => 'TubAR run not found.' }; return; }
+    my $map = try { decode_json($c->req->param('mapping') // '{}') } catch { {} };
+    my %map = map { $_ => $map->{$_} } grep { defined $map->{$_} && $map->{$_} =~ /\S\|\S+:\S+/ } keys %$map;
+    if (!%map) { $c->stash->{rest} = { error => 'Choose the trait of at least one TubAR measurement.' }; return; }
+    my %dup;
+    push @{ $dup{ $map{$_} } }, $_ for keys %map;
+    my @dups = grep { @{ $dup{$_} } > 1 } keys %dup;
+    if (@dups) { $c->stash->{rest} = { error => 'One trait per measurement: ' . join('; ', map { "$_ is chosen for " . join(' and ', @{ $dup{$_} }) } @dups) . '.' }; return; }
+
+    my $rows = try { _read_csv("$dir/$run_id.phenotypes.csv") } || [];
+    my (%values, %plots, $n);
+    foreach my $r (@$rows) {
+        my $plot = $r->{observationunit_name} // next;
+        foreach my $col (keys %map) {
+            my $v = $r->{$col};
+            next if !defined $v || $v !~ /^-?[0-9.]+(e[-+]?\d+)?$/i;
+            $values{$plot}->{ $map{$col} } = [ $v + 0, '' ];
+            $plots{$plot} = 1;
+            $n++;
+        }
+    }
+    if (!$n) { $c->stash->{rest} = { error => 'The chosen measurements have no value.' }; return; }
+
+    my $pid = _person_id($c);
+    my $schema = $c->dbic_schema('Bio::Chado::Schema', undef, $pid);
+    my $timestamp = strftime('%Y-%m-%d_%H:%M:%S', localtime);
+    $c->tempfiles_subdir('/delete_nd_experiment_ids');
+    my $store = CXGN::Phenotypes::StorePhenotypes->new(
+        basepath => $c->config->{basepath}, dbhost => $c->config->{dbhost}, dbname => $c->config->{dbname},
+        dbuser => $c->config->{dbuser}, dbpass => $c->config->{dbpass},
+        temp_file_nd_experiment_id => $c->config->{basepath} . '/' . $c->tempfile(TEMPLATE => 'delete_nd_experiment_ids/fileXXXX'),
+        bcs_schema => $schema, metadata_schema => $c->dbic_schema('CXGN::Metadata::Schema', undef, $pid),
+        phenome_schema => $c->dbic_schema('CXGN::Phenome::Schema', undef, $pid),
+        user_id => $pid, stock_list => [ sort keys %plots ], trait_list => [ sort values %map ], values_hash => \%values,
+        has_timestamps => 0, overwrite_values => $overwrite,
+        metadata_hash => { archived_file => 'none', archived_file_type => "TubAR, Tools for polyploids run $run_id", operator => $pid, date => $timestamp },
+        composable_validation_check_name => $c->config->{composable_validation_check_name},
+        allow_repeat_measures => $c->config->{allow_repeat_measures},
+    );
+    my $text = sub { my $h = shift // ''; $h =~ s{<br\s*/?>}{\n}gi; $h =~ s/<[^>]+>//g; $h =~ s/\n{3,}/\n\n/g; $h =~ s/^\s+|\s+$//g; return $h; };
+    my ($warn, $err) = $store->verify();
+    if ($err) { $c->stash->{rest} = { error => $text->($err) }; return; }
+    my ($serr, $ok) = $store->store();
+    if ($serr) { $c->stash->{rest} = { error => $text->($serr) }; return; }
+    try {
+        CXGN::BreederSearch->new({ dbh => $c->dbc->dbh, dbname => $c->config->{dbname} })
+            ->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'fullview', 'concurrent', $c->config->{basepath});
+    };
+    $meta->{stored_traits} = { date => $timestamp, mapping => \%map, n_values => $n, n_plots => scalar(keys %plots), overwrite => $overwrite };
+    try { write_file("$dir/$run_id.meta.json", { binmode => ':raw' }, _json()->encode($meta)) };
+    $c->stash->{rest} = { success => 1, n_values => $n, n_plots => scalar(keys %plots), warnings => $warn ? $text->($warn) : undef };
 }
 
 1;

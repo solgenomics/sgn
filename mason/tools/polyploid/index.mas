@@ -56,7 +56,7 @@ $tool => ''
             <button type="button" class="bb-choice" data-wf="dosage"><span class="glyphicon glyphicon-tasks"></span>
               <b>Call dosages</b><span>From read counts (updog) or SNP-array intensities (fitPoly, ClusterCall), before loading the genotypes.</span></button>
             <button type="button" class="bb-choice" data-wf="tubar"><span class="glyphicon glyphicon-picture"></span>
-              <b>Tuber images</b><span>Shape and skin traits from light-box photos with TubAR, ready for the phenotype upload.</span></button>
+              <b>Tuber images</b><span>Shape and skin traits with TubAR from the plot photos already in Breedbase (plot list or dataset).</span></button>
           </div>
         </div>
 
@@ -204,9 +204,26 @@ $tool => ''
 
         <!-- uploads: TubAR -->
         <div class="bb-card pp-wf pp-wf-tubar">
-          <h3>Tuber photos</h3>
-          <p class="bb-help">A .zip of JPEG photos taken on a light box, one per plot. Name each photo with the plot (observation unit) name, e.g. <code>B2721_rep1_plot105.jpg</code>, so the traits can be uploaded to the plots. TubAR measures length, width, length/width ratio, roundness, compactness, area, redness, lightness and skinning (Miller et al., 2023).</p>
-          <input type="file" id="pp_tubar_file" accept=".zip" />
+          <h3>Tuber photos stored in Breedbase</h3>
+          <p class="bb-help">TubAR measures the photos already linked to the plots (or plants): taken on a light box and added from the plot page, Field Book or the image upload. Nothing is uploaded here. Choose the plots with a plot list or a dataset; the traits come back per plot (length, width, length/width, roundness, compactness, area, redness, lightness, skinning; Miller et al., 2023).</p>
+          <div class="bb-segs" id="pp_t_source">
+            <button type="button" class="bb-seg on" data-v="list">Plot list</button>
+            <button type="button" class="bb-seg" data-v="dataset">Dataset (its plots)</button>
+          </div>
+          <div class="form-inline pp-form-row">
+            <label class="pp-t-src-list">Plot list <select class="form-control" id="pp_t_list"><option value="">Loading...</option></select></label>
+            <label class="pp-t-src-dataset" style="display:none">Dataset <select class="form-control" id="pp_t_dataset"><option value="">Loading...</option></select></label>
+            <label>Image tag <input class="form-control" id="pp_t_tag" placeholder="optional, e.g. tuber" size="14" /></label>
+          </div>
+          <div class="pp-form-row"><b>Several photos of a plot</b>
+            <div class="bb-options">
+              <label class="bb-option on"><input type="radio" name="pp_t_combine" value="pool" checked /> <b>Pool the tubers</b> <span class="pp-muted">one median over every tuber of the plot, whatever photo it is in (recommended: a photo with few tubers does not weigh like a full one)</span></label>
+              <label class="bb-option"><input type="radio" name="pp_t_combine" value="mean" /> <b>Average the photos</b> <span class="pp-muted">the median of each photo, then the mean of the photos (each photo counts the same)</span></label>
+            </div>
+            <div class="pp-muted">To use one photo per plot, untick the others below or click <i>Latest photo of each plot</i>. Every photo is also reported on its own (Per photo CSV).</div>
+          </div>
+          <div class="pp-muted">No list yet? Make one with the <a href="/breeders/search">Wizard</a> or the <a href="/list/search">lists</a> (type <i>plots</i>).</div>
+          <div id="pp_t_preview"></div>
         </div>
 
         <div class="bb-nav"><button class="btn btn-default pp-next" data-goto="1">Back</button><button class="btn btn-primary pp-next" data-goto="3" id="pp_step2_next">Next: settings</button></div>
@@ -358,7 +375,6 @@ $tool => ''
           <h3>Image settings</h3>
           <div class="form-inline pp-form-row">
             <label>Colour card <select class="form-control" id="pp_t_card"><option value="none">no colour card</option><option value="bottomright">bottom right</option><option value="bottomleft">bottom left</option><option value="topright">top right</option><option value="topleft">top left</option></select></label>
-            <label>Plot name pattern <input class="form-control" id="pp_t_pattern" placeholder="optional regular expression" /></label>
           </div>
         </div>
         <div class="bb-nav"><button class="btn btn-default pp-next" data-goto="2">Back</button><button class="btn btn-primary pp-next" data-goto="4">Next: check &amp; run</button></div>
@@ -449,7 +465,16 @@ $tool => ''
 .pp-plot { width: 100%; overflow-x: auto; }
 .pp-plot-wrap { position: relative; }
 .pp-plot-wrap .pp-svg { position: absolute; right: 0; top: 0; z-index: 2; }
-.pp-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; margin-bottom: 12px; }
+.pp-tphotos { max-height: 520px; overflow: auto; border: 1px solid #e3e6ea; border-radius: 6px; padding: 6px; margin-top: 8px; }
+  .pp-tplot { margin: 4px 0 10px; }
+  .pp-tplot > b { display: block; font-size: 12px; margin-bottom: 4px; }
+  .pp-tph { display: inline-block; width: 112px; margin: 0 6px 6px 0; vertical-align: top; font-size: 11px; border: 2px solid transparent; border-radius: 6px; padding: 3px; cursor: pointer; }
+  .pp-tph.on { border-color: #2c7fb8; }
+  .pp-tph.off { opacity: .45; }
+  .pp-tph.bad { opacity: .35; cursor: not-allowed; }
+  .pp-tph img { width: 100%; height: 76px; object-fit: cover; border-radius: 4px; background: #f2f3f5; display: block; }
+  .pp-tph input { margin-right: 3px; }
+  .pp-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; margin-bottom: 12px; }
 .pp-gallery figure { margin: 0; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; background: #fff; }
 .pp-gallery img { width: 100%; height: auto; display: block; }
 .pp-gallery figcaption { font-size: 12px; color: #4b5563; margin-top: 6px; }
