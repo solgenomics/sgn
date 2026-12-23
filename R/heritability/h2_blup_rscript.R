@@ -8,7 +8,10 @@ library("methods")
 ##### Get data #####
 args = commandArgs(trailingOnly = TRUE)
 
-pheno <- read.table(args[1], sep = "\t", header = TRUE)
+# No quote or comment characters: an apostrophe or a '#' in a description or a
+# note must not join or cut rows. Column names are kept as written ("name|ONTO:id").
+pheno <- read.table(args[1], sep = "\t", header = TRUE, quote = "", comment.char = "",
+                    check.names = FALSE, na.strings = c("NA", ""), stringsAsFactors = FALSE)
 
 study_trait <- args[2]
 h2File <- args[3]
@@ -21,35 +24,39 @@ study_trait <- gsub("\\."," ",study_trait)
 cat("study trait is ", study_trait,"\n")
 
 
-names <- colnames(pheno)
-allTraits <- grep("CO_", names, value = TRUE)
+# Trait columns are "name|ONTOLOGY:id"; the table shows the name.
+traitColumns <- grep("CO_", colnames(pheno), value = TRUE)
+traitNames <- sub("\\|[^|]*$", "", traitColumns)
 study_ids <- pheno$studyDbId
-library(dplyr)
-pheno <- pheno[,colnames(pheno) %in% c("locationName", "germplasmName", "studyYear", "blockNumber","replicate", allTraits)]
-names <- colnames(pheno)
-new_names <- gsub(".CO_.*","", names)
-new_names <- gsub("\\."," ",new_names)
-colnames(pheno) <- new_names
 
-#Calculating missing data
-missingData <- data.frame(missingData = tapply(pheno[,6], pheno$germplasmName, function(x){
-  return(length(which(is.na(x))))
-}))
+pheno <- data.frame(locationName  = pheno$locationName,
+                    germplasmName = pheno$germplasmName,
+                    studyYear     = pheno$studyYear,
+                    blockNumber   = pheno$blockNumber,
+                    replicate     = pheno$replicate,
+                    pheno[, traitColumns, drop = FALSE],
+                    stringsAsFactors = FALSE, check.names = FALSE)
+colnames(pheno)[-(1:5)] <- traitNames
 
-missingData <- tibble::rownames_to_column(missingData, "germplasmName")
-md <- sum(missingData$missingData)/nrow(pheno)
+# The trait chosen on the page, sent by name with spaces and slashes as dots:
+# compare letters and digits only, so punctuation in a name still matches.
+# The checks below look at that trait, not at whichever trait comes first.
+normalized <- function(x) trimws(gsub("[^[:alnum:]]+", " ", tolower(x)))
+chosen <- which(normalized(traitNames) == normalized(study_trait))
+chosenColumn <- if (length(chosen) > 0) 5 + chosen[1] else 6
 
-#Removing trait with more than 60% of missing data
-if(md[1] > 0.6){
+#Calculating missing data of the chosen trait
+md <- if (ncol(pheno) >= chosenColumn) sum(is.na(pheno[[chosenColumn]])) / nrow(pheno) else 0
+
+#Warn about a trait with more than 60% of missing data
+if(md > 0.6){
   message1 <- c("Please, check your dataset! There are more than 60% of missing data for selected trait.")
 }else{
   message1 <- c()
 }
 
-
-#Removing non numeric data
-isNumeric <- is.numeric(pheno[,6])
-if(isNumeric == "FALSE"){
+#Warn about non numeric data
+if(ncol(pheno) >= chosenColumn && !is.numeric(pheno[[chosenColumn]])){
   message2 <- c("Please, check your dataset! The selected trait is not numeric.")
 }else{
   message2 <- c()
@@ -67,7 +74,7 @@ Ve = c()
 Vres = c()
 resp_var = c()
 j = 1
-tryCatch({ for(i in 6:ncol(pheno)){
+for(i in seq_len(ncol(pheno))[-(1:5)]){ tryCatch({
     outcome = colnames(pheno)[i]    
     observed <- !is.na(pheno[[outcome]])
     traitData <- pheno[observed, , drop = FALSE]
@@ -77,7 +84,8 @@ tryCatch({ for(i in 6:ncol(pheno)){
       traitData$blockNumber <- interaction(studies, traitData$blockNumber, drop = TRUE)
     }
 
-    formula <- get(outcome) ~ (1 | germplasmName)
+    traitData$response <- traitData[[outcome]]
+    formula <- response ~ (1 | germplasmName)
     if (length(unique(na.omit(traitData$blockNumber))) > 1) {
       traitData <- traitData[!is.na(traitData$blockNumber), , drop = FALSE]
       if (multi_study && length(unique(na.omit(traitData$locationName))) > 1) {
@@ -123,12 +131,12 @@ tryCatch({ for(i in 6:ncol(pheno)){
     Vres = append(Vres, round(as.numeric(resvar), digits = 3))
     resp_var = append(resp_var, colnames(pheno)[i])
     j=j+1
-  }
-
-}, error = function(e) {
-  an.error.occurred <<- TRUE
-  errorMessages <<- c(errorMessages, as.character(e))
-})
+  }, error = function(e) {
+    # One trait that cannot be fitted does not stop the others.
+    an.error.occurred <<- TRUE
+    errorMessages <<- c(errorMessages, paste0(colnames(pheno)[i], ": ", conditionMessage(e)))
+  })
+}
 
 
 
