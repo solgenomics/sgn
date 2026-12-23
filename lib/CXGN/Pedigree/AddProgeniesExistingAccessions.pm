@@ -21,6 +21,7 @@ use Moose;
 use MooseX::FollowPBP;
 use Moose::Util::TypeConstraints;
 use Try::Tiny;
+use CXGN::Stock;
 use CXGN::Stock::StockLookup;
 use SGN::Model::Cvterm;
 
@@ -41,6 +42,7 @@ sub add_progenies_existing_accessions {
     my $cross_stock;
     my $female_parent;
     my $male_parent;
+    my $error;
     my $transaction_error;
 	my %return;
 
@@ -53,14 +55,10 @@ sub add_progenies_existing_accessions {
 
         my $offspring_of_cvterm =  SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'offspring_of', 'stock_relationship');
 
-        my $accession_cvterm =  SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'accession', 'stock_type');
-
-        my $cross_name_cvterm =  SGN::Model::Cvterm->get_cvterm_row($chado_schema, 'cross', 'stock_type');
-
        #Get stock of type cross matching cross name
         $cross_stock = $self->_get_cross($self->get_cross_name());
         if (!$cross_stock) {
-            print STDERR "Cross could not be found\n";
+            $error = "Cross ".$self->get_cross_name()." could not be found.";
             return;
         }
 
@@ -79,8 +77,35 @@ sub add_progenies_existing_accessions {
         foreach my $progeny_name (@progeny_names) {
             my $progeny_rs = $self->_get_progeny_name($progeny_name);
             if (!$progeny_rs) {
-                print STDERR "Progeny name could not be found\n";
+                $error = "Active accession $progeny_name could not be found.";
                 return;
+            }
+
+            # Lock the accession like CXGN::Stock::add_parents: a parallel store waits, then sees this cross.
+            $chado_schema->resultset('Stock::Stock')->find($progeny_rs->stock_id(), { for => 'update' });
+
+            if ($chado_schema->resultset('Stock::StockRelationship')->search({
+                'me.subject_id' => $progeny_rs->stock_id(),
+                'me.type_id' => $offspring_of_cvterm->cvterm_id(),
+                'me.object_id' => { '!=' => $cross_stock->stock_id() },
+                'object.type_id' => $cross_stock->type_id(),
+            }, { join => 'object' })->first()) {
+                $error = "Accession $progeny_name already belongs to a different cross.";
+                return;
+            }
+
+            # Without overwrite, refuse to add a second parent of the same role beside the stored one.
+            for my $role (['female', $female_parent, $female_parent_cvterm], ['male', $male_parent, $male_parent_cvterm]) {
+                my ($role_name, $parent, $role_cvterm) = @$role;
+                next if $overwrite_pedigrees || !$parent;
+                if ($chado_schema->resultset('Stock::StockRelationship')->search({
+                    type_id => $role_cvterm->cvterm_id(),
+                    object_id => $progeny_rs->stock_id(),
+                    subject_id => { '!=' => $parent->subject_id() },
+                })->count()) {
+                    $error = "Accession $progeny_name already has a different $role_name parent and overwriting parents is turned off.";
+                    return;
+                }
             }
 
             if ($female_parent) {
@@ -94,12 +119,18 @@ sub add_progenies_existing_accessions {
 					    $r->delete();
 				    }
                 }
-		        $progeny_rs->find_or_create_related('stock_relationship_objects', {
+                my $link = $progeny_rs->find_or_new_related('stock_relationship_objects', {
                     type_id => $female_parent_cvterm->cvterm_id(),
                     object_id => $progeny_rs->stock_id(),
                     subject_id => $female_parent->subject_id(),
                     value => $female_parent->value(),
                 });
+                if (!$link->in_storage()) {
+                    $error = CXGN::Stock->parent_cycle_error($chado_schema, $progeny_rs->stock_id(),
+                        $female_parent->subject_id(), $progeny_name, $female_parent->subject->uniquename());
+                    return if $error;
+                    $link->insert();
+                }
             }
 
 			if ($male_parent) {
@@ -113,15 +144,21 @@ sub add_progenies_existing_accessions {
 					    $r->delete();
 				    }
                 }
-	       	    $progeny_rs->find_or_create_related('stock_relationship_objects', {
+                my $link = $progeny_rs->find_or_new_related('stock_relationship_objects', {
 	                type_id => $male_parent_cvterm->cvterm_id(),
 	                object_id => $progeny_rs->stock_id(),
 	                subject_id => $male_parent->subject_id(),
 	            });
+                if (!$link->in_storage()) {
+                    $error = CXGN::Stock->parent_cycle_error($chado_schema, $progeny_rs->stock_id(),
+                        $male_parent->subject_id(), $progeny_name, $male_parent->subject->uniquename());
+                    return if $error;
+                    $link->insert();
+                }
             }
 
 			#create relationship to cross
-            $progeny_rs->find_or_create_related('stock_relationship_objects', {
+            $cross_stock->find_or_create_related('stock_relationship_objects', {
                 type_id => $offspring_of_cvterm->cvterm_id(),
                 object_id => $cross_stock->stock_id(),
                 subject_id => $progeny_rs->stock_id(),
@@ -129,15 +166,18 @@ sub add_progenies_existing_accessions {
         }
     };
 
-    #try to add all crosses in a transaction
     try {
-        $chado_schema->txn_do($coderef);
+        my $txn = $chado_schema->txn_scope_guard();
+        $coderef->();
+        $txn->commit() unless $error;
     } catch {
         $transaction_error =  $_;
     };
 
+    return { error => $error } if $error;
     if ($transaction_error) {
-		$return{error} = "Transaction error adding progenies: $transaction_error";
+        print STDERR "$transaction_error\n";
+		$return{error} = "The progenies were not stored.";
 		return \%return;
     }
 
