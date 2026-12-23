@@ -188,16 +188,15 @@ sub search {
 
     my $phenotype_outlier_type_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'phenotype_outlier', 'phenotype_property')->cvterm_id();
     
-    my $phenotypeprop_sql = '';
+    # Values marked as outliers are left out one by one, as in the Native
+    # search: the observation unit stays with its other values. The marks are
+    # read from phenotypeprop, so a new mark counts before the next refresh of
+    # the materialized view.
+    my %outlier_phenotype_ids;
     if ($self->exclude_phenotype_outlier) {
-        $phenotypeprop_sql = " LEFT JOIN (
-            SELECT DISTINCT nes.stock_id
-            FROM nd_experiment_stock nes
-            JOIN nd_experiment_phenotype nep ON nes.nd_experiment_id = nep.nd_experiment_id
-            JOIN phenotypeprop pp ON pp.phenotype_id = nep.phenotype_id
-            WHERE pp.type_id = $phenotype_outlier_type_id
-        ) outlier_stocks ON outlier_stocks.stock_id = materialized_phenotype_jsonb_table.observationunit_stock_id"
-    };
+        my $marked = $schema->storage->dbh()->selectcol_arrayref("SELECT DISTINCT phenotype_id FROM phenotypeprop WHERE type_id = ?", undef, $phenotype_outlier_type_id);
+        %outlier_phenotype_ids = map { $_ => 1 } @$marked;
+    }
 
     my $select_clause = "SELECT observationunit_stock_id, observationunit_uniquename, observationunit_type_name, germplasm_uniquename, germplasm_stock_id, rep, block, plot_number, row_number, col_number, plant_number, is_a_control, notes, trial_id, trial_name, trial_description, plot_width, plot_length, field_size, field_trial_is_planned_to_be_genotyped, field_trial_is_planned_to_cross, breeding_program_id, breeding_program_name, breeding_program_description, year, design, location_id, planting_date, harvest_date, folder_id, folder_name, folder_description, seedlot_transaction, seedlot_stock_id, seedlot_uniquename, seedlot_current_weight_gram, seedlot_current_count, seedlot_box_name, available_germplasm_seedlots, treatments, observations, count(observationunit_stock_id) OVER() AS full_count, intercrop_germplasm FROM materialized_phenotype_jsonb_table
                          LEFT JOIN (
@@ -208,7 +207,6 @@ sub search {
                             join db on dbxref.db_id = db.db_id 
                             group by stock.stock_id
                          ) xref on xref.stock_id = materialized_phenotype_jsonb_table.observationunit_stock_id
-                         $phenotypeprop_sql
                         ";
     my $order_clause = $self->order_by ? " ORDER BY ".$self->order_by : " ORDER BY trial_name, observationunit_uniquename";
     
@@ -346,10 +344,6 @@ sub search {
     # }
     #
 
-    if ($self->exclude_phenotype_outlier) {
-        push @where_clause, " outlier_stocks.stock_id IS NULL"
-    };
-
 
     my $where_clause = " WHERE " . (join (" AND " , @where_clause));
     my $or_clause = '';
@@ -436,7 +430,8 @@ sub search {
         my @return_observations;
 	my @observations_per_trait;
         foreach my $pheno_id (sort keys %ordered_observations){
-	    
+	    next if $outlier_phenotype_ids{$pheno_id};
+
 	    my $o = $ordered_observations{$pheno_id};
 
 	    ###print STDERR "O: ".Dumper($o);
