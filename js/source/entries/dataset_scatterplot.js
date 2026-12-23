@@ -187,7 +187,7 @@ export function init(datasetId, datasetName, baseWidth) {
                 LocalThis.stdDevMultiplier = ui.value;
                 LocalThis.outliers = [];
                 LocalThis.outlierCutoffs = new Set();
-                d3.select("svg").remove();
+                d3.select("#trait_graph svg").remove();
                 LocalThis.render();
             })
             // Handle Metric Radio 			
@@ -198,7 +198,7 @@ export function init(datasetId, datasetName, baseWidth) {
 
 
                     LocalThis.metricValue = document.querySelector('input[name="dataset_metric"]:checked').value;
-                    d3.select("svg").remove();
+                    d3.select("#trait_graph svg").remove();
                     LocalThis.render();
                 })
             })
@@ -218,7 +218,7 @@ export function init(datasetId, datasetName, baseWidth) {
                 sliderSelector.slider("option", "value", 3);
                 LocalThis.stdDevMultiplier = sliderSelector.slider("value");
                 if (!this.firstRefresh) {
-                    d3.select("svg").remove();
+                    d3.select("#trait_graph svg").remove();
                     LocalThis.render();
                     removeRosnserTable();
                 }
@@ -236,7 +236,7 @@ export function init(datasetId, datasetName, baseWidth) {
                     success: function (response) {
                         alert('outliers successfully stored!');
                         LocalThis.storedOutliersIds = [...allOutliers];
-                        d3.select("svg").remove();
+                        d3.select("#trait_graph svg").remove();
                         LocalThis.render();
                     },
                     error: function (response) {
@@ -254,7 +254,7 @@ export function init(datasetId, datasetName, baseWidth) {
                     success: function (response) {
                         alert('outliers successfully reset!');
                         LocalThis.storedOutliersIds = [];
-                        d3.select("svg").remove();
+                        d3.select("#trait_graph svg").remove();
                         LocalThis.render();
                         removeRosnserTable();
                     },
@@ -275,7 +275,7 @@ export function init(datasetId, datasetName, baseWidth) {
                     success: function (response) {
                         alert('outliers successfully reset!');
                         LocalThis.storedOutliersIds = filteredNonTrait;
-                        d3.select("svg").remove();
+                        d3.select("#trait_graph svg").remove();
                         LocalThis.render();
                         removeRosnserTable();
                     },
@@ -371,7 +371,7 @@ export function init(datasetId, datasetName, baseWidth) {
                     success: function (response) {
                         alert('outliers successfully stored!');
                         LocalThis.storedOutliersIds = [...allOutliers];
-                        d3.select("svg").remove();
+                        d3.select("#trait_graph svg").remove();
                         LocalThis.render();
                     },
                     error: function (response) {

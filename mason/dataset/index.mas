@@ -100,6 +100,8 @@ $dataset_is_public => 0
     </div>
 </div>
 
+<& /page/detail_page_2_col_section.mas, info_section_title => "<h4 style='display:inline'>Trait Summary Statistics</h4>", info_section_subtitle => '', icon_class => "glyphicon glyphicon-stats", info_section_id => "dataset_trait_summary", dataset_id => $dataset_id, dataset_name => $dataset_name &>
+
 <& /page/detail_page_2_col_section.mas, info_section_title => "<h4 style='display:inline'>Outlier Detection</h4>", info_section_subtitle => '', icon_class => "glyphicon glyphicon-signal", info_section_id => "dataset_outlier_detection", dataset_id => $dataset_id, dataset_name => $dataset_name &>
 
 <& /page/detail_page_2_col_section.mas, info_section_title => "<h4 style='display:inline'>Analysis Tools</h4>", info_section_subtitle => '', icon_class => "glyphicon glyphicon-wrench", info_section_id => "dataset_analysis_tools", dataset_id => $dataset_id, dataset_name => $dataset_name &>

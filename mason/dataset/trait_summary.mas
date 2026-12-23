@@ -1,0 +1,40 @@
+<%args>
+$dataset_id
+</%args>
+
+<& /util/import_javascript.mas, entries => [qw|dataset_trait_summary|] &>
+
+<div id="trait_summary_container" style="margin: 15px">
+    <label for="trait_summary_select">Select Trait:</label>
+    <select id="trait_summary_select" class="form-control" disabled>
+        <option disabled selected value="">Select a trait</option>
+    </select>
+    <p id="trait_summary_status" style="margin-top: 10px; display: none"></p>
+
+    <div id="trait_summary_results" style="display: none">
+        <div id="trait_boxplot" style="margin: 20px 0"></div>
+
+        <h4>Raw Data Available</h4>
+        <table id="outlier_table" class="table table-bordered table-striped">
+            <thead>
+                <tr>
+                    <th>Location ID</th>
+                    <th>Location Name</th>
+                    <th>Trial Name</th>
+                    <th>Min</th>
+                    <th>Max</th>
+                    <th>Mean</th>
+                    <th>SD</th>
+                    <th>CV</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+    </div>
+</div>
+
+<script>
+jQuery(document).ready(function () {
+    window.jsMod['dataset_trait_summary'].init(<% $dataset_id %>);
+});
+</script>

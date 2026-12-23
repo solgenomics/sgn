@@ -734,6 +734,9 @@ $breeding_program_serial_numbers => 0
                                 <& /propagation/propagation_groups_in_project.mas, trial_id=>$trial_id &>
 % } #End propagation_group_ids_in_project_section
 
+% if ($info_section_id eq 'dataset_trait_summary') {
+    <& /dataset/trait_summary.mas, dataset_id => $dataset_id &>
+% }
 % if ($info_section_id eq 'dataset_outlier_detection') {
     <& /dataset/outliers.mas, dataset_id => $dataset_id, dataset_name => $dataset_name &>
 % }
