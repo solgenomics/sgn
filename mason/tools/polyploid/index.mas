@@ -1,0 +1,380 @@
+<%doc>
+
+=head1 NAME
+
+/tools/polyploid/index.mas - Tools for polyploids: linkage and QTL mapping, dosage-aware GWAS, dosage calling and tuber image traits
+
+=head1 DESCRIPTION
+
+Step page with the Analysis Pipeline look (/util/app_layout.mas,
+static/css/breedbase_app.css). The JavaScript is
+js/source/entries/polyploid_tools.js; the data come from /ajax/polyploid/*.
+
+=head1 AUTHOR
+
+Chris Simoes <ccs263@cornell.edu>
+
+=cut
+
+</%doc>
+
+<%args>
+$run_id => ''
+$dataset_id => ''
+$tool => ''
+</%args>
+
+<& /util/app_layout.mas &>
+<& /util/import_javascript.mas, classes => ['jquery', 'CXGN.Login', 'CXGN.List', 'CXGN.BreedersToolbox.HTMLSelect'], entries => ['polyploid_tools'] &>
+
+<div id="pp-app" class="bb-app pp-app" data-run-id="<% $run_id |h %>" data-dataset-id="<% $dataset_id |h %>" data-tool="<% $tool |h %>">
+
+  <&| /util/app_hero.mas, title => 'Tools for polyploids', icon => 'glyphicon-grain',
+      text => 'Linkage maps, QTL and GWAS that keep allele dosage, on the genotypes, pedigrees and phenotypes stored in Breedbase. Runs continue on the server: you can close this page and come back, or wait for the email.' &>
+    <div class="btn-group">
+      <button class="btn btn-default" id="pp_new"><span class="glyphicon glyphicon-file"></span> New analysis</button>
+      <button class="btn btn-default" id="pp_open_runs"><span class="glyphicon glyphicon-folder-open"></span> My runs <span class="badge" id="pp_runs_badge"></span></button>
+      <button class="btn btn-default" id="pp_open_engines"><span class="glyphicon glyphicon-cog"></span> Engines</button>
+    </div>
+  </&>
+
+  <& /util/app_stepper.mas, id => 'pp_stepper', first => 1, steps => ['Workflow', 'Data', 'Settings', 'Check & run', 'Results'] &>
+
+  <div class="row">
+    <div class="col-md-9">
+
+      <!-- ===================== 1. workflow ===================== -->
+      <section class="pp-step" data-step="1">
+        <div class="bb-card">
+          <h3>What do you want to do?</h3>
+          <p class="bb-help">All tools work on allele dosages (0 to the ploidy), not on diploid-style 0/1/2 codes. A VCF call <code>0/0/1/1</code> is used as ALT dosage 2 at ploidy 4; missing calls stay missing.</p>
+          <div class="bb-choices" id="pp_workflows">
+            <button type="button" class="bb-choice" data-wf="linkage_qtl"><span class="glyphicon glyphicon-random"></span>
+              <b>Linkage map &amp; QTL</b><span>Biparental family: phased map with MAPpoly, then multiple-QTL mapping with QTLpoly or polyqtlR.</span></button>
+            <button type="button" class="bb-choice" data-wf="gwas"><span class="glyphicon glyphicon-stats"></span>
+              <b>GWAS</b><span>Panel of accessions: dosage-aware association with GWASpoly (additive and dominance models).</span></button>
+            <button type="button" class="bb-choice" data-wf="dosage"><span class="glyphicon glyphicon-tasks"></span>
+              <b>Call dosages</b><span>From read counts (updog) or SNP-array intensities (fitPoly, ClusterCall), before loading the genotypes.</span></button>
+            <button type="button" class="bb-choice" data-wf="tubar"><span class="glyphicon glyphicon-picture"></span>
+              <b>Tuber images</b><span>Shape and skin traits from light-box photos with TubAR, ready for the phenotype upload.</span></button>
+          </div>
+        </div>
+
+        <div class="bb-card pp-bridge">
+          <h3><span class="glyphicon glyphicon-link"></span> Phenotypes from NIRS and images</h3>
+          <p class="bb-help">Traits predicted from NIRS spectra, measured by image analysis or from drone imagery are stored as traits like any other: once they are in a dataset you can map them here. In the trait list they are marked
+            <span class="pp-src pp-src-nirs">NIRS</span> <span class="pp-src pp-src-imagery">drone imagery</span> <span class="pp-src pp-src-image_analysis">image analysis</span>.</p>
+          <div class="pp-bridge-links">
+            <a class="btn btn-default btn-sm" href="/breeders/nirs"><span class="glyphicon glyphicon-signal"></span> NIRS: predict traits</a>
+            <a class="btn btn-default btn-sm" href="/tools/image_analysis"><span class="glyphicon glyphicon-camera"></span> Image analysis</a>
+            <a class="btn btn-default btn-sm" href="/breeders/drone_imagery"><span class="glyphicon glyphicon-plane"></span> Drone imagery</a>
+            <button type="button" class="btn btn-default btn-sm" data-wf="tubar"><span class="glyphicon glyphicon-picture"></span> Tuber photos (TubAR)</button>
+            <a class="btn btn-default btn-sm" href="/breeders/search/?dsp=genotyping_protocols,trials|traits,accessions&amp;dsr=/tools/polyploid"><span class="glyphicon glyphicon-plus"></span> Create a dataset</a>
+          </div>
+        </div>
+        <div class="bb-nav"><span></span><button class="btn btn-primary pp-next" data-goto="2" id="pp_step1_next" disabled>Choose a workflow</button></div>
+      </section>
+
+      <!-- ===================== 2. data ===================== -->
+      <section class="pp-step" data-step="2" style="display:none">
+
+        <!-- linkage: family -->
+        <div class="bb-card pp-wf pp-wf-linkage_qtl">
+          <h3>Biparental family</h3>
+          <p class="bb-help">A cross or a family name with its two parents recorded. Its progeny accessions are the mapping population; both parents must be genotyped in the same protocol as the progeny.</p>
+          <div class="input-group pp-search">
+            <input class="form-control" id="pp_family_q" placeholder="Type part of the cross or family name, e.g. B2721" />
+            <span class="input-group-btn"><button class="btn btn-default" id="pp_family_search"><span class="glyphicon glyphicon-search"></span> Search</button></span>
+          </div>
+          <div id="pp_family_results"></div>
+          <div id="pp_family_card"></div>
+        </div>
+
+        <!-- dataset: GWAS panel or linkage phenotypes -->
+        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas pp-wf-dosage" id="pp_dataset_card">
+          <h3 class="pp-wf pp-wf-dosage">Accessions to call (dataset)</h3>
+          <p class="bb-help pp-wf pp-wf-dosage">Tick a dataset: the read counts of its accessions are taken from the genotyping protocol chosen above.</p>
+          <h3 class="pp-wf pp-wf-gwas">Panel and phenotypes (dataset)</h3>
+          <h3 class="pp-wf pp-wf-linkage_qtl">Phenotypes of the family (dataset, optional)</h3>
+          <p class="bb-help pp-wf pp-wf-gwas">Tick one dataset with the trials and accessions of the panel. Its accessions are the GWAS panel; its plots give the phenotypes.</p>
+          <p class="bb-help pp-wf pp-wf-linkage_qtl">To map QTL, tick the dataset with the trials where the progeny were phenotyped. Leave it empty to build the map only.</p>
+          <div id="pp_dataset_select"></div>
+          <div id="pp_dataset_info"></div>
+        </div>
+
+        <!-- genotyping protocol -->
+        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas">
+          <h3>Genotyping protocol and ploidy</h3>
+          <p class="bb-help">The protocol must hold dosage calls: every allele in GT (e.g. <code>0/0/1/1</code> for a tetraploid). Diploid-style calls of a polyploid are refused before the job starts.</p>
+          <div class="form-inline pp-form-row">
+            <label>Protocol <select class="form-control" id="pp_protocol"><option value="">Loading...</option></select></label>
+            <label>Ploidy <select class="form-control" id="pp_ploidy">
+              <option value="2">2 (diploid)</option><option value="3">3</option><option value="4" selected>4 (tetraploid)</option>
+              <option value="5">5</option><option value="6">6 (hexaploid)</option><option value="8">8 (octoploid)</option>
+              <option value="10">10</option><option value="12">12</option></select></label>
+          </div>
+          <div id="pp_protocol_info" class="pp-muted"></div>
+        </div>
+
+        <!-- traits -->
+        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas" id="pp_traits_card" style="display:none">
+          <div class="bb-card-head">
+            <h3>Traits</h3>
+            <div class="bb-segs" id="pp_trait_filter">
+              <button class="bb-seg on" data-src="all">All</button>
+              <button class="bb-seg" data-src="field">Field</button>
+              <button class="bb-seg" data-src="nirs">NIRS</button>
+              <button class="bb-seg" data-src="imagery">Drone imagery</button>
+              <button class="bb-seg" data-src="image_analysis">Image analysis</button>
+            </div>
+          </div>
+          <div class="pp-trait-grid" id="pp_traits"></div>
+        </div>
+
+        <!-- uploads: dosage calling -->
+        <div class="bb-card pp-wf pp-wf-dosage">
+          <h3>Call allele dosages</h3>
+          <div class="bb-options" id="pp_dosage_engine">
+            <label class="bb-option on"><input type="radio" name="pp_dosage_engine" value="updog" checked />
+              <span class="bb-option-title">updog - sequencing read counts</span>
+              <span class="bb-option-text">VCF with AD (ref,alt) or RA/AO counts per sample (GBS, amplicons, DArTag). Models allele bias, overdispersion and sequencing error (Gerard et al., 2018).</span></label>
+            <label class="bb-option"><input type="radio" name="pp_dosage_engine" value="fitpoly" />
+              <span class="bb-option-title">fitPoly - SNP-array intensities</span>
+              <span class="bb-option-text">Table with MarkerName, SampleName, X, Y (or ratio). Mixture models for any ploidy (Zych et al., 2019).</span></label>
+            <label class="bb-option"><input type="radio" name="pp_dosage_engine" value="clustercall" />
+              <span class="bb-option-title">ClusterCall - SNP-array theta, tetraploid families</span>
+              <span class="bb-option-text">Theta table (markers x samples) of a biparental family and its two parents; hierarchical clustering with segregation checks (Schmitz Carley et al., 2017).</span></label>
+          </div>
+          <div class="pp-dosage-updog">
+            <label class="pp-label">Read counts from</label>
+            <div class="bb-segs" id="pp_d_source">
+              <button type="button" class="bb-seg on" data-v="protocol">A genotyping protocol in Breedbase</button>
+              <button type="button" class="bb-seg" data-v="file">A VCF file</button>
+            </div>
+            <p class="bb-help">A VCF loaded with <a href="/breeders/genotyping">Manage &gt; Genotyping Projects</a> keeps its read counts (AD, or RA and AO): call the dosages from it without uploading the file again.</p>
+          </div>
+          <div class="pp-d-src-protocol">
+            <label class="pp-label">Genotyping protocol with read counts</label>
+            <select class="form-control" id="pp_d_counts_protocol"><option value="">Loading...</option></select>
+          </div>
+          <div class="pp-d-src-file">
+            <label class="pp-label">File</label>
+            <input type="file" id="pp_dosage_file" />
+            <div class="pp-muted" id="pp_dosage_file_help">VCF (.vcf or .vcf.gz) with read counts.</div>
+          </div>
+          <div class="pp-dosage-array">
+            <label class="pp-label">Marker positions (optional)</label>
+            <select class="form-control" id="pp_d_pos_protocol"><option value="">None: chromosome 0 and the row number</option></select>
+            <div class="pp-muted">Array intensities carry no positions: take chromosome, position and alleles from a genotyping protocol that holds the same marker names (e.g. the SNP array loaded before).</div>
+          </div>
+          <p class="bb-help">The called dosages can then be loaded into a genotyping project and protocol with the standard genotype loader (results page), and used by the linkage and GWAS workflows.</p>
+        </div>
+
+        <!-- uploads: TubAR -->
+        <div class="bb-card pp-wf pp-wf-tubar">
+          <h3>Tuber photos</h3>
+          <p class="bb-help">A .zip of JPEG photos taken on a light box, one per plot. Name each photo with the plot (observation unit) name, e.g. <code>B2721_rep1_plot105.jpg</code>, so the traits can be uploaded to the plots. TubAR measures length, width, length/width ratio, roundness, compactness, area, redness, lightness and skinning (Miller et al., 2023).</p>
+          <input type="file" id="pp_tubar_file" accept=".zip" />
+        </div>
+
+        <div class="bb-nav"><button class="btn btn-default pp-next" data-goto="1">Back</button><button class="btn btn-primary pp-next" data-goto="3" id="pp_step2_next">Next: settings</button></div>
+      </section>
+
+      <!-- ===================== 3. settings ===================== -->
+      <section class="pp-step" data-step="3" style="display:none">
+        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas">
+          <h3>Marker and sample filters</h3>
+          <div class="form-inline pp-form-row">
+            <label>Max. missing per marker <input class="form-control pp-num" id="pp_f_marker_missing" value="0.2" /></label>
+            <label>Max. missing per individual <input class="form-control pp-num" id="pp_f_ind_missing" value="0.2" /></label>
+            <label class="pp-wf pp-wf-gwas">Min. allele frequency <input class="form-control pp-num" id="pp_f_maf" value="0.05" /></label>
+            <label class="pp-wf pp-wf-linkage_qtl"><input type="checkbox" id="pp_f_seg" checked /> Remove distorted markers (chi-square, Bonferroni)</label>
+          </div>
+          <label class="pp-label">Phenotype per accession</label>
+          <div class="bb-segs" id="pp_pheno_summary">
+            <button class="bb-seg on" data-v="mean">Mean of the plots</button>
+            <button class="bb-seg" data-v="blue">BLUE (trial as fixed effect)</button>
+            <button class="bb-seg pp-wf pp-wf-gwas" data-v="plots">Every plot, trial fixed (GWASpoly)</button>
+          </div>
+        </div>
+
+        <div class="bb-card pp-wf pp-wf-linkage_qtl">
+          <h3>Linkage map (MAPpoly)</h3>
+          <div class="bb-options">
+            <label class="bb-option on"><input type="radio" name="pp_grouping" value="chromosome" checked />
+              <span class="bb-option-title">Group and order by the reference genome</span>
+              <span class="bb-option-text">One linkage group per chromosome, markers in genome order (fast; needs marker positions).</span></label>
+            <label class="bb-option"><input type="radio" name="pp_grouping" value="rf" />
+              <span class="bb-option-title">Group and order from recombination</span>
+              <span class="bb-option-text">UPGMA grouping and MDS ordering from the pairwise recombination fractions (no reference needed; slower).</span></label>
+          </div>
+          <div class="form-inline pp-form-row">
+            <label>Markers per chromosome (max.) <input class="form-control pp-num" id="pp_m_max" value="150" /></label>
+            <label>Genotyping error <input class="form-control pp-num" id="pp_m_error" value="0.05" /></label>
+            <label class="pp-rf-only" style="display:none">Expected groups <input class="form-control pp-num" id="pp_m_groups" placeholder="auto" /></label>
+            <label class="pp-genome-only">Chromosomes <input class="form-control" id="pp_m_chroms" placeholder="all, or e.g. 1,2,5" /></label>
+          </div>
+          <p class="pp-muted">Markers are spread evenly along each chromosome up to the maximum. Mapping takes about a minute per 100 markers and chromosome.</p>
+        </div>
+
+        <div class="bb-card pp-wf pp-wf-linkage_qtl" id="pp_qtl_card">
+          <h3>QTL mapping</h3>
+          <div class="bb-options" id="pp_qtl_engine">
+            <label class="bb-option on"><input type="radio" name="pp_qtl_engine" value="qtlpoly" checked />
+              <span class="bb-option-title">QTLpoly (REMIM)</span>
+              <span class="bb-option-text">Random-effect multiple-QTL model with score tests; QTL heritability and parental allele effects (Pereira et al., 2020). The most complete, also the slowest.</span></label>
+            <label class="bb-option"><input type="radio" name="pp_qtl_engine" value="polyqtlR" />
+              <span class="bb-option-title">polyqtlR</span>
+              <span class="bb-option-text">Interval mapping on identity-by-descent probabilities, permutation threshold (Bourke et al., 2021). Faster.</span></label>
+            <label class="bb-option"><input type="radio" name="pp_qtl_engine" value="none" />
+              <span class="bb-option-title">Map only</span>
+              <span class="bb-option-text">Build the map and keep the genotype probabilities; QTL later.</span></label>
+          </div>
+          <div class="form-inline pp-form-row pp-qtl-qtlpoly">
+            <label>Window (cM) <input class="form-control pp-num" id="pp_q_w" value="15" /></label>
+            <label>Forward significance <input class="form-control pp-num" id="pp_q_fwd" value="0.01" /></label>
+            <label>Backward significance <input class="form-control pp-num" id="pp_q_bwd" value="0.0001" /></label>
+          </div>
+          <div class="form-inline pp-form-row pp-qtl-polyqtlR" style="display:none">
+            <label>Permutations <input class="form-control pp-num" id="pp_q_perm" value="100" /></label>
+          </div>
+        </div>
+
+        <div class="bb-card pp-wf pp-wf-gwas">
+          <h3>Association model (GWASpoly)</h3>
+          <label class="pp-label">Gene action models</label>
+          <div class="pp-check-row" id="pp_g_models">
+            <label><input type="checkbox" value="additive" checked /> additive</label>
+            <label><input type="checkbox" value="1-dom" checked /> simplex dominant</label>
+            <label><input type="checkbox" value="2-dom" /> duplex dominant</label>
+            <label><input type="checkbox" value="general" /> general</label>
+            <label><input type="checkbox" value="diplo-additive" /> diploidized additive</label>
+            <label><input type="checkbox" value="diplo-general" /> diploidized general</label>
+          </div>
+          <label class="pp-label">Population structure</label>
+          <div class="bb-options">
+            <label class="bb-option on"><input type="radio" name="pp_g_kinship" value="gwaspoly" checked />
+              <span class="bb-option-title">GWASpoly kinship</span><span class="bb-option-text">Realized relationship from the dosages; optional leave-one-chromosome-out.</span></label>
+            <label class="bb-option"><input type="radio" name="pp_g_kinship" value="agh" />
+              <span class="bb-option-title">AGHmatrix (VanRaden for polyploids)</span><span class="bb-option-text">Dosage-aware genomic relationship matrix (Amadeu et al.); also downloadable for genomic prediction.</span></label>
+          </div>
+          <div class="form-inline pp-form-row">
+            <label><input type="checkbox" id="pp_g_loco" /> LOCO</label>
+            <label>Principal components <input class="form-control pp-num" id="pp_g_pc" value="0" /></label>
+            <label>Threshold <select class="form-control" id="pp_g_thr"><option value="M.eff" selected>M.eff (Li &amp; Ji)</option><option value="Bonferroni">Bonferroni</option><option value="FDR">FDR</option><option value="permute">Permutation</option></select></label>
+            <label>Level <input class="form-control pp-num" id="pp_g_level" value="0.05" /></label>
+          </div>
+        </div>
+
+        <div class="bb-card pp-wf pp-wf-dosage">
+          <h3>Dosage calling settings</h3>
+          <div class="form-inline pp-form-row">
+            <label>Ploidy <select class="form-control" id="pp_d_ploidy"><option>2</option><option>3</option><option selected>4</option><option>6</option><option>8</option></select></label>
+            <label>Min. posterior probability <input class="form-control pp-num" id="pp_d_minp" value="0.95" /></label>
+            <label class="pp-dosage-updog">Population model <select class="form-control" id="pp_d_model">
+              <option value="norm" selected>norm (any population)</option><option value="hw">Hardy-Weinberg</option>
+              <option value="f1">F1 (needs both parents)</option><option value="s1">S1 (needs the parent)</option><option value="flex">flex</option></select></label>
+          </div>
+          <div class="form-inline pp-form-row">
+            <label>Parent 1 sample <input class="form-control" id="pp_d_p1" placeholder="name in the file" /></label>
+            <label>Parent 2 sample <input class="form-control" id="pp_d_p2" placeholder="name in the file" /></label>
+          </div>
+        </div>
+
+        <div class="bb-card pp-wf pp-wf-tubar">
+          <h3>Image settings</h3>
+          <div class="form-inline pp-form-row">
+            <label>Colour card <select class="form-control" id="pp_t_card"><option value="none">no colour card</option><option value="bottomright">bottom right</option><option value="bottomleft">bottom left</option><option value="topright">top right</option><option value="topleft">top left</option></select></label>
+            <label>Plot name pattern <input class="form-control" id="pp_t_pattern" placeholder="optional regular expression" /></label>
+          </div>
+        </div>
+        <div class="bb-nav"><button class="btn btn-default pp-next" data-goto="2">Back</button><button class="btn btn-primary pp-next" data-goto="4">Next: check &amp; run</button></div>
+      </section>
+
+      <!-- ===================== 4. check & run ===================== -->
+      <section class="pp-step" data-step="4" style="display:none">
+        <div class="bb-card">
+          <h3>Checks before the run</h3>
+          <p class="bb-help">Breedbase checks the design, the samples and the ploidy of the calls before a job starts, so an analysis does not fail after an hour.</p>
+          <div id="pp_check"></div>
+          <label class="pp-notify"><input type="checkbox" id="pp_notify" checked /> Email me when the analysis ends (you can close this page)</label>
+        </div>
+        <div class="bb-nav"><button class="btn btn-default pp-next" data-goto="3">Back</button><button class="btn btn-success btn-lg" id="pp_run" disabled><span class="glyphicon glyphicon-play"></span> Run</button></div>
+      </section>
+
+      <!-- ===================== 5. results ===================== -->
+      <section class="pp-step" data-step="5" style="display:none">
+        <div id="pp_status"></div>
+        <div id="pp_results"></div>
+      </section>
+    </div>
+
+    <!-- ===================== sidebar ===================== -->
+    <div class="col-md-3">
+      <div class="bb-side">
+        <div class="pp-summary"><h4>Your analysis</h4><div id="pp_summary"><span class="pp-muted">Choose a workflow.</span></div></div>
+        <div class="pp-summary"><h4>Recent runs</h4><div id="pp_recent"><span class="pp-muted">None yet.</span></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== runs modal ===================== -->
+<div class="modal fade" id="pp_runs_modal" tabindex="-1" role="dialog">
+  <div class="modal-dialog modal-lg" role="document"><div class="modal-content">
+    <div class="modal-header"><button type="button" class="close" data-dismiss="modal">&times;</button>
+      <h4 class="modal-title"><span class="glyphicon glyphicon-folder-open"></span>&nbsp; My runs</h4></div>
+    <div class="modal-body"><p class="bb-help">Every run keeps its inputs (dataset, family, protocol, reference assembly), filters, settings, package versions and results.</p><div id="pp_runs_list"></div></div>
+  </div></div>
+</div>
+
+<!-- ===================== engines modal ===================== -->
+<div class="modal fade" id="pp_engines_modal" tabindex="-1" role="dialog">
+  <div class="modal-dialog" role="document"><div class="modal-content">
+    <div class="modal-header"><button type="button" class="close" data-dismiss="modal">&times;</button>
+      <h4 class="modal-title"><span class="glyphicon glyphicon-cog"></span>&nbsp; R packages on this server</h4></div>
+    <div class="modal-body"><div id="pp_engines_list"></div>
+      <p class="pp-muted">Missing packages make the matching option unavailable. Parallel workers: the cores of the job minus 2 (sgn.conf <code>polyploid_ncpus</code> sets a fixed number).</p></div>
+  </div></div>
+</div>
+
+<style>
+/* shared look: /util/app_layout.mas (static/css/breedbase_app.css); below only what is specific to this page */
+.pp-app h3 { font-size: 18px; margin: 0 0 6px 0; font-weight: 600; }
+.pp-muted { color: var(--bb-muted); font-size: 12px; }
+.pp-label { display: block; font-weight: 600; font-size: 13px; margin: 12px 0 4px; }
+.pp-form-row { display: flex; flex-wrap: wrap; gap: 14px; margin: 8px 0; align-items: center; }
+.pp-form-row label { font-weight: 600; font-size: 13px; }
+.pp-form-row .form-control { margin-left: 6px; }
+.pp-num { width: 90px !important; }
+.pp-check-row { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.pp-check-row label { font-weight: normal; }
+.pp-search { max-width: 560px; margin-bottom: 8px; }
+.pp-bridge-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.pp-trait-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+.pp-trait { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--bb-border); border-radius: 8px; padding: 8px 10px; cursor: pointer; font-weight: normal; margin: 0; }
+.pp-trait.on { border-color: var(--bb-accent); background: var(--bb-accent-soft); }
+.pp-src { display: inline-block; border-radius: 8px; padding: 0 6px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; background: #e5e7eb; color: #374151; }
+.pp-src-nirs { background: #ede9fe; color: #5b21b6; }
+.pp-src-imagery { background: #e0f2fe; color: #075985; }
+.pp-src-image_analysis { background: #fef3c7; color: #92400e; }
+.pp-family { border: 1px solid var(--bb-border); border-radius: 8px; padding: 6px 10px; margin: 4px 0; cursor: pointer; }
+.pp-family:hover, .pp-family.on { border-color: var(--bb-accent); background: var(--bb-accent-soft); }
+.pp-summary { background: #fff; border: 1px solid var(--bb-border); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+.pp-summary h4 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.pp-summary dl { margin: 0; font-size: 12px; }
+.pp-summary dt { color: var(--bb-muted); font-weight: normal; }
+.pp-summary dd { margin: 0 0 6px; word-break: break-word; }
+.pp-check-list { list-style: none; padding: 0; margin: 8px 0; }
+.pp-check-list li { padding: 5px 0; border-top: 1px solid var(--bb-border); }
+.pp-check-list .glyphicon { margin-right: 6px; }
+.pp-err { color: #b91c1c; } .pp-warn { color: #b45309; } .pp-okc { color: var(--bb-accent); }
+.pp-notify { display: block; margin-top: 12px; font-weight: normal; }
+.pp-log { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 10px 14px; font-family: Menlo, Consolas, monospace; font-size: 12px; white-space: pre-wrap; max-height: 280px; overflow: auto; }
+.pp-diag td.fail { color: #b91c1c; font-weight: 600; }
+.pp-hint { border-left: 4px solid #b45309; background: #fffbeb; padding: 8px 12px; border-radius: 6px; margin: 8px 0; }
+.pp-plot { width: 100%; overflow-x: auto; }
+.pp-plot svg text { font-size: 10px; fill: #4b5563; }
+.pp-files a { margin-right: 10px; }
+.pp-run-row { cursor: pointer; }
+</style>
