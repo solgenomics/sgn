@@ -2376,6 +2376,7 @@ sub get_phenotype_metadata {
     and m.obsolete = 0 
     and NOT (metadata.md_files.filetype='generated from plot from plant phenotypes') 
     and NOT (metadata.md_files.filetype='direct phenotyping') 
+    and metadata.md_files.basename <> 'none' 
     ORDER BY file_id ASC";
 	my $h = $self->bcs_schema->storage()->dbh()->prepare($q);
 	$h->execute($trial_id);
