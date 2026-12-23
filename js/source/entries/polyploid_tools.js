@@ -93,6 +93,13 @@ function refreshOptionCards() {
     const qe = $('input[name=pp_qtl_engine]:checked').val();
     $('.pp-qtl-qtlpoly').toggle(qe === 'qtlpoly');
     $('.pp-qtl-polyqtlR').toggle(qe === 'polyqtlR');
+    const stepwise = $('input[name=pp_q_strategy]:checked').val() === 'stepwise';
+    $('.pp-q-step').toggle(stepwise);
+    $('#pp_q_rounds').closest('label').toggle(true);
+    const perm = $('#pp_q_threshold .bb-seg.on').data('v') === 'permutation';
+    $('.pp-q-perm').toggle(perm);
+    $('.pp-q-thr-help').text(perm ? 'Genome-wide thresholds from the null distribution of the score statistic (QTLpoly permutations): the significance levels below are genome-wide (QTLpoly: forward 0.20, backward 0.05). Slower: one scan per simulation.'
+        : 'p-values of the score statistic at each position (QTLpoly defaults: forward 0.01, backward 0.0001).');
     const grouping = $('input[name=pp_grouping]:checked').val();
     $('.pp-rf-only').toggle(grouping === 'rf');
     $('.pp-genome-only').toggle(grouping !== 'rf');
@@ -109,7 +116,103 @@ function refreshOptionCards() {
     $('.pp-d-src-protocol').toggle(fromProtocol);
     $('.pp-d-src-file').toggle(!fromProtocol);
     if (state.wf === 'dosage') $('#pp_dataset_card').toggle(fromProtocol);
+    // a stored map replaces the family, the genotypes and the MAPpoly settings
+    const stored = state.wf === 'linkage_qtl' && mapSource() === 'stored';
+    $('.pp-map-new').toggle(!stored);
+    $('.pp-map-stored').toggle(stored);
+    if (state.wf) $('.pp-newmap.pp-wf-' + state.wf).toggle(!stored);
     $('#pp_d_p1, #pp_d_p2').attr('placeholder', fromProtocol ? 'accession name' : 'name in the file');
+}
+
+/** linkage map: built in the run, or stored in Breedbase */
+function mapSource() { return $('#pp_map_source .bb-seg.on').data('v') || 'new'; }
+
+function loadStoredMaps() {
+    return get('/ajax/polyploid/maps').then(r => {
+        state.maps = asList(r.maps);
+        state.canSaveMaps = !!r.can_save;
+        if (state.storedMap && !state.maps.find(m => m.map_id === state.storedMap)) state.storedMap = null;
+        if (!state.maps.length) {
+            $('#pp_stored_maps').html(alertBox('info', 'No map is stored yet. Build one ("Build a new map"), then use <b>Save map</b> on its results.'));
+            return;
+        }
+        $('#pp_stored_maps').html('<div class="bb-table-wrap"><table class="bb-table"><thead><tr><th></th><th>Map</th><th>Parents (P1 &times; P2)</th><th>Family</th><th>Ploidy</th><th>Groups / markers</th><th>Progeny</th><th>Protocol</th><th>Saved</th><th></th></tr></thead><tbody>'
+            + state.maps.map(m => '<tr><td><input type="radio" name="pp_stored_map" value="' + m.map_id + '"' + (state.storedMap === m.map_id ? ' checked' : '') + ' /></td>'
+                + '<td><b>' + esc(m.name) + '</b>' + (m.description ? '<div class="pp-muted">' + esc(m.description) + '</div>' : '') + '</td>'
+                + '<td>' + esc((m.parent1 || '?') + ' \u00d7 ' + (m.parent2 || '?')) + '</td><td>' + esc(m.population || '') + '</td><td>' + esc(m.ploidy) + '</td>'
+                + '<td>' + m.n_groups + ' / ' + m.n_markers + '</td><td>' + m.n_progeny + '</td><td>' + esc(m.protocol || '') + '</td><td>' + esc(m.date || '') + '</td>'
+                + '<td><a class="btn btn-default btn-xs" href="/cview/map.pl?map_id=' + m.map_id + '" target="_blank">Viewer</a>'
+                + (m.can_delete ? ' <button class="btn btn-default btn-xs pp-del-map" data-id="' + m.map_id + '" title="Delete the stored map"><span class="glyphicon glyphicon-trash"></span></button>' : '') + '</td></tr>').join('')
+            + '</tbody></table></div>');
+    }).catch(e => $('#pp_stored_maps').html(alertBox('danger', esc(e.message))));
+}
+
+/** optional check of the mapping population: pedigree and dosages */
+function populationHtml(runId, res) {
+    const pc = res.population;
+    if (!pc) return '';
+    const ind = rows(pc.individuals);
+    const removed = ind.filter(x => x.removed);
+    const ped = pc.pedigree || {};
+    const types = ped.cross_types || {};
+    const excl = asList(ped.excluded);
+    let h = '<div class="bb-card"><h3>Mapping population check</h3><div class="bb-stats">'
+        + stat(pc.n_checked, 'progeny tested') + stat(pc.n_removed, 'removed by dosages') + stat(excl.length, 'left out by pedigree')
+        + stat(fmt(100 * pc.max_incompatible, 1) + '%', 'limit') + '</div>';
+    if (Object.keys(types).length) h += '<p>Cross type recorded: ' + Object.keys(types).map(t => esc(t) + ' (' + types[t] + ')').join(', ') + '.</p>';
+    if (pc.most_incompatible) h += alertBox('warning', 'Most progeny do not fit these parents: check the parents (wrong or swapped samples, another cross). Nobody was removed.');
+    if (excl.length) {
+        h += '<h4>Left out by pedigree</h4><div class="bb-table-wrap"><table class="bb-table"><thead><tr><th>Progeny</th><th>Reason</th></tr></thead><tbody>'
+            + excl.map(x => '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.reason) + '</td></tr>').join('') + '</tbody></table></div>';
+    }
+    const show = removed.length ? removed : [];
+    if (show.length) {
+        h += '<h4>Removed by their dosages</h4><div class="bb-table-wrap"><table class="bb-table"><thead><tr><th>Progeny</th><th>Informative markers</th><th>Incompatible</th><th>vs P1 &times; P1</th><th>vs P2 &times; P2</th><th>Likely</th></tr></thead><tbody>'
+            + show.map(x => '<tr><td>' + esc(x.individual) + '</td><td>' + esc(x.informative) + '</td><td>' + fmt(100 * x.rate, 1) + '%</td><td>' + fmt(100 * x.rate_self_P1, 1)
+                + '%</td><td>' + fmt(100 * x.rate_self_P2, 1) + '%</td><td>' + esc(x.likely) + '</td></tr>').join('') + '</tbody></table></div>';
+    } else if (!pc.most_incompatible) {
+        h += '<p class="pp-muted">Every tested progeny fits an F1 of P1 &times; P2.</p>';
+    }
+    return h + '<div class="pp-files">' + fileLink(runId, (res.files || {}).population, 'Every progeny (CSV)') + '</div></div>';
+}
+
+/** results of a new map: store it in Breedbase */
+function saveMapHtml(runId, r) {
+    const meta = r.meta || {};
+    const prm = meta.params || {};
+    if (prm.stored_map) {
+        return '<div class="bb-card"><h3>Stored map used</h3><p>This run mapped QTL on the stored map <b>' + esc(prm.stored_map.name) + '</b> ('
+            + esc(prm.stored_map.n_groups) + ' groups, ' + esc(prm.stored_map.n_markers) + ' markers, saved ' + esc(prm.stored_map.date || '') + ').</p></div>';
+    }
+    if (!((r.results || {}).files || {}).genoprob) return '';
+    let h = '<div class="bb-card" id="pp_save_map_card"><h3>Save map in Breedbase</h3>';
+    if (meta.saved_map_id) {
+        return h + savedMapMsg(meta.saved_map_id, '') + '</div>';
+    }
+    const par = prm.parents || {};
+    const inp = prm.inputs || {};
+    const def = (inp.family_name || (par.p1 + ' x ' + par.p2)) + ' MAPpoly ' + (meta.created || '').slice(0, 10);
+    return h + '<p class="bb-help">Stores the map as a Breedbase genetic map (map viewer, BrAPI /maps and /markerpositions) with parents ' + esc(par.p1) + ' &times; ' + esc(par.p2)
+        + (inp.family_name ? ' and family ' + esc(inp.family_name) : '') + ', and archives the complete MAPpoly result (phases and genotype probabilities): later QTL runs choose it under <b>Use a map stored in Breedbase</b> and skip building the map. Needs a submitter or curator account.</p>'
+        + '<div class="form-inline pp-form-row"><label>Name <input class="form-control" id="pp_map_name" size="40" value="' + esc(def) + '" /></label></div>'
+        + '<div class="pp-form-row"><label style="width:100%">Description <textarea class="form-control" id="pp_map_desc" rows="2" placeholder="optional: population, year, notes (a description is written from the run otherwise)"></textarea></label></div>'
+        + '<button class="btn btn-primary" id="pp_save_map" data-run="' + esc(runId) + '"><span class="glyphicon glyphicon-floppy-disk"></span> Save map</button> <span id="pp_save_map_msg"></span></div>';
+}
+
+function savedMapMsg(mapId, name) {
+    return alertBox('success', 'Saved' + (name ? ' as <b>' + esc(name) + '</b>' : '') + ' (map ' + esc(mapId) + '). <a href="/cview/map.pl?map_id=' + esc(mapId)
+        + '" target="_blank">Open in the map viewer</a>. Start a QTL run from it with <b>Use a map stored in Breedbase</b>.');
+}
+
+/** mapping population: a cross / family, or two parents + the dataset */
+function popSource() { return $('#pp_pop_source .bb-seg.on').data('v') || 'family'; }
+
+let accTimer = null;
+function suggestAccessions(term) {
+    clearTimeout(accTimer);
+    if (!term || term.length < 2) return;
+    accTimer = setTimeout(() => $.getJSON('/ajax/stock/accession_autocomplete', { term: term }).done(list =>
+        $('#pp_acc_list').html(asList(list).slice(0, 30).map(x => '<option value="' + esc(x) + '"></option>').join(''))), 250);
 }
 
 /** updog reading the read counts of a stored genotyping protocol */
@@ -142,12 +245,14 @@ function chooseFamily(id) {
         const f = r.family;
         state.family = f;
         if (f.ploidy) $('#pp_ploidy').val(String(f.ploidy));
+        $('#pp_p1').val(f.female ? f.female.name : '');
+        $('#pp_p2').val(f.male ? f.male.name : '');
         $('#pp_family_card').html('<div class="bb-stats">'
             + stat(esc(f.female ? f.female.name : '-'), 'parent 1 (female)')
             + stat(esc(f.male ? f.male.name : '-'), 'parent 2 (male)')
             + stat(asList(f.progeny).length, 'progeny')
             + stat(f.ploidy || '?', 'ploidy recorded') + '</div>'
-            + ((!f.female || !f.male) ? alertBox('warning', 'Both parents must be recorded for a linkage map.') : ''));
+            + ((!f.female || !f.male) ? alertBox('warning', 'A parent is not recorded in the pedigree: type it below.') : ''));
         renderSummary();
     }).catch(e => $('#pp_family_card').html(alertBox('danger', esc(e.message))));
 }
@@ -163,8 +268,22 @@ function loadDataset() {
         state.traits = asList(d.traits).map(t => Object.assign({ on: false }, t));
         const pl = d.accession_ploidy || {};
         const plTxt = Object.keys(pl).length ? Object.keys(pl).map(k => pl[k] + ' with ploidy ' + k).join(', ') : 'no ploidy recorded';
-        $('#pp_dataset_info').html('<div class="bb-stats">' + stat(d.n_accessions, 'accessions') + stat(asList(d.trials).length, 'trials')
-            + stat(state.traits.length, 'traits') + '</div><div class="pp-muted">Accessions: ' + esc(plTxt) + '.</div>');
+        const trials = asList(d.trials);
+        const nVal = trials.filter(t => asList(t.validated_traits).length).length;
+        $('#pp_dataset_info').html('<div class="bb-stats">' + stat(d.n_accessions, 'accessions') + stat(trials.length, 'trials')
+            + stat(state.traits.length, 'traits') + stat(nVal + ' / ' + trials.length, 'trials validated (QC)') + '</div><div class="pp-muted">Accessions: ' + esc(plTxt) + '.</div>'
+            + '<details' + (nVal ? ' open' : '') + '><summary>Trials and their validated traits</summary><table class="bb-table"><thead><tr><th>Trial</th><th>Traits validated in Quality Control</th></tr></thead><tbody>'
+            + trials.map(t => '<tr><td><a href="/breeders/trial/' + t.id + '" target="_blank">' + esc(t.name) + '</a></td><td>'
+                + (asList(t.validated_traits).length ? asList(t.validated_traits).map(x => '<span class="label label-success">' + esc(x) + '</span>').join(' ') : '<span class="pp-muted">none</span>') + '</td></tr>').join('')
+            + '</tbody></table></details>');
+        if (nVal && !state.validatedTouched) $('#pp_validated').prop('checked', true);
+        // families with progeny in the dataset (linkage)
+        const fams = asList(d.families);
+        $('#pp_family_from_dataset').html(fams.length ? '<label class="pp-label">Families with progeny in the dataset</label>' + fams.slice(0, 12).map(x =>
+            '<div class="pp-family" data-id="' + x.stock_id + '"><b>' + esc(x.name) + '</b> <span class="pp-muted">' + esc(x.type === 'family_name' ? 'family' : 'cross')
+            + ' - ' + esc(x.female || '?') + ' &times; ' + esc(x.male || '?') + ' - ' + x.n_in_list + ' progeny in the dataset</span></div>').join('')
+            + '<label class="pp-label">Or search all families</label>' : '');
+        if (state.wf === 'linkage_qtl' && fams.length && !state.family) chooseFamily(fams[0].stock_id);
         // the dataset's genotyping protocol first
         const dp = asList(d.protocols);
         if (dp.length) $('#pp_protocol').val(String(dp[0].id)).trigger('change');
@@ -215,8 +334,13 @@ function params() {
         protocol_id: $('#pp_protocol').val(),
         ploidy: Number($('#pp_ploidy').val()),
         dataset_id: state.dataset ? state.dataset.dataset_id : null,
-        family_id: state.family ? state.family.stock_id : null,
+        family_id: popSource() === 'family' && state.family ? state.family.stock_id : null,
+        stored_map_id: state.wf === 'linkage_qtl' && mapSource() === 'stored' ? state.storedMap : null,
+        population_check: { on: $('#pp_popcheck').is(':checked') ? 1 : 0, max_incompatible: num('pp_pop_max', 5) / 100 },
+        progeny_source: popSource(),
+        parents: { p1: $('#pp_p1').val().trim(), p2: $('#pp_p2').val().trim() },
         traits: state.traits.filter(t => t.on).map(t => t.name),
+        validated: $('#pp_validated').is(':checked') ? 1 : 0,
         pheno_summary: $('#pp_pheno_summary .bb-seg.on').data('v') || 'mean',
         filters: { marker_missing: num('pp_f_marker_missing', 0.2), ind_missing: num('pp_f_ind_missing', 0.2), maf: num('pp_f_maf', 0.05),
                    seg_pval: $('#pp_f_seg').is(':checked') ? 'bonferroni' : 'none' }
@@ -225,8 +349,13 @@ function params() {
         p.map = { grouping: $('input[name=pp_grouping]:checked').val(), order: $('input[name=pp_grouping]:checked').val() === 'rf' ? 'mds' : 'genome',
                   max_markers: num('pp_m_max', 150), error: num('pp_m_error', 0.05), expected_groups: $('#pp_m_groups').val(),
                   chromosomes: $('#pp_m_chroms').val().split(/[\s,;]+/).filter(x => x) };
-        p.qtl = { engine: $('input[name=pp_qtl_engine]:checked').val(), w_size: num('pp_q_w', 15), sig_fwd: num('pp_q_fwd', 0.01),
-                  sig_bwd: num('pp_q_bwd', 1e-4), perm: num('pp_q_perm', 100) };
+        p.qtl = { engine: $('input[name=pp_qtl_engine]:checked').val(), strategy: $('input[name=pp_q_strategy]:checked').val(),
+                  threshold: $('#pp_q_threshold .bb-seg.on').data('v'), n_sim: num('pp_q_nsim', 1000),
+                  w_size: num('pp_q_w', 15), sig_fwd: num('pp_q_fwd', 0.01), sig_bwd: num('pp_q_bwd', 1e-4),
+                  n_rounds: Number($('#pp_q_rounds').val()), optimize: $('#pp_q_optimize').is(':checked') ? 1 : 0,
+                  d_sint: num('pp_q_dsint', 1.5), probs: $('#pp_q_probs').val(),
+                  polygenes_search: $('#pp_q_polysearch').is(':checked') ? 1 : 0, polygenes: $('#pp_q_polygenes').val(),
+                  perm: num('pp_q_perm', 100), alpha: num('pp_q_alpha', 0.05), cofactors: $('#pp_q_cofactors').is(':checked') ? 1 : 0 };
     }
     if (state.wf === 'gwas') {
         p.gwas = { models: $('#pp_g_models input:checked').map(function() { return this.value; }).get(),
@@ -240,8 +369,22 @@ function renderSummary() {
     if (!state.wf) return;
     const items = [['Workflow', WF_LABEL[state.wf]]];
     if (state.wf === 'linkage_qtl' || state.wf === 'gwas') {
-        if (state.wf === 'linkage_qtl') items.push(['Family', state.family ? state.family.name : '-']);
-        items.push(['Dataset', state.dataset ? state.dataset.name : '-']);
+        const sm = state.wf === 'linkage_qtl' && mapSource() === 'stored' ? (state.maps || []).find(m => m.map_id === state.storedMap) : null;
+        if (state.wf === 'linkage_qtl' && mapSource() === 'stored') {
+            items.push(['Stored map', sm ? sm.name : '-']);
+            if (sm) items.push(['Parents', (sm.parent1 || '?') + ' \u00d7 ' + (sm.parent2 || '?')], ['Genotyping protocol', sm.protocol || '-'], ['Ploidy', sm.ploidy]);
+            items.push(['Dataset', state.dataset ? state.dataset.name + ($('#pp_validated').is(':checked') ? ' (validated trials)' : '') : '-']);
+            const trs = state.traits.filter(t => t.on).map(t => t.name.replace(/\|.*$/, ''));
+            items.push(['Traits', trs.length ? trs.join(', ') : '-']);
+            $('#pp_summary').html('<dl>' + items.map(i => '<dt>' + esc(i[0]) + '</dt><dd>' + esc(i[1]) + '</dd>').join('') + '</dl>');
+            return;
+        }
+        if (state.wf === 'linkage_qtl') {
+            items.push(['Population', popSource() === 'dataset' ? 'progeny of the dataset' : (state.family ? state.family.name : '-')]);
+            items.push(['Parents', ($('#pp_p1').val() || '?') + ' \u00d7 ' + ($('#pp_p2').val() || '?')]);
+            items.push(['Population check', $('#pp_popcheck').is(':checked') ? 'on (max ' + num('pp_pop_max', 5) + '% incompatible)' : 'off']);
+        }
+        items.push(['Dataset', state.dataset ? state.dataset.name + ($('#pp_validated').is(':checked') ? ' (validated trials)' : '') : '-']);
         const pr = state.protocols.find(x => String(x.protocol_id) === $('#pp_protocol').val());
         items.push(['Genotyping protocol', pr ? pr.name : '-']);
         items.push(['Reference genome', pr ? (pr.reference_genome || 'not recorded') : '-']);
@@ -448,11 +591,11 @@ function renderResults(runId, r) {
     const wf = res.workflow;
     state.protocolId = ((r.manifest || {}).genotyping_protocol || {}).id || ((((r.meta || {}).params || {}).inputs) || {}).protocol_id;
     let h = warningsHtml(res);
-    if (wf === 'linkage_qtl') h += linkageHtml(runId, res) + geneticsHtml(runId, res);
+    if (wf === 'linkage_qtl') h += saveMapHtml(runId, r) + populationHtml(runId, res) + linkageHtml(runId, res) + geneticsHtml(runId, res);
     else if (wf === 'gwas') h += gwasHtml(runId, res) + geneticsHtml(runId, res);
     else if (wf === 'tubar') h += tubarHtml(runId, res);
     else h += dosageHtml(runId, res);
-    h += diagnosticsHtml(res) + manifestHtml(runId, r);
+    h += plotsHtml(runId, res) + diagnosticsHtml(res) + manifestHtml(runId, r);
     $('#pp_results').html(h);
     if (wf === 'gwas') drawGwas(res);
     if (wf === 'linkage_qtl') drawLinkage(res);
@@ -476,7 +619,8 @@ function geneticsHtml(runId, res) {
                 const a = byT[t].h2 || {}, l = byT[t].loci || {};
                 return '<tr><td>' + esc(t) + '</td><td>' + (a.H2 !== null && a.H2 !== undefined ? fmt(a.H2) : '<span class="pp-muted" title="' + esc(a.note) + '">n/a</span>') + '</td><td>' + esc((a.n_plots || '') + ' / ' + (a.n_accessions || ''))
                     + '</td><td>' + esc(l.loci_detected) + '</td><td>' + fmt(l.variance_explained) + '</td><td>' + fmt(l.unexplained_genetic) + '</td><td class="pp-muted">' + esc(l.interpretation) + '</td></tr>';
-            }).join('') + '</tbody></table></div>';
+            }).join('') + '</tbody></table></div>'
+            + '<div class="pp-plot-wrap"><button class="btn btn-default btn-xs pp-svg" data-name="heritability">SVG</button><div class="pp-plot">' + h2Chart(byT) + '</div></div>';
     }
     if (reg.length) {
         h += '<h4>Candidate regions</h4><p class="bb-help">Physical interval of each ' + (res.workflow === 'gwas' ? 'locus (significant markers &plusmn; ' + esc(res.window) + ' bp)' : 'QTL (support interval on the map)')
@@ -489,6 +633,26 @@ function geneticsHtml(runId, res) {
             + '</tbody></table></div>' + '<div class="pp-files">' + fileLink(runId, (res.files || {}).regions, 'Regions (CSV)') + '</div>';
     }
     return h + '</div>';
+}
+
+/** bars: heritability and the share explained by the detected loci, per trait */
+function h2Chart(byT) {
+    const traits = Object.keys(byT);
+    if (!traits.length) return '';
+    const W = 640, rowH = 34, L = 190, T = 24, H = T + rowH * traits.length + 30, X = v => L + (W - L - 20) * Math.max(0, Math.min(1, v || 0));
+    let g = '<svg xmlns="' + SVGNS + '" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">'
+        + '<rect x="' + L + '" y="6" width="12" height="10" fill="#2b7a4b"/><text x="' + (L + 16) + '" y="15">H&#178; (heritability)</text>'
+        + '<rect x="' + (L + 150) + '" y="6" width="12" height="10" fill="#d97706"/><text x="' + (L + 166) + '" y="15">explained by the loci detected</text>';
+    traits.forEach((t, i) => {
+        const a = (byT[t].h2 || {}).H2, e = (byT[t].loci || {}).variance_explained, y = T + i * rowH;
+        g += '<text x="' + (L - 6) + '" y="' + (y + 18) + '" text-anchor="end">' + esc(t.replace(/\|.*$/, '').slice(0, 30)) + '</text>'
+            + '<rect x="' + L + '" y="' + (y + 4) + '" width="' + (X(a) - L) + '" height="12" fill="#2b7a4b"><title>H2 ' + fmt(a) + '</title></rect>'
+            + '<rect x="' + L + '" y="' + (y + 17) + '" width="' + (X(e) - L) + '" height="12" fill="#d97706"><title>explained ' + fmt(e) + '</title></rect>';
+    });
+    [0, 0.25, 0.5, 0.75, 1].forEach(v => {
+        g += '<line x1="' + X(v) + '" x2="' + X(v) + '" y1="' + T + '" y2="' + (H - 24) + '" stroke="#e5e7eb"/><text x="' + X(v) + '" y="' + (H - 8) + '" text-anchor="middle">' + v + '</text>';
+    });
+    return g + '</svg>';
 }
 
 function showGenes(runId, region) {
@@ -529,6 +693,43 @@ function showMarkers(btn) {
     }).fail(x => cell.html(alertBox('warning', 'BrAPI /markerpositions failed (' + x.status + ').')));
 }
 
+/** figures drawn by the R packages (PNG), grouped, each opens full size */
+function plotsHtml(runId, res) {
+    const pl = asList(res.plots);
+    if (!pl.length) return '';
+    const groups = [];
+    pl.forEach(p => { if (!groups.includes(p.group)) groups.push(p.group); });
+    const src = (f, dl) => '/ajax/polyploid/file?run_id=' + encodeURIComponent(runId) + '&name=' + encodeURIComponent(f.replace(runId + '.', '')) + (dl ? '&download=1' : '');
+    return '<div class="bb-card"><h3>Figures</h3><p class="bb-help">Drawn by the R packages themselves (MAPpoly, QTLpoly, polyqtlR, GWASpoly, updog), as in their tutorials. Click a figure to open it full size.</p>'
+        + groups.map(g => '<h4>' + esc(g) + '</h4><div class="pp-gallery">' + pl.filter(p => p.group === g).map(p =>
+            '<figure><a href="' + src(p.file) + '" target="_blank" rel="noopener"><img loading="lazy" src="' + src(p.file) + '" alt="' + esc(p.title) + '"/></a>'
+            + '<figcaption>' + esc(p.title) + ' <a href="' + src(p.file, 1) + '" title="Download PNG"><span class="glyphicon glyphicon-download-alt"></span></a></figcaption></figure>').join('') + '</div>').join('')
+        + '</div>';
+}
+
+/** SVG of an interactive chart as a file */
+function downloadSvg(el, name) {
+    const svg = $(el).closest('.pp-plot-wrap').find('svg')[0];
+    if (!svg) return;
+    const clone = svg.cloneNode(true);
+    clone.setAttribute('xmlns', SVGNS);
+    const blob = new Blob(['<?xml version="1.0"?>\n' + clone.outerHTML], { type: 'image/svg+xml' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name + '.svg';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function qtlSettingsHtml(res) {
+    const q = res.qtl_settings;
+    if (!q) return '';
+    const items = [['Search', q.strategy === 'stepwise' ? 'step by step' : 'REMIM'], ['Thresholds', q.threshold], ['Forward', q.sig_fwd + ', window ' + q.window_cM + ' cM, ' + q.rounds + (typeof q.rounds === 'number' ? ' round(s)' : '')],
+        ['Backward / optimization', q.optimization ? 'yes, ' + q.sig_bwd : 'no'], ['Support interval', 'LOP drop ' + q.support_interval_LOP_drop],
+        ['Polygenes', (q.polygenes_search ? 'in the search, ' : '') + 'final model: ' + q.polygenes_fit], ['Probabilities', q.probs]];
+    return '<p class="pp-muted">' + items.map(i => '<b>' + esc(i[0]) + ':</b> ' + esc(i[1])).join(' &middot; ') + '</p>';
+}
+
 function genoReportHtml(res) {
     const s = res.samples || {};
     const un = asList(s.unmatched_samples);
@@ -546,7 +747,7 @@ function linkageHtml(runId, res) {
         + stat((res.samples || {}).progeny_genotyped || '', 'progeny') + '</div>'
         + '<p class="pp-muted">Markers: ' + [f.markers_input + ' in the protocol', f.markers_with_parents + ' with both parents called', f.markers_informative + ' informative',
             f.markers_after_missing + ' after missing data', f.markers_after_segregation + ' after the segregation test'].join(' &rarr; ') + '. Groups by ' + esc(m.grouping) + ', order: ' + esc(m.order) + '.</p>'
-        + '<div class="pp-plot" id="pp_map_plot"></div>'
+        + '<div class="pp-plot-wrap"><button class="btn btn-default btn-xs pp-svg" data-name="linkage_map">SVG</button><div class="pp-plot" id="pp_map_plot"></div></div>'
         + '<div class="bb-table-wrap"><table class="bb-table"><thead><tr><th>Group</th><th>Markers</th><th>Length (cM)</th><th>Largest gap (cM)</th></tr></thead><tbody>'
         + groups.map(g => '<tr><td>' + esc(g.group) + '</td><td>' + g.n_markers + ' / ' + g.markers_in + '</td><td>' + fmt(g.length_cM, 1) + '</td><td>' + fmt(g.max_gap_cM, 1) + '</td></tr>').join('')
         + '</tbody></table></div>' + genoReportHtml(res)
@@ -561,12 +762,16 @@ function linkageHtml(runId, res) {
             h += qt.length ? '<div class="bb-table-wrap"><table class="bb-table"><thead><tr>' + Object.keys(qt[0]).map(k => '<th>' + esc(k) + '</th>').join('') + '</tr></thead><tbody>'
                 + qt.map(x => '<tr>' + Object.keys(qt[0]).map(k => '<td>' + esc(typeof x[k] === 'number' ? fmt(x[k], 3) : x[k]) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>'
                 : alertBox('info', 'No QTL above the significance threshold.');
-            h += '<div class="pp-plot" id="pp_profile_plot"></div>';
+            h += '<div class="pp-plot-wrap"><button class="btn btn-default btn-xs pp-svg" data-name="qtl_profile">SVG</button><div class="pp-plot" id="pp_profile_plot"></div></div>';
+            const cm = rows(res.qtl_cofactors);
+            if (cm.length) h += '<h4>Multiple-QTL model (polyqtlR cofactors)</h4><div class="bb-table-wrap"><table class="bb-table"><thead><tr>' + Object.keys(cm[0]).map(k => '<th>' + esc(k) + '</th>').join('') + '</tr></thead><tbody>'
+                + cm.map(x => '<tr>' + Object.keys(cm[0]).map(k => '<td>' + esc(typeof x[k] === 'number' ? fmt(x[k], 3) : x[k]) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>';
         }
+        h += qtlSettingsHtml(res);
         const qi = asList(res.qtl_input);
         if (qi.length) h += '<details><summary>Trait values used</summary><table class="bb-table"><tr><th>Trait</th><th>Progeny with values</th><th>Mean</th><th>SD</th><th>Distinct values</th></tr>'
             + qi.map(x => '<tr><td>' + esc(x.trait) + '</td><td>' + x.n_with_values + ' / ' + x.n_mapped + '</td><td>' + fmt(x.mean) + '</td><td>' + fmt(x.sd) + '</td><td>' + x.n_distinct + '</td></tr>').join('') + '</table></details>';
-        h += '<div class="pp-files">' + fileLink(runId, (res.files || {}).qtl, 'QTL (CSV)') + fileLink(runId, (res.files || {}).profile, 'Profile (CSV)') + '</div></div>';
+        h += '<div class="pp-files">' + fileLink(runId, (res.files || {}).qtl, 'QTL (CSV)') + fileLink(runId, (res.files || {}).profile, 'Profile (CSV)') + fileLink(runId, (res.files || {}).qtl_model, 'Multiple-QTL model (CSV)') + '</div></div>';
     }
     return h;
 }
@@ -638,7 +843,8 @@ function gwasHtml(runId, res) {
         + '<p class="pp-muted">Models: ' + esc(asList(set.models).join(', ')) + ' - kinship: ' + esc(set.kinship) + ' - threshold: ' + esc(set.threshold) + ' (' + esc(set.level) + ') - phenotypes: ' + esc(set.pheno_summary) + '.</p>'
         + '<div class="form-inline pp-form-row"><label>Trait <select class="form-control" id="pp_gw_trait">' + traits.map(t => '<option>' + esc(t) + '</option>').join('') + '</select></label>'
         + '<label>Model <select class="form-control" id="pp_gw_model"></select></label></div>'
-        + '<div class="pp-plot" id="pp_manhattan"></div><div class="pp-plot" id="pp_qq"></div>' + genoReportHtml(res);
+        + '<div class="pp-plot-wrap"><button class="btn btn-default btn-xs pp-svg" data-name="manhattan">SVG</button><div class="pp-plot" id="pp_manhattan"></div></div>'
+        + '<div class="pp-plot-wrap"><button class="btn btn-default btn-xs pp-svg" data-name="qq">SVG</button><div class="pp-plot" id="pp_qq"></div></div>' + genoReportHtml(res);
     const sig = rows(res.significant);
     h += sig.length ? '<h4>Significant markers</h4><div class="bb-table-wrap"><table class="bb-table"><thead><tr><th>Trait</th><th>Model</th><th>Marker</th><th>Chrom</th><th>Position</th><th>-log10(p)</th><th>Effect</th><th>Threshold</th></tr></thead><tbody>'
         + sig.slice(0, 200).map(x => '<tr><td>' + esc(x.trait) + '</td><td>' + esc(x.model) + '</td><td>' + esc(x.marker) + '</td><td>' + esc(x.chrom) + '</td><td>' + esc(x.pos) + '</td><td>' + fmt(x.score) + '</td><td>' + fmt(x.effect, 3) + '</td><td>' + fmt(x.threshold) + '</td></tr>').join('')
@@ -936,6 +1142,47 @@ export function init() {
     $('#pp_new').on('click', () => { clearTimeout(state.poll); state.runId = null; window.history.replaceState(null, '', '/tools/polyploid'); goTo(1); });
     $('#pp_open_runs').on('click', () => { loadRuns(); $('#pp_runs_modal').modal('show'); });
     $('#pp_open_engines').on('click', () => $('#pp_engines_modal').modal('show'));
+    $(document).on('change', '#pp_popcheck', function() { $('.pp-popcheck-opts').toggle(this.checked); renderSummary(); });
+    $(document).on('click', '#pp_map_source .bb-seg', function() {
+        $('#pp_map_source .bb-seg').removeClass('on'); $(this).addClass('on');
+        if (mapSource() === 'stored') loadStoredMaps();
+        refreshOptionCards(); renderSummary();
+    });
+    $(document).on('change', 'input[name=pp_stored_map]', function() { state.storedMap = Number(this.value); renderSummary(); });
+    $(document).on('click', '.pp-del-map', function() {
+        const id = $(this).data('id');
+        const m = (state.maps || []).find(x => x.map_id === id) || {};
+        if (!window.confirm('Delete the stored map "' + (m.name || id) + '"? Runs that used it keep their results.')) return;
+        post('/ajax/polyploid/delete_map', { map_id: id }).then(() => loadStoredMaps()).catch(e => window.alert(e.message));
+    });
+    $(document).on('click', '#pp_save_map', function() {
+        const btn = $(this).prop('disabled', true);
+        $('#pp_save_map_msg').html('<span class="bb-spin"></span> Storing the map...');
+        post('/ajax/polyploid/save_map', { run_id: btn.data('run'), name: $('#pp_map_name').val(), description: $('#pp_map_desc').val() }).then(r => {
+            $('#pp_save_map_card').html('<h3>Save map in Breedbase</h3>' + savedMapMsg(r.map_id, r.name)
+                + (r.n_markers ? '<p class="pp-muted">' + r.n_groups + ' linkage groups, ' + r.n_markers + ' markers' + (r.new_markers ? ' (' + r.new_markers + ' new marker names)' : '') + '.</p>' : ''));
+            if (mapSource() === 'stored') loadStoredMaps();
+        }).catch(e => { btn.prop('disabled', false); $('#pp_save_map_msg').html(alertBox('danger', esc(e.message))); });
+    });
+    $(document).on('click', '#pp_pop_source .bb-seg', function() {
+        $('#pp_pop_source .bb-seg').removeClass('on'); $(this).addClass('on');
+        const ds = popSource() === 'dataset';
+        $('.pp-pop-family').toggle(!ds); $('.pp-pop-dataset').toggle(ds);
+        renderSummary();
+    });
+    $(document).on('input', '.pp-parent', function() { suggestAccessions($(this).val()); renderSummary(); });
+    $(document).on('click', '.pp-svg', function() { downloadSvg(this, $(this).data('name')); });
+    $(document).on('change', '#pp_validated', function() { state.validatedTouched = true; renderSummary(); });
+    $(document).on('change', 'input[name=pp_q_strategy]', refreshOptionCards);
+    $(document).on('click', '#pp_q_threshold .bb-seg', function() {
+        $('#pp_q_threshold .bb-seg').removeClass('on'); $(this).addClass('on');
+        // QTLpoly's suggested levels for each kind of threshold
+        const perm = $(this).data('v') === 'permutation';
+        $('#pp_q_fwd').val(perm ? '0.20' : '0.01');
+        $('#pp_q_bwd').val(perm ? '0.05' : '0.0001');
+        refreshOptionCards();
+    });
+    $(document).on('click', '#pp_family_from_dataset .pp-family', function() { chooseFamily($(this).data('id')); });
     $(document).on('click', '#pp_load_open', function() { openLoadForm($(this).data('run')); });
     $(document).on('click', '#pp_load_proj_mode .bb-seg', function() {
         $('#pp_load_proj_mode .bb-seg').removeClass('on'); $(this).addClass('on'); loadProjectChanged();

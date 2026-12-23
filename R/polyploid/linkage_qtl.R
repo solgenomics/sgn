@@ -3,6 +3,8 @@
 #
 # Rscript linkage_qtl.R --geno=<dosage file> --pheno=<plot phenotypes> \
 #   --params=<params json> --report=<genotype report json> --out=<output prefix>
+#   [--stored_map=<rds of a stored map>]  QTL on a map saved in Breedbase: the
+#                                         genotypes and the mapping are skipped
 #
 # Writes <out>.results.json, <out>.map.csv, <out>.qtl.csv, <out>.profile.csv,
 # <out>.genoprob.rds (maps + genotype probabilities), <out>.diagnostics.csv
@@ -20,9 +22,13 @@ source(file.path(here, "polyploid_lib.R"))
 suppressPackageStartupMessages(library(jsonlite))
 
 a <- pp_args()
-for (k in c("geno", "params", "out")) if (is.null(a[[k]])) stop("missing --", k)
+for (k in c("params", "out")) if (is.null(a[[k]])) stop("missing --", k)
+if (is.null(a$geno) && is.null(a$stored_map)) stop("missing --geno (or --stored_map)")
 params <- fromJSON(a$params, simplifyVector = TRUE)
 report <- if (!is.null(a$report) && file.exists(a$report)) fromJSON(a$report, simplifyVector = FALSE) else list()
+# a run on a stored map has no genotype report: the map's protocol is in the inputs
+if (!length(report)) report <- list(reference_genome = params$inputs$reference_genome, protocol_id = params$inputs$protocol_id,
+                                    protocol_name = params$inputs$protocol_name)
 out <- a$out
 warnings_list <- character(0)
 warn <- function(...) { msg <- paste(...); warnings_list <<- c(warnings_list, msg); pp_warn(msg) }
@@ -73,102 +79,176 @@ if (is.na(ploidy) || ploidy < 2 || ploidy %% 2 != 0 || ploidy > 12)
   fail(sprintf("MAPpoly maps even ploidy levels from 2 to 12; this family has ploidy %s.", params$ploidy),
        "Odd ploidy (triploids, pentaploids) is not supported by MAPpoly.")
 
-# ---------------------------------------------------------------- genotypes
-geno <- stage("genotypes", "Reading the genotypes", pp_read_geno(a$geno))
-p1 <- params$parents$p1
-p2 <- params$parents$p2
-missing_parents <- setdiff(c(p1, p2), colnames(geno$dose))
-if (length(missing_parents))
-  fail(paste("The genotyping protocol has no genotypes for the parent(s):", paste(missing_parents, collapse = ", ")),
-       "A linkage map needs the dosages of both parents: genotype them in the same protocol, or choose another protocol.")
-bad <- pp_check_dosage(geno$dose, ploidy)
-if (length(bad)) fail(paste("The dosages do not fit ploidy", ploidy, ":", paste(bad, collapse = "; ")),
-                      "Check the ploidy you set: the calls hold more alleles than that.")
+if (is.null(a$stored_map)) {
+  # ---------------------------------------------------------------- genotypes
+  geno <- stage("genotypes", "Reading the genotypes", pp_read_geno(a$geno))
+  p1 <- params$parents$p1
+  p2 <- params$parents$p2
+  missing_parents <- setdiff(c(p1, p2), colnames(geno$dose))
+  if (length(missing_parents))
+    fail(paste("The genotyping protocol has no genotypes for the parent(s):", paste(missing_parents, collapse = ", ")),
+         "A linkage map needs the dosages of both parents: genotype them in the same protocol, or choose another protocol.")
+  bad <- pp_check_dosage(geno$dose, ploidy)
+  if (length(bad)) fail(paste("The dosages do not fit ploidy", ploidy, ":", paste(bad, collapse = "; ")),
+                        "Check the ploidy you set: the calls hold more alleles than that.")
 
-offspring <- intersect(params$progeny, colnames(geno$dose))
-results$samples <- list(progeny_requested = length(params$progeny), progeny_genotyped = length(offspring),
-                        progeny_without_genotypes = setdiff(params$progeny, colnames(geno$dose)),
-                        unmatched_samples = report$unmatched_samples)
-if (length(offspring) < 30) fail(sprintf("Only %d progeny have genotypes; a linkage map needs at least 30.", length(offspring)),
-                                 "Genotype more progeny of this family in the protocol (100 or more is better).")
-if (length(offspring) < 100) warn(sprintf("Only %d progeny have genotypes: map distances and QTL positions will be imprecise.", length(offspring)))
+  offspring <- intersect(params$progeny, colnames(geno$dose))
+  results$samples <- list(progeny_requested = length(params$progeny), progeny_genotyped = length(offspring),
+                          progeny_without_genotypes = setdiff(params$progeny, colnames(geno$dose)),
+                          unmatched_samples = report$unmatched_samples)
+  if (length(offspring) < 30) fail(sprintf("Only %d progeny have genotypes; a linkage map needs at least 30.", length(offspring)),
+                                   "Genotype more progeny of this family in the protocol (100 or more is better).")
+  if (length(offspring) < 100) warn(sprintf("Only %d progeny have genotypes: map distances and QTL positions will be imprecise.", length(offspring)))
 
-md <- stage("mappoly_data", sprintf("Building the MAPpoly dataset (%d markers, %d progeny)", nrow(geno$dose), length(offspring)),
-            pp_mappoly_data(geno, p1, p2, offspring, ploidy, tmpdir = dirname(out)))
-dat <- md$data
-if (md$n_no_parent > 0) warn(sprintf("%d marker(s) without a call in one of the parents were left out.", md$n_no_parent))
+  # optional: progeny that are not an F1 of P1 x P2 (by their dosages)
+  pop_check <- NULL
+  if (isTRUE(params$population_check$on)) {
+    thr <- as.numeric(params$population_check$max_incompatible %||% 0.05)
+    pop_check <- stage("population", sprintf("Checking the progeny against the parental dosages (max %.0f%% incompatible markers)", 100 * thr),
+                       pp_population_check(geno$dose, p1, p2, offspring, ploidy, max_rate = thr), fatal = FALSE)
+    if (!is.null(pop_check)) {
+      flagged <- pop_check$individual[pop_check$removed]
+      kept_anyway <- length(flagged) > 0.5 * length(offspring)
+      if (kept_anyway) {
+        warn(sprintf("%d of %d progeny are incompatible with %s x %s: most of the family does not fit these parents. Check the parents (wrong or swapped samples, another cross); nobody was removed.",
+                     length(flagged), length(offspring), p1, p2))
+        pop_check$removed <- FALSE
+      } else if (length(flagged)) {
+        warn(sprintf("%d progeny are not an F1 of %s x %s by their dosages and were removed: %s", length(flagged), p1, p2,
+                     paste(utils::head(paste0(flagged, " (", pop_check$likely[pop_check$removed], ")"), 5), collapse = "; ")))
+        offspring <- setdiff(offspring, flagged)
+      }
+      utils::write.csv(pop_check, paste0(out, ".population.csv"), row.names = FALSE)
+      results$files$population <- basename(paste0(out, ".population.csv"))
+      results$population <- list(max_incompatible = thr, n_checked = nrow(pop_check), n_removed = sum(pop_check$removed),
+                                 most_incompatible = kept_anyway, pedigree = params$population_check$pedigree,
+                                 individuals = pop_check)
+      results$samples$progeny_after_population_check <- length(offspring)
+      if (length(offspring) < 30) fail(sprintf("Only %d progeny are left after the population check; a linkage map needs at least 30.", length(offspring)),
+                                       "Raise the incompatibility limit, or check the parents and the family.")
+    }
+  }
 
-f <- params$filters %||% list()
-n0 <- dat$n.mrk
-seg <- stage("filters", "Filtering markers and individuals", {
-  dat <- filter_missing(dat, type = "marker", filter.thres = as.numeric(f$marker_missing %||% 0.2), inter = FALSE)
-  dat <- filter_missing(dat, type = "individual", filter.thres = as.numeric(f$ind_missing %||% 0.2), inter = FALSE)
-  assign("dat", dat, envir = .GlobalEnv)
-  seg_p <- if (identical(f$seg_pval, "none")) NULL else 0.05 / dat$n.mrk
-  s <- if (is.null(seg_p)) make_seq_mappoly(dat, "all") else make_seq_mappoly(filter_segregation(dat, chisq.pval.thres = seg_p, inter = FALSE))
-  list(seq = s, p = seg_p)
-})
-results$filters <- list(markers_input = md$n_input, markers_with_parents = md$n_input - md$n_no_parent,
-                        markers_informative = n0, markers_after_missing = dat$n.mrk,
-                        markers_after_segregation = length(seg$seq$seq.mrk.names), individuals = dat$n.ind,
-                        segregation_p = seg$p)
-if (length(seg$seq$seq.mrk.names) < 20) fail("Fewer than 20 markers are left after filtering: no map can be built.",
-                                             "Allow more missing data per marker, or switch off the segregation filter.")
+  md <- stage("mappoly_data", sprintf("Building the MAPpoly dataset (%d markers, %d progeny)", nrow(geno$dose), length(offspring)),
+              pp_mappoly_data(geno, p1, p2, offspring, ploidy, tmpdir = dirname(out)))
+  dat <- md$data
+  if (md$n_no_parent > 0) warn(sprintf("%d marker(s) without a call in one of the parents were left out.", md$n_no_parent))
 
-# ---------------------------------------------------------------- groups
-mrk <- seg$seq$seq.mrk.names
-chrom <- if (!is.null(dat$chrom)) as.character(dat$chrom[match(mrk, dat$mrk.names)]) else rep(NA, length(mrk))
-use_genome <- !identical(params$map$grouping, "rf") && mean(!is.na(chrom) & chrom != "") > 0.5
-if (!use_genome && !identical(params$map$grouping, "rf")) warn("Most markers have no chromosome: markers were grouped from recombination fractions.")
-groups <- list()
-if (use_genome) {
-  if (any(is.na(chrom) | chrom == "")) warn(sprintf("%d marker(s) without a chromosome were left out.", sum(is.na(chrom) | chrom == "")))
-  for (ch in unique(chrom[!is.na(chrom) & chrom != ""])) groups[[ch]] <- mrk[which(chrom == ch)]
-  if (length(params$map$chromosomes)) groups <- groups[intersect(names(groups), params$map$chromosomes)]
-} else {
-  g <- stage("grouping", "Grouping markers from recombination fractions", {
-    s <- pp_make_seq(dat, mrk)
-    tpt <- est_pairwise_rf(s, ncpus = ncpus, verbose = FALSE)
-    mat <- rf_list_to_matrix(tpt, verbose = FALSE)
-    eg <- as.integer(params$map$expected_groups %||% NA)
-    group_mappoly(mat, expected.groups = if (is.na(eg)) NULL else eg, inter = FALSE, comp.mat = FALSE, verbose = FALSE)
+  f <- params$filters %||% list()
+  n0 <- dat$n.mrk
+  seg <- stage("filters", "Filtering markers and individuals", {
+    dat <- filter_missing(dat, type = "marker", filter.thres = as.numeric(f$marker_missing %||% 0.2), inter = FALSE)
+    dat <- filter_missing(dat, type = "individual", filter.thres = as.numeric(f$ind_missing %||% 0.2), inter = FALSE)
+    assign("dat", dat, envir = .GlobalEnv)
+    seg_p <- if (identical(f$seg_pval, "none")) NULL else 0.05 / dat$n.mrk
+    s <- if (is.null(seg_p)) make_seq_mappoly(dat, "all") else make_seq_mappoly(filter_segregation(dat, chisq.pval.thres = seg_p, inter = FALSE))
+    list(seq = s, p = seg_p)
   })
-  for (i in seq_len(g$expected.groups)) groups[[paste0("LG", i)]] <- names(which(g$groups.snp == i))
-  params$map$order <- "mds"
-}
-groups <- groups[order(suppressWarnings(as.numeric(gsub("\\D", "", names(groups)))), names(groups))]
-groups <- groups[vapply(groups, length, 1L) >= 5]
-if (!length(groups)) fail("No chromosome or linkage group has 5 or more markers.", "Check the chromosome names of the markers, or group by recombination.")
+  results$filters <- list(markers_input = md$n_input, markers_with_parents = md$n_input - md$n_no_parent,
+                          markers_informative = n0, markers_after_missing = dat$n.mrk,
+                          markers_after_segregation = length(seg$seq$seq.mrk.names), individuals = dat$n.ind,
+                          segregation_p = seg$p)
+  if (length(seg$seq$seq.mrk.names) < 20) fail("Fewer than 20 markers are left after filtering: no map can be built.",
+                                               "Allow more missing data per marker, or switch off the segregation filter.")
 
-# ---------------------------------------------------------------- maps
-maps <- list()
-tables <- list()
-summ <- list()
-for (gname in names(groups)) {
-  m <- stage(paste0("map_", gname), sprintf("Mapping %s (%d markers)", gname, length(groups[[gname]])),
-             pp_map_group(dat, groups[[gname]], order = params$map$order %||% "genome", ncpus = ncpus,
-                          error = as.numeric(params$map$error %||% 0.05),
-                          max_markers = as.integer(params$map$max_markers %||% 150)),
-             fatal = FALSE)
-  if (is.null(m)) { warn(sprintf("Group %s could not be mapped (see diagnostics).", gname)); next }
-  maps[[gname]] <- m
-  tb <- pp_map_table(m, gname, ploidy)
-  tables[[gname]] <- tb
-  summ[[gname]] <- list(group = gname, n_markers = nrow(tb), length_cM = max(tb$cM),
-                        max_gap_cM = if (nrow(tb) > 1) max(diff(tb$cM)) else 0, markers_in = length(groups[[gname]]))
-  if (nrow(tb) > 1 && max(diff(tb$cM)) > 20) warn(sprintf("Group %s has a gap of %.0f cM: it may be two groups, or markers are missing there.", gname, max(diff(tb$cM))))
-}
-if (!length(maps)) fail("No linkage group could be mapped.")
-map_table <- do.call(rbind, tables)
-utils::write.csv(map_table, paste0(out, ".map.csv"), row.names = FALSE)
-results$map <- list(groups = unname(summ), markers = map_table, order = params$map$order %||% "genome",
-                    grouping = if (use_genome) "chromosome" else "recombination")
-results$files$map <- basename(paste0(out, ".map.csv"))
+  # ---------------------------------------------------------------- groups
+  mrk <- seg$seq$seq.mrk.names
+  chrom <- if (!is.null(dat$chrom)) as.character(dat$chrom[match(mrk, dat$mrk.names)]) else rep(NA, length(mrk))
+  use_genome <- !identical(params$map$grouping, "rf") && mean(!is.na(chrom) & chrom != "") > 0.5
+  if (!use_genome && !identical(params$map$grouping, "rf")) warn("Most markers have no chromosome: markers were grouped from recombination fractions.")
+  groups <- list()
+  if (use_genome) {
+    if (any(is.na(chrom) | chrom == "")) warn(sprintf("%d marker(s) without a chromosome were left out.", sum(is.na(chrom) | chrom == "")))
+    for (ch in unique(chrom[!is.na(chrom) & chrom != ""])) groups[[ch]] <- mrk[which(chrom == ch)]
+    if (length(params$map$chromosomes)) groups <- groups[intersect(names(groups), params$map$chromosomes)]
+  } else {
+    g <- stage("grouping", "Grouping markers from recombination fractions", {
+      s <- pp_make_seq(dat, mrk)
+      tpt <- est_pairwise_rf(s, ncpus = ncpus, verbose = FALSE)
+      mat <- rf_list_to_matrix(tpt, verbose = FALSE)
+      eg <- as.integer(params$map$expected_groups %||% NA)
+      group_mappoly(mat, expected.groups = if (is.na(eg)) NULL else eg, inter = FALSE, comp.mat = FALSE, verbose = FALSE)
+    })
+    for (i in seq_len(g$expected.groups)) groups[[paste0("LG", i)]] <- names(which(g$groups.snp == i))
+    params$map$order <- "mds"
+  }
+  groups <- groups[order(suppressWarnings(as.numeric(gsub("\\D", "", names(groups)))), names(groups))]
+  groups <- groups[vapply(groups, length, 1L) >= 5]
+  if (!length(groups)) fail("No chromosome or linkage group has 5 or more markers.", "Check the chromosome names of the markers, or group by recombination.")
 
-genoprob <- stage("genoprob", "Computing genotype probabilities",
-                  lapply(maps, function(m) calc_genoprob_error(m, step = 1, error = as.numeric(params$map$error %||% 0.05), verbose = FALSE)))
-saveRDS(list(maps = maps, genoprob = genoprob, ploidy = ploidy), paste0(out, ".genoprob.rds"))
-results$files$genoprob <- basename(paste0(out, ".genoprob.rds"))
+  # ---------------------------------------------------------------- maps
+  maps <- list()
+  tables <- list()
+  summ <- list()
+  for (gname in names(groups)) {
+    m <- stage(paste0("map_", gname), sprintf("Mapping %s (%d markers)", gname, length(groups[[gname]])),
+               pp_map_group(dat, groups[[gname]], order = params$map$order %||% "genome", ncpus = ncpus,
+                            error = as.numeric(params$map$error %||% 0.05),
+                            max_markers = as.integer(params$map$max_markers %||% 150)),
+               fatal = FALSE)
+    if (is.null(m)) { warn(sprintf("Group %s could not be mapped (see diagnostics).", gname)); next }
+    maps[[gname]] <- m
+    tb <- pp_map_table(m, gname, ploidy)
+    tables[[gname]] <- tb
+    summ[[gname]] <- list(group = gname, n_markers = nrow(tb), length_cM = max(tb$cM),
+                          max_gap_cM = if (nrow(tb) > 1) max(diff(tb$cM)) else 0, markers_in = length(groups[[gname]]))
+    if (nrow(tb) > 1 && max(diff(tb$cM)) > 20) warn(sprintf("Group %s has a gap of %.0f cM: it may be two groups, or markers are missing there.", gname, max(diff(tb$cM))))
+  }
+  if (!length(maps)) fail("No linkage group could be mapped.")
+  map_table <- do.call(rbind, tables)
+  utils::write.csv(map_table, paste0(out, ".map.csv"), row.names = FALSE)
+  results$map <- list(groups = unname(summ), markers = map_table, order = params$map$order %||% "genome",
+                      grouping = if (use_genome) "chromosome" else "recombination")
+  results$files$map <- basename(paste0(out, ".map.csv"))
+
+  genoprob <- stage("genoprob", "Computing genotype probabilities",
+                    lapply(maps, function(m) calc_genoprob_error(m, step = 1, error = as.numeric(params$map$error %||% 0.05), verbose = FALSE)))
+  results$map$individuals <- dat$ind.names
+  # everything a later QTL run needs (Save map stores this file in Breedbase)
+  saveRDS(list(maps = maps, genoprob = genoprob, ploidy = ploidy, dat = dat, map_table = map_table,
+               map_summary = results$map[c("groups", "order", "grouping")], filters = results$filters, samples = results$samples,
+               parents = list(p1 = p1, p2 = p2), progeny = dat$ind.names, error = as.numeric(params$map$error %||% 0.05),
+               versions = results$versions, created = format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+          paste0(out, ".genoprob.rds"))
+  results$files$genoprob <- basename(paste0(out, ".genoprob.rds"))
+} else {
+  # ---------------------------------------------------------------- stored map
+  st <- stage("stored_map", "Reading the stored linkage map", readRDS(a$stored_map))
+  if (!identical(as.integer(st$ploidy), ploidy)) fail(sprintf("The stored map has ploidy %s, not %d.", st$ploidy, ploidy))
+  maps <- st$maps; genoprob <- st$genoprob; dat <- st$dat; map_table <- st$map_table
+  p1 <- st$parents$p1; p2 <- st$parents$p2
+  results$map <- c(st$map_summary, list(markers = map_table, stored = params$stored_map, individuals = dat$ind.names))
+  results$filters <- st$filters
+  results$samples <- st$samples
+  pp_log(sprintf("Stored map: %d group(s), %d markers, %d progeny (built %s)", length(maps), nrow(map_table), length(dat$ind.names), st$created %||% "?"))
+  utils::write.csv(map_table, paste0(out, ".map.csv"), row.names = FALSE)
+  results$files$map <- basename(paste0(out, ".map.csv"))
+}
+
+# figures drawn by MAPpoly
+plots <- list()
+addplot <- function(x) if (!is.null(x)) plots[[length(plots) + 1]] <<- x
+addplot(pp_png(out, "map_list", "Linkage maps with the parental phases (MAPpoly)", "Linkage map",
+               mappoly::plot_map_list(maps, col = "ggstyle"), height = 900))
+if (exists("pop_check") && !is.null(pop_check)) {
+  addplot(pp_png(out, "population", "Progeny vs the parental dosages: share of incompatible markers", "Mapping population", {
+    o <- order(pop_check$rate)
+    graphics::plot(pop_check$rate[o] * 100, pch = 19, cex = 0.7, col = ifelse(pop_check$removed[o], "#c0392b", "#2c7fb8"),
+                   xlab = "Progeny (sorted)", ylab = "Incompatible markers (%)", main = sprintf("%s x %s", p1, p2))
+    graphics::abline(h = 100 * results$population$max_incompatible, lty = 2, col = "grey40")
+    graphics::legend("topleft", c("F1 of P1 x P2", "removed"), pch = 19, col = c("#2c7fb8", "#c0392b"), bty = "n")
+  }, height = 700))
+}
+addplot(pp_png(out, "dataset", "Marker dosages of the parents and segregation (MAPpoly dataset)", "Linkage map", plot(dat), height = 900))
+for (gname in names(maps)) {
+  addplot(pp_png(out, paste0("map_", gname), sprintf("Group %s: homologs of both parents (MAPpoly)", gname), "Linkage map",
+                 plot(maps[[gname]], mrk.names = FALSE, cex = 0.7), height = 700))
+}
+addplot(pp_png(out, "dosages", "Dosage classes of the progeny", "Linkage map", {
+  d <- as.matrix(dat$geno.dose); d[d > ploidy] <- NA; pp_plot_dosages(d, ploidy, "Dosage classes of the progeny calls")
+}, height = 600))
+results$plots <- plots
+
 
 # ---------------------------------------------------------------- QTL
 traits <- params$traits
@@ -192,6 +272,9 @@ if (engine != "none" && length(traits) && !is.null(a$pheno) && file.exists(a$phe
          n_distinct = length(unique(y[!is.na(y)])))
   })
   results$qtl_input <- qin
+  addplot(pp_png(out, "traits", "Distribution of the trait values used for QTL mapping", "Phenotypes",
+                 pp_plot_traits(pheno, traits), height = 300 + 300 * ceiling(length(traits) / 3)))
+  results$plots <- plots
   results$samples$phenotyped_without_genotypes <- setdiff(vals$accession[rowSums(!is.na(vals[, traits, drop = FALSE])) > 0], ind)
   usable <- character(0)
   for (q in qin) {
@@ -210,22 +293,77 @@ if (engine != "none" && length(traits) && !is.null(a$pheno) && file.exists(a$phe
         off <- as.matrix(dat$geno.dose)
         off[off > ploidy] <- NA
         pp_polyqtlr(maps, off, data.frame(geno = ind, pheno, check.names = FALSE), ploidy,
-                    perm = as.integer(params$qtl$perm %||% 100), ncpus = ncpus)
+                    perm = as.integer(params$qtl$perm %||% 100), alpha = as.numeric(params$qtl$alpha %||% 0.05),
+                    cofactors = isTRUE(params$qtl$cofactors), ncpus = ncpus)
       }, fatal = FALSE)
-      if (!is.null(r)) qtl <- stage("qtl_tables", "Summarising the QTL scans", pp_polyqtlr_tables(r), fatal = FALSE)
+      if (!is.null(r)) {
+        qtl <- stage("qtl_tables", "Summarising the QTL scans", pp_polyqtlr_tables(r), fatal = FALSE)
+        if (length(r$cofactors)) {
+          results$qtl_cofactors <- do.call(rbind, unname(r$cofactors))
+          utils::write.csv(results$qtl_cofactors, paste0(out, ".qtl_model.csv"), row.names = FALSE)
+          results$files$qtl_model <- basename(paste0(out, ".qtl_model.csv"))
+        }
+        for (t in names(r$scans)) {
+          addplot(pp_png(out, paste0("polyqtlr_", t), sprintf("%s: LOD profile and permutation threshold (polyqtlR)", t), "QTL",
+                         polyqtlR::plotQTL(LOD_data = r$scans[[t]], mainTitle = t)))
+          if (!is.null(qtl$qtls)) for (k in which(qtl$qtls$trait == t)) {
+            q <- qtl$qtls[k, ]
+            addplot(pp_png(out, paste0("polyqtlr_eff_", t, "_", k), sprintf("%s: homolog effects at %s %.0f cM (polyqtlR)", t, q$LG, q$Pos), "QTL effects",
+                           polyqtlR::visualiseQTLeffects(IBD_list = r$ibd, Phenotype.df = r$pheno, genotype.ID = "geno", trait.ID = t,
+                                                         linkage_group = q$LG, LOD_data = r$scans[[t]]), height = 700))
+          }
+        }
+      }
     } else {
       suppressPackageStartupMessages(library(qtlpoly))
+      qp <- params$qtl
+      poly_search <- isTRUE(qp$polygenes_search)
+      n_rounds <- if (as.numeric(qp$n_rounds %||% 0) > 0) as.numeric(qp$n_rounds) else Inf
       qd <- stage("qtlpoly_data", "QTLpoly: preparing genotype probabilities and phenotypes",
                   qtlpoly::read_data(ploidy = ploidy, geno.prob = genoprob, pheno = pheno, step = 1, verbose = FALSE), fatal = FALSE)
-      mod <- if (!is.null(qd)) stage("qtlpoly_remim", "QTLpoly: random-effect multiple-QTL search (REMIM)",
-                                     qtlpoly::remim(data = qd, w.size = as.numeric(params$qtl$w_size %||% 15),
-                                                    sig.fwd = as.numeric(params$qtl$sig_fwd %||% 0.01),
-                                                    sig.bwd = as.numeric(params$qtl$sig_bwd %||% 1e-4),
-                                                    d.sint = as.numeric(params$qtl$d_sint %||% 1.5),
-                                                    n.clusters = ncpus, plot = NULL, verbose = FALSE), fatal = FALSE)
+      # thresholds: pointwise p-values, or genome-wide score thresholds from permutations
+      score_null <- NULL
+      if (!is.null(qd) && identical(qp$threshold, "permutation")) {
+        score_null <- stage("qtlpoly_perm", sprintf("QTLpoly: %d permutations of the score statistic (genome-wide thresholds)", as.integer(qp$n_sim %||% 1000)),
+                            qtlpoly::permutations(data = qd, n.sim = as.integer(qp$n_sim %||% 1000), n.clusters = ncpus, verbose = FALSE), fatal = FALSE)
+        if (is.null(score_null)) warn("The permutations failed: pointwise p-value thresholds were used instead.")
+      }
+      sig_fwd <- as.numeric(qp$sig_fwd %||% 0.01)
+      sig_bwd <- as.numeric(qp$sig_bwd %||% 1e-4)
+      results$qtl_settings <- list(strategy = qp$strategy %||% "remim", threshold = if (is.null(score_null)) "pointwise p-value" else "genome-wide (permutations)",
+                                   window_cM = as.numeric(qp$w_size %||% 15), sig_fwd = sig_fwd, sig_bwd = sig_bwd,
+                                   rounds = if (is.finite(n_rounds)) n_rounds else "until no new QTL",
+                                   optimization = isTRUE(qp$optimize) || !identical(qp$strategy, "stepwise"),
+                                   polygenes_search = poly_search, polygenes_fit = qp$polygenes %||% "none",
+                                   support_interval_LOP_drop = as.numeric(qp$d_sint %||% 1.5), probs = qp$probs %||% "joint")
+      mod <- NULL
+      if (!is.null(qd) && identical(qp$strategy, "stepwise")) {
+        m0 <- stage("qtlpoly_null", "QTLpoly: null model (no QTL)",
+                    qtlpoly::null_model(data = qd, n.clusters = ncpus, plot = NULL, verbose = FALSE), fatal = FALSE)
+        m1 <- if (!is.null(m0)) stage("qtlpoly_forward", sprintf("QTLpoly: forward search (window %s cM, %s)", qp$w_size %||% 15,
+                                                                 if (is.finite(n_rounds)) paste(n_rounds, "round(s)") else "until no new QTL"),
+                                      qtlpoly::search_qtl(data = qd, model = m0, w.size = as.numeric(qp$w_size %||% 15), sig.fwd = sig_fwd,
+                                                          score.null = score_null, polygenes = poly_search, n.rounds = n_rounds,
+                                                          n.clusters = ncpus, plot = NULL, verbose = FALSE), fatal = FALSE)
+        m2 <- if (!is.null(m1) && isTRUE(qp$optimize)) stage("qtlpoly_optimize", "QTLpoly: QTL optimization (backward elimination and position update)",
+                                                             qtlpoly::optimize_qtl(data = qd, model = m1, sig.bwd = sig_bwd, score.null = score_null,
+                                                                                   polygenes = poly_search, n.clusters = ncpus, plot = NULL, verbose = FALSE),
+                                                             fatal = FALSE) else m1
+        mod <- if (!is.null(m2)) stage("qtlpoly_profile", "QTLpoly: profiling and support intervals",
+                                       qtlpoly::profile_qtl(data = qd, model = m2, d.sint = as.numeric(qp$d_sint %||% 1.5), polygenes = poly_search,
+                                                            n.clusters = ncpus, plot = NULL, verbose = FALSE), fatal = FALSE)
+      } else if (!is.null(qd)) {
+        mod <- stage("qtlpoly_remim", "QTLpoly: random-effect multiple-QTL search (REMIM: forward, backward and profiling)",
+                     qtlpoly::remim(data = qd, w.size = as.numeric(qp$w_size %||% 15), sig.fwd = sig_fwd, sig.bwd = sig_bwd,
+                                    score.null = score_null, d.sint = as.numeric(qp$d_sint %||% 1.5), polygenes = poly_search,
+                                    n.rounds = n_rounds, n.clusters = ncpus, plot = NULL, verbose = FALSE), fatal = FALSE)
+      }
       fit <- if (!is.null(mod)) stage("qtlpoly_fit", "QTLpoly: fitting the final model (variance components, h2)",
-                                      qtlpoly::fit_model(data = qd, model = mod, probs = "joint", polygenes = "none", verbose = FALSE),
+                                      qtlpoly::fit_model(data = qd, model = mod, probs = qp$probs %||% "joint", polygenes = qp$polygenes %||% "none", verbose = FALSE),
                                       fatal = FALSE)
+      # traits with at least one QTL in the model: effects and QTL figures need one
+      with_qtl <- if (!is.null(mod)) names(Filter(function(r) !is.null(r$qtls) && nrow(r$qtls) > 0 && !all(is.na(r$qtls[, 1])), mod$results)) else character(0)
+      if (!length(with_qtl)) fit <- NULL
       eff <- if (!is.null(fit)) stage("qtlpoly_effects", "QTLpoly: allele effects of the parents",
                                       qtlpoly::qtl_effects(ploidy = ploidy, fitted = fit, verbose = FALSE), fatal = FALSE)
       if (!is.null(mod)) {
@@ -235,8 +373,20 @@ if (engine != "none" && length(traits) && !is.null(a$pheno) && file.exists(a$phe
           tb
         }, fatal = FALSE)
         if (!is.null(qtl) && is.null(qtl$qtls)) warn("QTLpoly found no QTL above the significance threshold for the selected trait(s).")
+        # figures drawn by QTLpoly
+        if (length(with_qtl)) addplot(pp_png(out, "qtlpoly_profile", "LOP profiles with the QTL and support intervals (QTLpoly)", "QTL",
+                       qtlpoly::plot_profile(data = qd, model = mod, sup.int = TRUE), height = 300 + 250 * length(usable)))
+        if (!is.null(fit)) addplot(pp_png(out, "qtlpoly_summary", "QTL positions, heritabilities and support intervals (QTLpoly)", "QTL",
+                                          qtlpoly::plot_qtl(data = qd, model = mod, fitted = fit), height = 300 + 120 * length(usable)))
+        if (!is.null(eff)) for (i in seq_along(eff$results)) {
+          t <- names(eff$results)[i] %||% usable[i]
+          if (is.null(eff$results[[i]]$effects) || !length(eff$results[[i]]$effects)) next
+          addplot(pp_png(out, paste0("qtlpoly_effects_", i), sprintf("%s: additive allele effects of the parental homologs (QTLpoly)", t), "QTL effects",
+                         plot(eff, p = i), height = 700))
+        }
       }
     }
+    results$plots <- plots
     if (is.null(qtl)) {
       failed <- Filter(function(d) !isTRUE(d$ok), diag$diagnostics)
       last <- if (length(failed)) failed[[length(failed)]] else NULL

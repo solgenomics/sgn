@@ -147,6 +147,26 @@ sig <- sig[order(sig$trait, -sig$score), , drop = FALSE]
 utils::write.csv(sig, paste0(out, ".qtl.csv"), row.names = FALSE)
 results$files <- c(results$files, list(gwas = basename(paste0(out, ".gwas.csv")), qtl = basename(paste0(out, ".qtl.csv"))))
 
+# figures drawn by GWASpoly (the page also draws interactive ones from the scores)
+plots <- list()
+addplot <- function(x) if (!is.null(x)) plots[[length(plots) + 1]] <<- x
+addplot(pp_png(out, "traits", "Distribution of the trait values used", "Phenotypes",
+               pp_plot_traits(pheno, traits), height = 300 + 300 * ceiling(length(traits) / 3)))
+addplot(pp_png(out, "dosages", "Dosage classes of the panel", "Genotypes", pp_plot_dosages(geno$dose, ploidy, "Dosage classes of the panel calls"), height = 600))
+for (t in traits) {
+  addplot(pp_png(out, paste0("manhattan_", t), sprintf("%s: Manhattan plot, all models (GWASpoly)", t), "GWAS",
+                 GWASpoly::manhattan.plot(data = gp, traits = t), height = 700))
+  addplot(pp_png(out, paste0("qq_", t), sprintf("%s: QQ plot, all models (GWASpoly)", t), "GWAS",
+                 GWASpoly::qq.plot(data = gp, trait = t), width = 900, height = 800))
+}
+addplot(pp_png(out, "ld", "Linkage disequilibrium decay (GWASpoly)", "Genotypes",
+               GWASpoly::LD.plot(gp, max.pair = 10000), width = 1000, height = 700))
+if (!is.null(K)) addplot(pp_png(out, "kinship", "Relationship matrix (AGHmatrix, VanRaden)", "Genotypes", {
+  o <- stats::hclust(stats::as.dist(1 - stats::cor(K)))$order
+  graphics::image(K[o, o], col = grDevices::hcl.colors(50, "YlGnBu", rev = TRUE), axes = FALSE, main = "Relationship matrix (ordered by clustering)")
+}, width = 900, height = 900))
+results$plots <- plots
+
 # compact arrays for the Manhattan and QQ plots
 map <- gp@map
 results$markers <- list(marker = map$Marker, chrom = as.character(map$Chrom), pos = map$Position)

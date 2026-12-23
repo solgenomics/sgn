@@ -10,6 +10,11 @@
 #
 # Author: Chris Simoes <ccs263@cornell.edu>
 
+# Plots drawn outside pp_png() (some package functions plot as a side
+# effect) would go to Rplots.pdf in the working directory of the job: send
+# them to a null device instead. pp_png() opens its own device on top.
+if (!interactive() && grDevices::dev.cur() == 1) grDevices::pdf(NULL)
+
 PP_VERSION <- "1.0"
 
 pp_log <- function(...) {
@@ -153,6 +158,40 @@ pp_mappoly_data <- function(geno, p1, p2, offspring, ploidy, tmpdir = tempdir())
   list(data = res, n_no_parent = n_no_parent, n_input = nrow(dose))
 }
 
+# Is each progeny an F1 of P1 x P2? An autopolyploid parent of dosage d
+# passes max(0, d - m/2) to min(d, m/2) copies, so the progeny dosage is
+# bounded by the sum of both ranges. The share of informative markers
+# (bounds narrower than 0..m) outside them is the incompatibility rate; the
+# same test against P1 x P1 and P2 x P2 tells a self of a parent apart.
+# Individuals above max_rate (with at least min_markers informative
+# markers) are flagged.
+pp_population_check <- function(dose, p1, p2, offspring, ploidy, max_rate = 0.05, min_markers = 20) {
+  half <- ploidy / 2
+  a <- dose[, p1]; b <- dose[, p2]
+  bounds <- function(x, y) list(lo = pmax(0, x - half) + pmax(0, y - half), hi = pmin(x, half) + pmin(y, half))
+  test <- function(bd, kid) {
+    inf <- !is.na(bd$lo) & (bd$lo > 0 | bd$hi < ploidy) & !is.na(kid)
+    bad <- inf & (kid < bd$lo | kid > bd$hi)
+    c(n = sum(inf), bad = sum(bad))
+  }
+  f1 <- bounds(a, b); s1 <- bounds(a, a); s2 <- bounds(b, b)
+  rows <- lapply(offspring, function(k) {
+    x <- dose[, k]
+    t0 <- test(f1, x); t1 <- test(s1, x); t2 <- test(s2, x)
+    data.frame(individual = k, informative = t0[["n"]], incompatible = t0[["bad"]],
+               rate = if (t0[["n"]]) t0[["bad"]] / t0[["n"]] else NA,
+               rate_self_P1 = if (t1[["n"]]) t1[["bad"]] / t1[["n"]] else NA,
+               rate_self_P2 = if (t2[["n"]]) t2[["bad"]] / t2[["n"]] else NA, stringsAsFactors = FALSE)
+  })
+  tb <- do.call(rbind, rows)
+  tb$removed <- !is.na(tb$rate) & tb$informative >= min_markers & tb$rate > max_rate
+  tb$likely <- ifelse(!tb$removed, ifelse(tb$informative < min_markers, "too few informative markers to test", "F1 of P1 x P2"),
+               ifelse(!is.na(tb$rate_self_P1) & tb$rate_self_P1 <= max_rate, "self of P1",
+               ifelse(!is.na(tb$rate_self_P2) & tb$rate_self_P2 <= max_rate, "self of P2",
+                      "not an F1 of P1 x P2 (other pollen parent, mislabelled or contaminated sample)")))
+  tb
+}
+
 # MAPpoly finds the dataset of a sequence by its name in the global
 # environment, so the dataset is kept there as 'pp_mappoly_dat'
 pp_make_seq <- function(dat, mrk) {
@@ -252,16 +291,30 @@ pp_qtlpoly_tables <- function(res) {
 }
 
 # polyqtlR interval mapping (IBD probabilities from the MAPpoly maps)
-pp_polyqtlr <- function(maps, offspring_dose, pheno, ploidy, perm = 100, ncpus = 1) {
+pp_polyqtlr <- function(maps, offspring_dose, pheno, ploidy, perm = 100, alpha = 0.05, cofactors = FALSE, ncpus = 1) {
   phased <- polyqtlR::convert_mappoly_to_phased.maplist(maps)
   ibd <- polyqtlR::estimate_IBD(genotypes = offspring_dose, phased_maplist = phased, ploidy = ploidy,
                                 method = "heur", ncores = ncpus)
   out <- list()
+  cof <- list()
   for (t in setdiff(names(pheno), "geno")) {
-    out[[t]] <- polyqtlR::QTLscan(IBD_list = ibd, Phenotype.df = pheno, genotype.ID = "geno", trait.ID = t,
-                                 perm_test = perm > 0, N_perm.max = max(perm, 1), ncores = ncpus, verbose = FALSE)
+    scan <- function(cdf = NULL) polyqtlR::QTLscan(IBD_list = ibd, Phenotype.df = pheno, genotype.ID = "geno", trait.ID = t,
+                                                  cofactor_df = cdf, perm_test = perm > 0, N_perm.max = max(perm, 1), alpha = alpha,
+                                                  ncores = ncpus, verbose = FALSE)
+    s <- scan()
+    # multiple QTL (polyqtlR check_cofactors): the significant peaks are fitted
+    # as cofactors in every combination, the genome is scanned again for extra
+    # QTL, and the final set of QTL is returned (LG, cM, deltaLOD, ...)
+    if (cofactors && perm > 0) {
+      m <- tryCatch(polyqtlR::check_cofactors(IBD_list = ibd, Phenotype.df = pheno, genotype.ID = "geno", trait.ID = t,
+                                              LOD_data = s, min_res = 20, verbose = FALSE,
+                                              N_perm.max = max(perm, 1), alpha = alpha, ncores = ncpus),
+                    error = function(e) { pp_log(t, ": no multiple-QTL model (", conditionMessage(e), ")"); NULL })
+      if (is.data.frame(m) && nrow(m)) cof[[t]] <- data.frame(trait = t, QTL = rownames(m), m, check.names = FALSE)
+    }
+    out[[t]] <- s
   }
-  list(ibd = ibd, scans = out)
+  list(ibd = ibd, scans = out, pheno = pheno, cofactors = cof)
 }
 
 pp_polyqtlr_tables <- function(res) {
@@ -530,4 +583,47 @@ pp_loci_summary <- function(traits, n_loci, explained, h2) {
                             sprintf("At least %d locus/loci; about %.0f%% of the variance is genetic but not explained by them, which points to more, smaller-effect genes.", n_loci[[t]], 100 * (H2 - ex))
                           else sprintf("At least %d locus/loci; they explain most of the genetic variance (oligogenic).", n_loci[[t]]))
   })
+}
+
+# ---------------------------------------------------------------------------
+# figures drawn by the packages themselves, saved as PNG for the results page
+# ---------------------------------------------------------------------------
+
+# PNG of a plot: 'expr' draws with base graphics or returns a ggplot / grid
+# object. Never fatal: a figure that fails is skipped with a warning. Returns
+# list(file, title, group) for results$plots, or NULL.
+pp_png <- function(out, id, title, group, expr, width = 1400, height = 800, res = 130) {
+  id <- gsub("[^A-Za-z0-9_]", "_", id)
+  file <- paste0(out, ".plot_", id, ".png")
+  grDevices::png(file, width = width, height = height, res = res, type = if (capabilities("cairo")) "cairo" else "Xlib")
+  dev <- grDevices::dev.cur()
+  ok <- tryCatch({
+    v <- withVisible(force(expr))
+    if (inherits(v$value, c("gg", "ggplot", "trellis"))) print(v$value)
+    else if (inherits(v$value, c("grob", "gtable"))) grid::grid.draw(v$value)
+    TRUE
+  }, error = function(e) { pp_warn("The figure '", title, "' could not be drawn: ", conditionMessage(e)); FALSE })
+  # close this PNG (and any device a package opened meanwhile) before the file is checked
+  while (grDevices::dev.cur() >= dev && grDevices::dev.cur() > 1) grDevices::dev.off()
+  if (!ok || !file.exists(file) || file.info(file)$size < 1000) { if (file.exists(file)) unlink(file); return(NULL) }
+  list(file = basename(file), title = title, group = group)
+}
+
+# histograms of the trait values used (one panel per trait)
+pp_plot_traits <- function(pheno, traits) {
+  n <- length(traits)
+  op <- graphics::par(mfrow = c(ceiling(n / min(n, 3)), min(n, 3)), mar = c(4, 4, 2.5, 1))
+  on.exit(graphics::par(op))
+  for (t in traits) {
+    v <- suppressWarnings(as.numeric(pheno[[t]]))
+    graphics::hist(v, main = sub("\\|.*$", "", t), xlab = "value", col = "#9cc9a8", border = "white", breaks = 20)
+  }
+}
+
+# bar chart of the dosage classes (0..ploidy)
+pp_plot_dosages <- function(dose, ploidy, main = "Dosage classes") {
+  tb <- table(factor(as.vector(dose), levels = 0:ploidy), useNA = "always")
+  names(tb)[length(tb)] <- "NA"
+  graphics::barplot(tb, col = c(grDevices::hcl.colors(ploidy + 1, "Teal"), "grey80"), main = main,
+                    xlab = "ALT allele dosage", ylab = "calls", border = NA)
 }

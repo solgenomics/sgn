@@ -116,6 +116,140 @@ sub search_families {
     return \@out;
 }
 
+=head2 cross_types($stock_id)
+
+Cross types recorded for a cross, or for the crosses of a family name (the
+value of the female_parent relationship, as CXGN::Cross reads it):
+{ type => number of crosses }; 'unknown' when none is recorded.
+
+=cut
+
+sub cross_types {
+    my ($self, $stock_id) = @_;
+    my $dbh = $self->schema->storage->dbh;
+    my $rows = $dbh->selectall_arrayref(
+        "SELECT coalesce(nullif(r.value, ''), 'unknown'), count(DISTINCT c.stock_id)
+           FROM stock c JOIN cvterm ct ON ct.cvterm_id = c.type_id AND ct.name = 'cross'
+           JOIN stock_relationship r ON r.object_id = c.stock_id
+           JOIN cvterm rt ON rt.cvterm_id = r.type_id AND rt.name = 'female_parent'
+          WHERE c.stock_id = ?
+             OR c.stock_id IN (SELECT m.subject_id FROM stock_relationship m
+                                 JOIN cvterm mt ON mt.cvterm_id = m.type_id AND mt.name IN ('member_of', 'cross_member_of')
+                                WHERE m.object_id = ?)
+          GROUP BY 1", undef, $stock_id, $stock_id);
+    return { map { $_->[0] => $_->[1] + 0 } @$rows };
+}
+
+=head2 pedigree_of(\@stock_ids)
+
+Recorded parents of accessions: { stock_id => { female => {stock_id, name},
+male => {stock_id, name}, cross_type } } for those with a parent recorded.
+
+=cut
+
+sub pedigree_of {
+    my ($self, $ids) = @_;
+    my @ids = grep { defined && /^\d+$/ } @{ $ids || [] };
+    return {} if !@ids;
+    my $dbh = $self->schema->storage->dbh;
+    my $rows = $dbh->selectall_arrayref(
+        "SELECT r.object_id, rt.name, p.stock_id, p.uniquename, r.value FROM stock_relationship r
+           JOIN cvterm rt ON rt.cvterm_id = r.type_id AND rt.name IN ('female_parent', 'male_parent')
+           JOIN stock p ON p.stock_id = r.subject_id
+          WHERE r.object_id = ANY(?)", undef, \@ids);
+    my %ped;
+    foreach my $r (@$rows) {
+        my $k = $r->[1] eq 'female_parent' ? 'female' : 'male';
+        $ped{ $r->[0] }->{$k} ||= { stock_id => $r->[2], name => $r->[3] };
+        $ped{ $r->[0] }->{cross_type} = $r->[4] if $k eq 'female' && defined $r->[4] && $r->[4] ne '';
+    }
+    return \%ped;
+}
+
+=head2 accession_by_name($name)
+
+The accession with this name (uniquename, case-insensitive, or a synonym):
+{stock_id, name, ploidy}, or undef.
+
+=cut
+
+sub accession_by_name {
+    my ($self, $name) = @_;
+    return undef if !defined $name || $name eq '';
+    my $dbh = $self->schema->storage->dbh;
+    my ($id, $uname) = $dbh->selectrow_array(
+        "SELECT s.stock_id, s.uniquename FROM stock s JOIN cvterm t ON t.cvterm_id = s.type_id AND t.name = 'accession'
+         WHERE s.is_obsolete = false AND lower(s.uniquename) = lower(?) LIMIT 1", undef, $name);
+    if (!$id) {
+        ($id, $uname) = $dbh->selectrow_array(
+            "SELECT s.stock_id, s.uniquename FROM stockprop sp JOIN cvterm pt ON pt.cvterm_id = sp.type_id AND pt.name = 'stock_synonym'
+               JOIN stock s ON s.stock_id = sp.stock_id JOIN cvterm t ON t.cvterm_id = s.type_id AND t.name = 'accession'
+             WHERE s.is_obsolete = false AND lower(sp.value) = lower(?) LIMIT 1", undef, $name);
+    }
+    return undef if !$id;
+    return { stock_id => $id, name => $uname, ploidy => $self->ploidy_of([$id])->{$id} };
+}
+
+=head2 families_of_accessions(\@stock_ids)
+
+Crosses and family names whose progeny are among the given accessions (a
+dataset), with the number of those progeny in the list, most first:
+[{stock_id, name, type, female, male, n_in_list}].
+
+=cut
+
+sub families_of_accessions {
+    my ($self, $ids) = @_;
+    return [] if !$ids || !@$ids;
+    my $dbh = $self->schema->storage->dbh;
+    my $ph = join(',', map { '?' } @$ids);
+    # progeny -> cross (offspring_of), and cross -> family name (member_of)
+    my $q = "WITH x AS (
+               SELECT o.object_id AS cross_id, o.subject_id AS acc FROM stock_relationship o
+                 JOIN cvterm ot ON ot.cvterm_id = o.type_id AND ot.name = 'offspring_of'
+               WHERE o.subject_id IN ($ph)),
+             f AS (
+               SELECT x.cross_id AS id, x.acc FROM x
+               UNION
+               SELECT m.object_id AS id, x.acc FROM x JOIN stock_relationship m ON m.subject_id = x.cross_id
+                 JOIN cvterm mt ON mt.cvterm_id = m.type_id AND mt.name IN ('member_of', 'cross_member_of'))
+             SELECT s.stock_id, s.uniquename, t.name, count(DISTINCT f.acc),
+               (SELECT p.uniquename FROM stock_relationship r JOIN stock p ON p.stock_id = r.subject_id
+                  JOIN cvterm rt ON rt.cvterm_id = r.type_id WHERE r.object_id = s.stock_id AND rt.name = 'female_parent' LIMIT 1),
+               (SELECT p.uniquename FROM stock_relationship r JOIN stock p ON p.stock_id = r.subject_id
+                  JOIN cvterm rt ON rt.cvterm_id = r.type_id WHERE r.object_id = s.stock_id AND rt.name = 'male_parent' LIMIT 1)
+             FROM f JOIN stock s ON s.stock_id = f.id AND s.is_obsolete = false
+               JOIN cvterm t ON t.cvterm_id = s.type_id AND t.name IN ('cross', 'family_name')
+             GROUP BY s.stock_id, s.uniquename, t.name ORDER BY count(DISTINCT f.acc) DESC, s.uniquename LIMIT 50";
+    my $rows = $dbh->selectall_arrayref($q, undef, @$ids);
+    return [ map { { stock_id => $_->[0], name => $_->[1], type => $_->[2], n_in_list => $_->[3] + 0, female => $_->[4], male => $_->[5] } } @$rows ];
+}
+
+=head2 validated_traits(\@trial_ids)
+
+Traits validated with the Quality Control tool (projectprop
+validated_phenotype, value "trait name|...") in each trial:
+{trial_id => [trait names]}.
+
+=cut
+
+sub validated_traits {
+    my ($self, $trial_ids) = @_;
+    return {} if !$trial_ids || !@$trial_ids;
+    my $dbh = $self->schema->storage->dbh;
+    my $ph = join(',', map { '?' } @$trial_ids);
+    my $rows = $dbh->selectall_arrayref(
+        "SELECT pp.project_id, pp.value FROM projectprop pp JOIN cvterm t ON t.cvterm_id = pp.type_id AND t.name = 'validated_phenotype'
+         WHERE pp.project_id IN ($ph)", undef, @$trial_ids);
+    my %v;
+    foreach my $r (@$rows) {
+        my ($trait) = split /\|/, $r->[1] // '';
+        next if !defined $trait || $trait eq '';
+        push @{ $v{ $r->[0] } }, $trait if !grep { $_ eq $trait } @{ $v{ $r->[0] } || [] };
+    }
+    return \%v;
+}
+
 =head2 family($stock_id)
 
 Parents and progeny of a cross or a family name:

@@ -178,6 +178,23 @@ body <- vapply(seq_len(nrow(dose)), function(i) {
 writeLines(c(vcf_lines, body), paste0(out, ".calls.vcf"))
 if (all(is.na(info$chrom))) warn("The input has no chromosome or position: the VCF uses chromosome 0 and the row number; add them before loading the genotypes if you need positions (GWAS, maps by genome order).")
 
+# figures: dosage classes, call rates and the engine's own plots
+plots <- list()
+addplot <- function(x) if (!is.null(x)) plots[[length(plots) + 1]] <<- x
+addplot(pp_png(out, "dosages", "Dosage classes called", "Dosage calling", pp_plot_dosages(dose, ploidy), height = 600))
+addplot(pp_png(out, "callrate", "Call rate of markers and samples", "Dosage calling", {
+  op <- graphics::par(mfrow = c(1, 2)); on.exit(graphics::par(op))
+  graphics::hist(1 - rowMeans(is.na(dose)), breaks = 20, main = "Markers", xlab = "call rate", col = "#9cc9a8", border = "white")
+  graphics::hist(1 - colMeans(is.na(dose)), breaks = 20, main = "Samples", xlab = "call rate", col = "#9cc9a8", border = "white")
+}, height = 600))
+if (engine == "updog") {
+  for (i in seq_len(min(6, nrow(mout$snpdf)))) {
+    addplot(pp_png(out, paste0("updog_", i), sprintf("%s: read counts and called dosages (updog)", mout$snpdf$snp[i]), "Dosage calling",
+                   plot(mout, indices = i)[[1]], width = 900, height = 700))
+  }
+}
+results$plots <- plots
+
 sm <- pp_geno_summary(dose, ploidy)
 results$summary <- list(n_markers = nrow(dose), n_samples = ncol(dose), call_rate = 1 - sm$missing_rate,
                         markers_called_90 = sum(sm$marker_missing <= 0.1), samples = colnames(dose)[seq_len(min(ncol(dose), 50))],

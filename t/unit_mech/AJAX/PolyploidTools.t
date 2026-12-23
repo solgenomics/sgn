@@ -6,7 +6,10 @@
 #     updog) and reads the GT 0/0/1/1 calls as ALT dosages;
 #  3. the calls of a dosage calling run are archived (/ajax/polyploid/archive_calls)
 #     and loaded into a new project and protocol by the same loader, with GT
-#     keeping the four alleles.
+#     keeping the four alleles;
+#  4. the map of a linkage run is saved as a Breedbase genetic map with its
+#     MAPpoly file archived (/ajax/polyploid/save_map), listed, offered to
+#     QTL runs and deleted.
 # No R package is run here: the R steps are checked by R/polyploid/validate.R.
 
 use strict;
@@ -171,7 +174,81 @@ for (1 .. 60) {
 ok($calls_protocol, 'calls protocol stored');
 is_deeply($poly->sample_ploidy($calls_protocol, 50)->{gt}, { 4 => 100 }, 'loaded calls keep four alleles in GT');
 
+# ------------------------------------------------------------------ 4. a linkage map stored in Breedbase
+my $map_run = 'pp_20261223_120000_TeSt02';
+my @mk = map { "pp_test_map_mk$_" } 1 .. 12;
+write_file("$work/$map_run.map.csv", join("\n", '"group","marker","cM","chrom","genome_pos"',
+    map { my $g = $_ < 6 ? 1 : 2; qq{"$g","$mk[$_]",} . (($_ % 6) * 2.5) . qq{,"chr0$g",} . (1000 * $_) } 0 .. $#mk) . "\n");
+write_file("$work/$map_run.genoprob.rds", 'not really an rds: only archived here');
+my @progeny = map { sprintf('pp_test_progeny_%03d', $_) } 1 .. 40;
+write_file("$work/$map_run.results.json", encode_json({ workflow => 'linkage_qtl', map => { individuals => \@progeny }, files => { genoprob => "$map_run.genoprob.rds" } }));
+write_file("$work/$map_run.meta.json", encode_json({
+    run_id => $map_run, workflow => 'linkage_qtl', sp_person_id => $person_id, name => 'map test', created => '2026-12-23 12:00:00',
+    params => { workflow => 'linkage_qtl', ploidy => 4, parents => { p1 => 'UG120001', p2 => 'UG120002' },
+                inputs => { protocol_id => 1, protocol_name => 'test protocol', reference_genome => 'Mesculenta_511_v7', species => 'Manihot esculenta', progeny_source => 'dataset' } },
+}));
+
+$mech->post_ok("$base/ajax/polyploid/save_map", [ run_id => $map_run, name => 'pp test map' ], 'save the map');
+my $saved = decode_json($mech->content);
+ok($saved->{map_id}, 'map stored') or diag($mech->content);
+is($saved->{n_markers}, 12, '12 marker positions');
+is($saved->{n_groups}, 2, '2 linkage groups');
+$mech->post_ok("$base/ajax/polyploid/save_map", [ run_id => $map_run, name => 'another name' ], 'save the same run again');
+is(decode_json($mech->content)->{map_id}, $saved->{map_id}, 'a run is stored once');
+
+my ($sm) = grep { $_->{map_id} == $saved->{map_id} } @{ get_json('/ajax/polyploid/maps')->{maps} };
+ok($sm, 'the map is listed');
+is($sm->{parent1} . ' x ' . $sm->{parent2}, 'UG120001 x UG120002', 'parents linked as accessions');
+is($sm->{n_progeny}, 40, 'progeny of the map recorded');
+is($sm->{ploidy}, 4, 'ploidy recorded');
+is($sm->{can_delete}, 1, 'who saved it can delete it');
+my ($mv) = $dbh->selectrow_array("SELECT map_version_id FROM sgn.map_version WHERE map_id = ? AND current_version", undef, $saved->{map_id});
+is($dbh->selectrow_array("SELECT count(*) FROM sgn.marker_location l JOIN sgn.marker_experiment e USING (location_id) WHERE l.map_version_id = ? AND e.protocol = 'SNP'", undef, $mv), 12, 'marker positions in the map tables');
+my $brapi = get_json('/brapi/v2/maps?pageSize=100');
+ok((grep { $_->{mapName} eq 'pp test map' } @{ $brapi->{result}->{data} || [] }), 'BrAPI /maps lists the map');
+
+$mech->post_ok("$base/ajax/polyploid/check", [ params => encode_json({ workflow => 'linkage_qtl', stored_map_id => $saved->{map_id}, traits => [], qtl => { engine => 'qtlpoly' } }) ]);
+my $sc = decode_json($mech->content);
+ok(!$sc->{ok} && (grep { /dataset/ } @{ $sc->{errors} }), 'a QTL run on a stored map needs the phenotype dataset');
+
+$mech->post_ok("$base/ajax/polyploid/delete_map", [ map_id => $saved->{map_id} ], 'delete the map');
+is(decode_json($mech->content)->{deleted}, $saved->{map_id}, 'map deleted');
+ok(!$dbh->selectrow_array("SELECT map_id FROM sgn.map WHERE map_id = ?", undef, $saved->{map_id}), 'map gone from sgn.map');
+ok(!(grep { $_->{map_id} == $saved->{map_id} } @{ get_json('/ajax/polyploid/maps')->{maps} }), 'map no longer listed');
+
+# ------------------------------------------------------------------ 5. optional population check (pedigree)
+# new_test_cross: test_accession4 x test_accession5, 10 progeny. One progeny
+# gets another recorded father, one is recorded as a self.
+my ($cross) = $dbh->selectrow_array("SELECT stock_id FROM stock WHERE uniquename = 'new_test_cross'");
+my %sid = map { $_ => scalar $dbh->selectrow_array("SELECT stock_id FROM stock WHERE uniquename = ?", undef, $_) }
+    qw(new_test_crossP001 new_test_crossP002 test_accession1 test_accession4);
+my %rt = map { $_ => scalar $dbh->selectrow_array("SELECT cvterm_id FROM cvterm WHERE name = ?", undef, $_) } qw(female_parent male_parent);
+my @added;
+foreach my $r ([ $sid{new_test_crossP001}, 'female_parent', $sid{test_accession4} ], [ $sid{new_test_crossP001}, 'male_parent', $sid{test_accession1} ],
+               [ $sid{new_test_crossP002}, 'female_parent', $sid{test_accession4} ], [ $sid{new_test_crossP002}, 'male_parent', $sid{test_accession4} ]) {
+    $dbh->do("DELETE FROM stock_relationship WHERE object_id = ? AND type_id = ?", undef, $r->[0], $rt{ $r->[1] });
+    push @added, $dbh->selectrow_array("INSERT INTO stock_relationship (subject_id, object_id, type_id) VALUES (?, ?, ?) RETURNING stock_relationship_id",
+                                       undef, $r->[2], $r->[0], $rt{ $r->[1] });
+}
+my $pc = sub {
+    $mech->post_ok("$base/ajax/polyploid/check", [ params => encode_json({ workflow => 'linkage_qtl', protocol_id => $reads_protocol, ploidy => 4,
+        family_id => $cross, traits => [], population_check => { on => shift } }) ]);
+    return decode_json($mech->content);
+};
+my $off = $pc->(0);
+is($off->{facts}->{progeny}, 10, 'population check off: every progeny of the cross is used');
+ok(!$off->{facts}->{population}, 'population check off: nothing reported');
+my $on = $pc->(1);
+my %ex = map { $_->{name} => $_->{reason} } @{ $on->{facts}->{population}->{excluded} };
+is($on->{facts}->{progeny}, 8, 'population check on: 2 progeny left out');
+like($ex{new_test_crossP001} // '', qr/not P1 x P2/, 'progeny of another father left out');
+like($ex{new_test_crossP002} // '', qr/self of test_accession4/, 'self left out');
+ok(exists $on->{facts}->{population}->{cross_types}, 'cross type read');
+ok((grep { /^Population: 2 progeny are left out/ } @{ $on->{warnings} }), 'the user is told');
+$dbh->do("DELETE FROM stock_relationship WHERE stock_relationship_id = ANY(?)", undef, \@added);
+
 # ------------------------------------------------------------------ clean up
+unlink(map { "$work/$map_run.$_" } qw(map.csv genoprob.rds results.json meta.json));
 unlink("$work/$run_id.calls.vcf", "$work/$run_id.meta.json");
 foreach my $pr (grep { $_ } ($calls_protocol, $reads_protocol)) {
     $mech->get("$base/ajax/genotyping_protocol/delete/$pr");

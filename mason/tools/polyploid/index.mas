@@ -78,32 +78,64 @@ $tool => ''
       <!-- ===================== 2. data ===================== -->
       <section class="pp-step" data-step="2" style="display:none">
 
-        <!-- linkage: family -->
-        <div class="bb-card pp-wf pp-wf-linkage_qtl">
-          <h3>Biparental family</h3>
-          <p class="bb-help">A cross or a family name with its two parents recorded. Its progeny accessions are the mapping population; both parents must be genotyped in the same protocol as the progeny.</p>
-          <div class="input-group pp-search">
-            <input class="form-control" id="pp_family_q" placeholder="Type part of the cross or family name, e.g. B2721" />
-            <span class="input-group-btn"><button class="btn btn-default" id="pp_family_search"><span class="glyphicon glyphicon-search"></span> Search</button></span>
-          </div>
-          <div id="pp_family_results"></div>
-          <div id="pp_family_card"></div>
-        </div>
-
-        <!-- dataset: GWAS panel or linkage phenotypes -->
+        <!-- 1. dataset: GWAS panel, phenotypes of the family, accessions to call -->
         <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas pp-wf-dosage" id="pp_dataset_card">
-          <h3 class="pp-wf pp-wf-dosage">Accessions to call (dataset)</h3>
-          <p class="bb-help pp-wf pp-wf-dosage">Tick a dataset: the read counts of its accessions are taken from the genotyping protocol chosen above.</p>
-          <h3 class="pp-wf pp-wf-gwas">Panel and phenotypes (dataset)</h3>
-          <h3 class="pp-wf pp-wf-linkage_qtl">Phenotypes of the family (dataset, optional)</h3>
-          <p class="bb-help pp-wf pp-wf-gwas">Tick one dataset with the trials and accessions of the panel. Its accessions are the GWAS panel; its plots give the phenotypes.</p>
-          <p class="bb-help pp-wf pp-wf-linkage_qtl">To map QTL, tick the dataset with the trials where the progeny were phenotyped. Leave it empty to build the map only.</p>
+          <h3>Choose the dataset</h3>
+          <p class="bb-help pp-wf pp-wf-gwas">Tick one dataset: its accessions are the GWAS panel, its trials and traits give the phenotypes, and its genotyping protocol is chosen below.</p>
+          <p class="bb-help pp-wf pp-wf-linkage_qtl">Tick the dataset with the trials where the family was phenotyped: the families with progeny in it are listed below. Leave it empty to build the map only.</p>
+          <p class="bb-help pp-wf pp-wf-dosage">Tick a dataset: the read counts of its accessions are taken from the genotyping protocol chosen below.</p>
           <div id="pp_dataset_select"></div>
+          <div class="pp-muted">No suitable dataset? <a href="/breeders/search/?dsp=genotyping_protocols,trials|traits,accessions&amp;dsr=/tools/polyploid">Create one with the Wizard</a> (genotyping protocol, trials, traits, accessions).</div>
+          <div class="checkbox pp-wf pp-wf-linkage_qtl pp-wf-gwas"><label><input type="checkbox" id="pp_validated" /> <b>Use validated trials</b>: leave out the values marked as outliers in <a href="/tools/validatedtrials" target="_blank">Quality Control</a>, as in the other analysis tools</label></div>
           <div id="pp_dataset_info"></div>
         </div>
 
+
+        <!-- linkage: new map or a map stored in Breedbase -->
+        <div class="bb-card pp-wf pp-wf-linkage_qtl" id="pp_mapsrc_card">
+          <h3>Linkage map</h3>
+          <div class="bb-segs" id="pp_map_source">
+            <button type="button" class="bb-seg on" data-v="new">Build a new map (MAPpoly)</button>
+            <button type="button" class="bb-seg" data-v="stored">Use a map stored in Breedbase</button>
+          </div>
+          <p class="bb-help pp-map-new">The map is built from the genotypes of the family. When the run finishes, <b>Save map</b> on its results stores it in Breedbase (map viewer and BrAPI /maps) so later QTL runs can start from it.</p>
+          <div class="pp-map-stored" style="display:none">
+            <p class="bb-help">The genotypes are not read again: the QTL run starts from the stored MAPpoly result (phases and genotype probabilities), with the progeny and parents of the map. The dataset above gives the phenotypes of the progeny.</p>
+            <div id="pp_stored_maps"><span class="bb-spin"></span> Loading the stored maps...</div>
+          </div>
+        </div>
+
+        <!-- linkage: family -->
+        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-newmap">
+          <h3>Mapping population and parents</h3>
+          <div class="bb-segs" id="pp_pop_source">
+            <button type="button" class="bb-seg on" data-v="family">Cross or family in Breedbase</button>
+            <button type="button" class="bb-seg" data-v="dataset">Two parents + progeny of the dataset</button>
+          </div>
+          <p class="bb-help pp-pop-family">A cross or a family name: its progeny accessions are the mapping population and its parents come from the pedigree; replace them below if the genotyped parent has another name.</p>
+          <p class="bb-help pp-pop-dataset" style="display:none">Type the two parental varieties: the other accessions of the dataset chosen above are the progeny. Use it when the family is not recorded as a cross.</p>
+          <div class="pp-pop-family"><div class="input-group pp-search">
+            <input class="form-control" id="pp_family_q" placeholder="Type part of the cross or family name, e.g. B2721" />
+            <span class="input-group-btn"><button class="btn btn-default" id="pp_family_search"><span class="glyphicon glyphicon-search"></span> Search</button></span>
+          </div>
+          <div id="pp_family_from_dataset"></div>
+          <div id="pp_family_results"></div>
+          <div id="pp_family_card"></div></div>
+          <div class="form-inline pp-form-row pp-parents">
+            <label>Parent 1 (P1, female) <input class="form-control pp-parent" id="pp_p1" list="pp_acc_list" placeholder="accession name" autocomplete="off" /></label>
+            <label>Parent 2 (P2, male) <input class="form-control pp-parent" id="pp_p2" list="pp_acc_list" placeholder="accession name" autocomplete="off" /></label>
+            <datalist id="pp_acc_list"></datalist>
+          </div>
+          <div class="pp-muted">Both parents must be genotyped in the same protocol as the progeny: MAPpoly phases the map from the parental dosages.</div>
+          <div class="checkbox"><label><input type="checkbox" id="pp_popcheck" /> <b>Check the mapping population</b> (optional)</label></div>
+          <div class="pp-popcheck-opts" style="display:none">
+            <p class="bb-help">MAPpoly and the QTL tools assume an F1 full-sib family of two outcrossing parents. Before the job: the cross type recorded in Breedbase (self, open pollination, polycross, bulk or doubled haploids are reported) and the progeny whose recorded parents are not P1 &times; P2 are left out. In the job: each progeny is tested against the parental dosages (a parent of dosage <i>d</i> passes only some numbers of copies); progeny with too many incompatible markers are removed, and told apart as a self of a parent or another cross.</p>
+            <div class="form-inline pp-form-row"><label>Remove progeny with more than <input class="form-control pp-num" id="pp_pop_max" value="5" size="4" /> % incompatible markers</label></div>
+          </div>
+        </div>
+
         <!-- genotyping protocol -->
-        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas">
+        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas pp-newmap">
           <h3>Genotyping protocol and ploidy</h3>
           <p class="bb-help">The protocol must hold dosage calls: every allele in GT (e.g. <code>0/0/1/1</code> for a tetraploid). Diploid-style calls of a polyploid are refused before the job starts.</p>
           <div class="form-inline pp-form-row">
@@ -182,7 +214,7 @@ $tool => ''
 
       <!-- ===================== 3. settings ===================== -->
       <section class="pp-step" data-step="3" style="display:none">
-        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas">
+        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas pp-newmap">
           <h3>Marker and sample filters</h3>
           <div class="form-inline pp-form-row">
             <label>Max. missing per marker <input class="form-control pp-num" id="pp_f_marker_missing" value="0.2" /></label>
@@ -198,7 +230,7 @@ $tool => ''
           </div>
         </div>
 
-        <div class="bb-card pp-wf pp-wf-linkage_qtl">
+        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-newmap">
           <h3>Linkage map (MAPpoly)</h3>
           <div class="bb-options">
             <label class="bb-option on"><input type="radio" name="pp_grouping" value="chromosome" checked />
@@ -230,13 +262,54 @@ $tool => ''
               <span class="bb-option-title">Map only</span>
               <span class="bb-option-text">Build the map and keep the genotype probabilities; QTL later.</span></label>
           </div>
-          <div class="form-inline pp-form-row pp-qtl-qtlpoly">
-            <label>Window (cM) <input class="form-control pp-num" id="pp_q_w" value="15" /></label>
-            <label>Forward significance <input class="form-control pp-num" id="pp_q_fwd" value="0.01" /></label>
-            <label>Backward significance <input class="form-control pp-num" id="pp_q_bwd" value="0.0001" /></label>
+          <div class="pp-qtl-qtlpoly">
+            <label class="pp-label">Multiple-QTL search (QTLpoly)</label>
+            <div class="bb-options" id="pp_q_strategy">
+              <label class="bb-option on"><input type="radio" name="pp_q_strategy" value="remim" checked />
+                <span class="bb-option-title">REMIM: automatic</span>
+                <span class="bb-option-text">Forward search, backward elimination and QTL profiling in one call (<code>remim</code>), as in the QTLpoly tutorials.</span></label>
+              <label class="bb-option"><input type="radio" name="pp_q_strategy" value="stepwise" />
+                <span class="bb-option-title">Step by step</span>
+                <span class="bb-option-text">Null model, then forward search (<code>search_qtl</code>), optional QTL optimization (<code>optimize_qtl</code>) and profiling (<code>profile_qtl</code>), each with its own settings.</span></label>
+            </div>
+            <div class="row pp-q-grid">
+              <div class="col-sm-6"><div class="pp-q-box"><h4>Thresholds</h4>
+                <div class="bb-segs" id="pp_q_threshold"><button type="button" class="bb-seg on" data-v="pvalue">Pointwise p-value</button><button type="button" class="bb-seg" data-v="permutation">Genome-wide (permutations)</button></div>
+                <div class="form-inline pp-form-row pp-q-perm" style="display:none"><label>Simulations <input class="form-control pp-num" id="pp_q_nsim" value="1000" /></label></div>
+                <p class="pp-muted pp-q-thr-help">p-values of the score statistic at each position (QTLpoly defaults: forward 0.01, backward 0.0001).</p>
+              </div></div>
+              <div class="col-sm-6"><div class="pp-q-box"><h4>Forward search</h4>
+                <div class="form-inline pp-form-row">
+                  <label>Significance <input class="form-control pp-num" id="pp_q_fwd" value="0.01" /></label>
+                  <label>Window (cM) <input class="form-control pp-num" id="pp_q_w" value="15" /></label>
+                  <label>Rounds <select class="form-control" id="pp_q_rounds"><option value="0" selected>until no new QTL</option><option>1</option><option>2</option><option>3</option><option>5</option></select></label>
+                </div>
+                <p class="pp-muted">Adds the best position above the threshold, outside the window of the QTL already in the model, round after round.</p>
+              </div></div>
+              <div class="col-sm-6"><div class="pp-q-box"><h4>Backward search and QTL optimization</h4>
+                <div class="checkbox pp-q-step"><label><input type="checkbox" id="pp_q_optimize" checked /> Optimize the QTL (step by step only; REMIM always does it)</label></div>
+                <div class="form-inline pp-form-row"><label>Backward significance <input class="form-control pp-num" id="pp_q_bwd" value="0.0001" /></label></div>
+                <p class="pp-muted">Each QTL is tested given the others: those below the threshold are dropped, the others move to their best position.</p>
+              </div></div>
+              <div class="col-sm-6"><div class="pp-q-box"><h4>Profiling and final model</h4>
+                <div class="form-inline pp-form-row">
+                  <label>Support interval (LOP drop) <input class="form-control pp-num" id="pp_q_dsint" value="1.5" /></label>
+                  <label>Probabilities <select class="form-control" id="pp_q_probs"><option value="joint" selected>joint</option><option value="marginal">marginal</option></select></label>
+                </div>
+                <div class="form-inline pp-form-row">
+                  <label><input type="checkbox" id="pp_q_polysearch" /> Polygenic effect during the search</label>
+                  <label>Polygenes in the final model <select class="form-control" id="pp_q_polygenes"><option value="none" selected>none</option><option value="most">most</option><option value="all">all</option></select></label>
+                </div>
+                <p class="pp-muted">The final model (<code>fit_model</code>) estimates the variance and heritability of each QTL; the allele effects of the homologs come from <code>qtl_effects</code>.</p>
+              </div></div>
+            </div>
           </div>
-          <div class="form-inline pp-form-row pp-qtl-polyqtlR" style="display:none">
-            <label>Permutations <input class="form-control pp-num" id="pp_q_perm" value="100" /></label>
+          <div class="pp-qtl-polyqtlR" style="display:none">
+            <div class="form-inline pp-form-row">
+              <label>Permutations <input class="form-control pp-num" id="pp_q_perm" value="100" /></label>
+              <label>Significance <input class="form-control pp-num" id="pp_q_alpha" value="0.05" /></label>
+              <label><input type="checkbox" id="pp_q_cofactors" /> Multiple QTL with cofactors (<code>check_cofactors</code>)</label>
+            </div>
           </div>
         </div>
 
@@ -374,6 +447,15 @@ $tool => ''
 .pp-diag td.fail { color: #b91c1c; font-weight: 600; }
 .pp-hint { border-left: 4px solid #b45309; background: #fffbeb; padding: 8px 12px; border-radius: 6px; margin: 8px 0; }
 .pp-plot { width: 100%; overflow-x: auto; }
+.pp-plot-wrap { position: relative; }
+.pp-plot-wrap .pp-svg { position: absolute; right: 0; top: 0; z-index: 2; }
+.pp-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; margin-bottom: 12px; }
+.pp-gallery figure { margin: 0; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; background: #fff; }
+.pp-gallery img { width: 100%; height: auto; display: block; }
+.pp-gallery figcaption { font-size: 12px; color: #4b5563; margin-top: 6px; }
+.pp-q-grid { margin-top: 10px; }
+.pp-q-box { border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; min-height: 150px; }
+.pp-q-box h4 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
 .pp-plot svg text { font-size: 10px; fill: #4b5563; }
 .pp-files a { margin-right: 10px; }
 .pp-run-row { cursor: pointer; }

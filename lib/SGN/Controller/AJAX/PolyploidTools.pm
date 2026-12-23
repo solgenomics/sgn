@@ -75,6 +75,8 @@ use POSIX qw | strftime |;
 use CXGN::Dataset;
 use CXGN::Job;
 use CXGN::Polyploid;
+use CXGN::Polyploid::LinkageMap;
+use Text::CSV;
 use CXGN::UploadFile;
 use CXGN::Trial::Search;
 use CXGN::BreedersToolbox::Projects;
@@ -243,11 +245,14 @@ sub _dataset_info {
     my $ploidy = $poly->ploidy_of([ map { $_->[0] } @$acc ]);
     my %pcount;
     $pcount{$_}++ for values %$ploidy;
+    my $trials = $ds->retrieve_trials() || [];
+    my $validated = $poly->validated_traits([ map { $_->[0] } @$trials ]);
     return {
         dataset_id => $id + 0,
         name => $ds->name(),
         n_accessions => scalar(@$acc),
-        trials => [ map { { id => $_->[0], name => $_->[1] } } @{ $ds->retrieve_trials() || [] } ],
+        trials => [ map { { id => $_->[0], name => $_->[1], validated_traits => $validated->{ $_->[0] } || [] } } @$trials ],
+        families => $poly->families_of_accessions([ map { $_->[0] } @$acc ]),
         traits => [ map { { id => $_->[0], name => $_->[1], source => $sources->{$_->[1]} } } @$traits ],
         protocols => [ map { { id => $_->[0], name => $_->[1] } } @{ $ds->retrieve_genotyping_protocols() || [] } ],
         accession_ploidy => \%pcount,
@@ -257,8 +262,11 @@ sub _dataset_info {
 # plot level phenotypes of a dataset: accession, trial, then the traits;
 # returns the accessions ({stock_id => name}) that have a value
 sub _write_phenotypes {
-    my ($c, $schema, $dataset_id, $traits, $file) = @_;
-    my $ds = CXGN::Dataset->new({ people_schema => _people_schema($c), schema => $schema, sp_dataset_id => $dataset_id });
+    my ($c, $schema, $dataset_id, $traits, $file, $validated) = @_;
+    # validated trials: values marked as outliers (Quality Control, dataset
+    # outliers) are left out, as "Use validated trials" in the other tools
+    my $ds = CXGN::Dataset->new({ people_schema => _people_schema($c), schema => $schema, sp_dataset_id => $dataset_id,
+                                  exclude_dataset_outliers => $validated ? 1 : 0, exclude_phenotype_outlier => $validated ? 1 : 0 });
     my $rows = $ds->retrieve_phenotypes();
     die "the dataset has no phenotypes\n" if !$rows || @$rows < 2;
     my @h = @{ $rows->[0] };
@@ -310,6 +318,7 @@ sub _check {
     my $poly = CXGN::Polyploid->new({ schema => $schema });
     my (@errors, @warnings, %facts, @samples);
     my $wf = $p->{workflow} // '';
+    return _check_stored_map($c, $p) if $wf eq 'linkage_qtl' && $p->{stored_map_id};
     my $versions = package_versions($c);
 
     push @errors, 'Choose a workflow.' if $wf ne 'linkage_qtl' && $wf ne 'gwas';
@@ -352,24 +361,94 @@ sub _check {
         $facts{dataset_accessions} = scalar(keys %pheno_acc);
     }
     if ($wf eq 'linkage_qtl') {
-        my $fam = $p->{family_id} && $p->{family_id} =~ /^\d+$/ ? $poly->family($p->{family_id}) : undef;
-        return { ok => 0, errors => ['Choose a biparental family (a cross or a family name).'], warnings => [], facts => {} } if !$fam;
-        $facts{family} = $fam->{name};
-        if (!$fam->{female} || !$fam->{male}) {
-            push @errors, 'The family needs both parents recorded in Breedbase (female and male parent).';
-        } elsif ($fam->{female}->{stock_id} == $fam->{male}->{stock_id}) {
+        # mapping population: a cross / family name (parents from the pedigree,
+        # which can be replaced), or two parents chosen by name with the
+        # accessions of the dataset as progeny
+        my $source = ($p->{progeny_source} // '') eq 'dataset' ? 'dataset' : 'family';
+        my $fam = $source eq 'family' && $p->{family_id} && $p->{family_id} =~ /^\d+$/ ? $poly->family($p->{family_id}) : undef;
+        if ($source eq 'family' && !$fam) {
+            return { ok => 0, errors => ['Choose a biparental family (a cross or a family name), or give the two parents and use the accessions of the dataset as progeny.'], warnings => [], facts => {} };
+        }
+        if ($source eq 'dataset' && !$p->{dataset_id}) {
+            return { ok => 0, errors => ['Choose the dataset whose accessions are the progeny.'], warnings => [], facts => {} };
+        }
+        my %par = (P1 => $fam ? $fam->{female} : undef, P2 => $fam ? $fam->{male} : undef);
+        foreach my $k (qw(P1 P2)) {
+            my $name = ($p->{parents} || {})->{lc $k} // '';
+            $name =~ s/^\s+|\s+$//g;
+            next if $name eq '';
+            my $acc = $poly->accession_by_name($name);
+            if (!$acc) { push @errors, "Parent $k: no accession named '$name' in the database."; next; }
+            push @warnings, "Parent $k: $acc->{name} is used instead of $par{$k}->{name} recorded in the pedigree." if $par{$k} && $par{$k}->{stock_id} != $acc->{stock_id};
+            $par{$k} = $acc;
+        }
+        $facts{family} = $fam ? $fam->{name} : undef;
+        my @progeny = $fam ? @{ $fam->{progeny} }
+                           : map { { stock_id => $_, name => $pheno_acc{$_} } } sort { $pheno_acc{$a} cmp $pheno_acc{$b} } keys %pheno_acc;
+        if (!$par{P1} || !$par{P2}) {
+            push @errors, $fam ? 'The family has no ' . join(' and ', map { $_ eq 'P1' ? 'female parent (P1)' : 'male parent (P2)' } grep { !$par{$_} } qw(P1 P2))
+                                 . ' recorded: give the parent accession(s) by name.'
+                               : 'Give both parent accessions.';
+        } elsif ($par{P1}->{stock_id} == $par{P2}->{stock_id}) {
             push @errors, 'Both parents are the same accession (a selfed family): MAPpoly needs a full-sib family of two different parents.';
         } else {
-            push @samples, { stock_id => $fam->{female}->{stock_id}, name => $fam->{female}->{name}, role => 'P1' };
-            push @samples, { stock_id => $fam->{male}->{stock_id}, name => $fam->{male}->{name}, role => 'P2' };
+            push @samples, { stock_id => $par{P1}->{stock_id}, name => $par{P1}->{name}, role => 'P1' };
+            push @samples, { stock_id => $par{P2}->{stock_id}, name => $par{P2}->{name}, role => 'P2' };
+            # the parents are never progeny of themselves
+            @progeny = grep { $_->{stock_id} != $par{P1}->{stock_id} && $_->{stock_id} != $par{P2}->{stock_id} } @progeny;
         }
-        push @samples, map { { %$_, role => 'progeny' } } @{ $fam->{progeny} };
-        $facts{progeny} = scalar(@{ $fam->{progeny} });
-        if ($fam->{ploidy} && $ploidy && $fam->{ploidy} != $ploidy) {
-            push @warnings, "The parents are recorded as ploidy $fam->{ploidy} in Breedbase, not $ploidy.";
+        # optional: is this an F1 full-sib family of P1 x P2? (MAPpoly, QTLpoly
+        # and polyqtlR assume it). Pedigree here; genotypes in the job.
+        if ($p->{population_check} && $p->{population_check}->{on} && $par{P1} && $par{P2}) {
+            my %pop = (checked => JSON::true);
+            if ($fam) {
+                my $types = $poly->cross_types($fam->{stock_id});
+                $pop{cross_types} = $types;
+                my %why = (
+                    self => 'a self (S1) has one parent', bulk_self => 'bulk selfs have one parent',
+                    open => 'the pollen parent of open pollination is unknown', bulk_open => 'the pollen parent of open pollination is unknown',
+                    polycross => 'the pollen parent of a polycross is unknown', bulk => 'a bulk mixes several crosses',
+                    doubled_haploid => 'doubled haploids are not an F1 family',
+                );
+                my @bad = grep { $why{$_} } sort keys %$types;
+                push @warnings, "Population: $fam->{name} has crosses of type " . join(', ', map { "$_ ($types->{$_}: $why{$_})" } @bad)
+                    . '. MAPpoly and the QTL tools assume an F1 full-sib family of two outcrossing parents; the map may be wrong.' if @bad;
+                push @warnings, "Population: no cross type is recorded for $fam->{name}; check it is an F1 of the two parents." if !%$types || (keys(%$types) == 1 && $types->{unknown});
+            }
+            # progeny whose recorded parents are not P1 x P2 (another cross, a
+            # later generation, a self) are left out
+            my %pp = map { $_ => 1 } ($par{P1}->{stock_id}, $par{P2}->{stock_id});
+            my $ped = $poly->pedigree_of([ map { $_->{stock_id} } @progeny ]);
+            my (@keep, @out);
+            foreach my $pr (@progeny) {
+                my $d = $ped->{ $pr->{stock_id} };
+                my @rec = grep { $_ } ($d->{female}, $d->{male});
+                my $reason;
+                if (@rec == 2 && $rec[0]->{stock_id} == $rec[1]->{stock_id}) {
+                    $reason = "self of $rec[0]->{name}";
+                } elsif (my @other = grep { !$pp{ $_->{stock_id} } } @rec) {
+                    $reason = 'recorded parent(s) ' . join(' x ', map { $_->{name} } @rec) . ' are not P1 x P2';
+                }
+                if ($reason) { push @out, { name => $pr->{name}, reason => $reason }; } else { push @keep, $pr; }
+            }
+            $pop{n_with_pedigree} = scalar(grep { $ped->{ $_->{stock_id} } } @progeny);
+            $pop{excluded} = \@out;
+            if (@out) {
+                push @warnings, 'Population: ' . scalar(@out) . ' progeny are left out because their pedigree is not P1 x P2 (e.g. '
+                    . join('; ', map { "$_->{name}: $_->{reason}" } @out[0 .. ($#out < 2 ? $#out : 2)]) . ').';
+                @progeny = @keep;
+            }
+            $facts{population} = \%pop;
         }
-        if ($p->{dataset_id}) {
-            my $n = grep { exists $pheno_acc{$_->{stock_id}} } @{ $fam->{progeny} };
+        push @samples, map { { %$_, role => 'progeny' } } @progeny;
+        $facts{progeny} = scalar(@progeny);
+        $facts{parents} = { p1 => $par{P1} ? $par{P1}->{name} : undef, p2 => $par{P2} ? $par{P2}->{name} : undef };
+        my $fam_ploidy = $fam ? $fam->{ploidy} : undef;
+        if ($fam_ploidy && $ploidy && $fam_ploidy != $ploidy) {
+            push @warnings, "The parents are recorded as ploidy $fam_ploidy in Breedbase, not $ploidy.";
+        }
+        if ($p->{dataset_id} && $fam) {
+            my $n = grep { exists $pheno_acc{$_->{stock_id}} } @progeny;
             $facts{progeny_in_dataset} = $n;
             push @warnings, "Only $n progeny of the family are in the phenotype dataset." if $n < 30;
         }
@@ -450,7 +529,81 @@ sub _check {
     }
     push @warnings, 'The protocol has no reference assembly recorded: candidate genes cannot be looked up.' if !$proto->{reference_genome};
 
+    _validated_facts($c, $schema, $poly, $p, \@traits, \@warnings, \%facts);
+
     return { ok => @errors ? 0 : 1, errors => \@errors, warnings => \@warnings, facts => \%facts, samples => \@samples };
+}
+
+# trials validated in Quality Control for the selected traits
+sub _validated_facts {
+    my ($c, $schema, $poly, $p, $traits, $warnings, $facts) = @_;
+    my @traits = @$traits;
+    if ($p->{dataset_id} && @traits) {
+        my $ds = CXGN::Dataset->new({ people_schema => _people_schema($c), schema => $schema, sp_dataset_id => $p->{dataset_id} });
+        my $trials = $ds->retrieve_trials() || [];
+        my $val = $poly->validated_traits([ map { $_->[0] } @$trials ]);
+        my @not;
+        foreach my $t (@traits) {
+            my $short = $t =~ s/\|.*$//r;
+            my @miss = map { $_->[1] } grep { my $tid = $_->[0]; !grep { $_ eq $short } @{ $val->{$tid} || [] } } @$trials;
+            push @not, "$short (" . join(', ', @miss) . ')' if @miss;
+        }
+        $facts->{validated} = $p->{validated} ? 1 : 0;
+        $facts->{trials_not_validated} = \@not;
+        if ($p->{validated}) {
+            push @$warnings, 'Not validated in Quality Control: ' . join('; ', @not) . '. Outliers marked there (if any) are still left out.' if @not;
+        } elsif (grep { @$_ } values %$val) {
+            push @$warnings, 'Some trials of the dataset were validated in Quality Control: tick "Use validated trials" to leave out the outliers marked there.';
+        }
+    }
+
+}
+
+# QTL on a map stored in Breedbase: no genotypes are read, the progeny and
+# parents are those of the map
+sub _check_stored_map {
+    my ($c, $p) = @_;
+    my $schema = _schema($c);
+    my $poly = CXGN::Polyploid->new({ schema => $schema });
+    my (@errors, @warnings, %facts, @samples);
+    my $versions = package_versions($c);
+    my $map = CXGN::Polyploid::LinkageMap->new({ schema => $schema, archive_path => $c->config->{archive_path} })->get($p->{stored_map_id});
+    return { ok => 0, errors => ['The stored map was not found (it may have been deleted).'], warnings => [], facts => {} } if !$map;
+    my $info = $map->{info} || {};
+    $facts{stored_map} = { map_id => $map->{map_id}, name => $map->{name}, n_markers => $map->{n_markers}, n_groups => $map->{n_groups} };
+    push @errors, 'The MAPpoly file of this map is missing on the server; save the map again from its run.' if !-e $map->{path};
+    my $engine = $p->{qtl}->{engine} // 'qtlpoly';
+    push @errors, 'QTLpoly is not installed on this server; choose polyqtlR.' if $engine eq 'qtlpoly' && !$versions->{qtlpoly};
+    push @errors, 'polyqtlR is not installed on this server; choose QTLpoly.' if $engine eq 'polyqtlR' && !$versions->{polyqtlR};
+    push @errors, 'QTLpoly needs at least two linkage groups; this map has one: use polyqtlR.' if $engine eq 'qtlpoly' && $map->{n_groups} < 2;
+    my @traits = @{ $p->{traits} || [] };
+    push @errors, 'Choose the dataset with the phenotypes of the progeny.' if !$p->{dataset_id};
+    push @errors, 'Choose at least one trait: a stored map is used to map QTL.' if !@traits;
+    return { ok => 0, errors => \@errors, warnings => \@warnings, facts => \%facts } if @errors;
+
+    my $ploidy = $info->{ploidy};
+    $facts{ploidy} = $ploidy;
+    push @warnings, "The stored map has ploidy $ploidy: it is used instead of $p->{ploidy}." if $p->{ploidy} && $ploidy && $p->{ploidy} != $ploidy;
+    my $ds = CXGN::Dataset->new({ people_schema => _people_schema($c), schema => $schema, sp_dataset_id => $p->{dataset_id} });
+    my %in_ds = map { $_->[1] => $_->[0] } @{ $ds->retrieve_accessions() || [] };
+    my @progeny = @{ $info->{progeny} || [] };
+    my $n = grep { exists $in_ds{$_} } @progeny;
+    $facts{progeny} = scalar(@progeny);
+    $facts{progeny_in_dataset} = $n;
+    $facts{family} = $map->{population};
+    $map->{parent1} //= ($info->{parents} || {})->{p1};
+    $map->{parent2} //= ($info->{parents} || {})->{p2};
+    $facts{parents} = { p1 => $map->{parent1}, p2 => $map->{parent2} };
+    push @errors, "Only $n of the $facts{progeny} progeny of the map are in the phenotype dataset; QTL mapping needs at least 30." if $n < 30;
+    push @warnings, ($facts{progeny} - $n) . " progeny of the map are not in the phenotype dataset; their phenotypes are missing." if $n >= 30 && $n < @progeny;
+    push @samples, { stock_id => $map->{parent1_stock_id}, name => $map->{parent1}, role => 'P1' },
+                   { stock_id => $map->{parent2_stock_id}, name => $map->{parent2}, role => 'P2' },
+                   map { { stock_id => $in_ds{$_}, name => $_, role => 'progeny' } } @progeny;
+    $facts{$_} = $info->{$_} for qw(reference_genome species protocol_id);
+    $facts{protocol} = $info->{protocol_name};
+    push @warnings, 'The map has no reference assembly recorded: candidate genes cannot be looked up.' if !$info->{reference_genome};
+    _validated_facts($c, $schema, $poly, $p, \@traits, \@warnings, \%facts);
+    return { ok => @errors ? 0 : 1, errors => \@errors, warnings => \@warnings, facts => \%facts, samples => \@samples, stored_map => $map };
 }
 
 # ---------------------------------------------------------------------------
@@ -481,6 +634,8 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
     my $run_id = _new_run_id();
     my $base = "$dir/$run_id";
     my $wf = $p->{workflow};
+    my $stored = $chk->{stored_map};
+    $p->{ploidy} = $stored->{info}->{ploidy} if $stored;
 
     # samples (stock id, name) for the genotype step
     write_file("$base.samples.txt", join('', map { "$_->{stock_id}\t$_->{name}\n" } @{ $chk->{samples} }));
@@ -490,11 +645,12 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
     my $has_pheno = 0;
     if ($p->{dataset_id} && @traits) {
         my $err;
-        try { _write_phenotypes($c, $schema, $p->{dataset_id}, \@traits, "$base.pheno.txt"); $has_pheno = 1; } catch { $err = $_; };
+        try { _write_phenotypes($c, $schema, $p->{dataset_id}, \@traits, "$base.pheno.txt", $p->{validated}); $has_pheno = 1; } catch { $err = $_; };
         if ($err) { $c->stash->{rest} = { error => "The phenotypes could not be read: $err" }; return; }
     }
 
-    my $fam = $wf eq 'linkage_qtl' ? CXGN::Polyploid->new({ schema => $schema })->family($p->{family_id}) : undef;
+    my $fam = $wf eq 'linkage_qtl' && ($p->{progeny_source} // '') ne 'dataset' && ($p->{family_id} // '') =~ /^\d+$/
+        ? CXGN::Polyploid->new({ schema => $schema })->family($p->{family_id}) : undef;
     my $ds_name = $p->{dataset_id} ? try { CXGN::Dataset->new({ people_schema => _people_schema($c), schema => $schema, sp_dataset_id => $p->{dataset_id} })->name() } : undef;
     # 0 = cores available minus 2, decided on the node that runs the job
     my $ncpus = $c->config->{polyploid_ncpus} || 0;
@@ -513,7 +669,8 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
         ncpus => $ncpus + 0,
         inputs => {
             dataset_id => $p->{dataset_id}, dataset_name => $ds_name,
-            protocol_id => $p->{protocol_id} + 0, protocol_name => $chk->{facts}->{protocol},
+            validated_trials => $p->{validated} ? JSON::true : JSON::false,
+            protocol_id => ($stored ? $stored->{info}->{protocol_id} : $p->{protocol_id}) // 0, protocol_name => $chk->{facts}->{protocol},
             reference_genome => $chk->{facts}->{reference_genome},
             species => $chk->{facts}->{species},
             family_id => $fam ? $fam->{stock_id} : undef, family_name => $fam ? $fam->{name} : undef,
@@ -521,8 +678,23 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
         },
     );
     if ($wf eq 'linkage_qtl') {
-        $params{parents} = { p1 => $fam->{female}->{name}, p2 => $fam->{male}->{name} };
-        $params{progeny} = [ map { $_->{name} } @{ $fam->{progeny} } ];
+        my %role;
+        push @{ $role{ $_->{role} } }, $_->{name} for @{ $chk->{samples} };
+        $params{parents} = { p1 => $role{P1}->[0], p2 => $role{P2}->[0] };
+        $params{progeny} = $role{progeny} || [];
+        $params{inputs}->{progeny_source} = ($p->{progeny_source} // '') eq 'dataset' ? 'dataset' : 'family';
+        my $pc = $p->{population_check} || {};
+        $params{population_check} = {
+            on => (!$stored && $pc->{on}) ? JSON::true : JSON::false,
+            max_incompatible => _num($pc->{max_incompatible}, 0.05),
+            pedigree => $chk->{facts}->{population},
+        };
+        if ($stored) {
+            $params{inputs}->{progeny_source} = 'stored_map';
+            $params{inputs}->{family_name} = $stored->{population};
+            $params{stored_map} = { map_id => $stored->{map_id} + 0, name => $stored->{name}, date => $stored->{date},
+                                    n_markers => $stored->{n_markers}, n_groups => $stored->{n_groups} };
+        }
         my $m = $p->{map} || {};
         $params{map} = {
             grouping => ($m->{grouping} // '') eq 'rf' ? 'rf' : 'chromosome',
@@ -535,8 +707,20 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
         my $q = $p->{qtl} || {};
         $params{qtl} = {
             engine => $has_pheno ? ((($q->{engine} // '') =~ /^(qtlpoly|polyqtlR)$/) ? $q->{engine} : 'qtlpoly') : 'none',
+            # QTLpoly
+            strategy => ($q->{strategy} // '') eq 'stepwise' ? 'stepwise' : 'remim',
             w_size => _num($q->{w_size}, 15), sig_fwd => _num($q->{sig_fwd}, 0.01), sig_bwd => _num($q->{sig_bwd}, 1e-4),
-            d_sint => _num($q->{d_sint}, 1.5), perm => int(_num($q->{perm}, 100)),
+            n_rounds => ($q->{n_rounds} // '') =~ /^\d+$/ && $q->{n_rounds} > 0 ? $q->{n_rounds} + 0 : 0,    # 0 = until no new QTL
+            optimize => ($q->{optimize} // 1) ? JSON::true : JSON::false,
+            polygenes_search => $q->{polygenes_search} ? JSON::true : JSON::false,
+            threshold => ($q->{threshold} // '') eq 'permutation' ? 'permutation' : 'pvalue',
+            n_sim => int(_num($q->{n_sim}, 1000)),
+            polygenes => (($q->{polygenes} // '') =~ /^(none|most|all)$/) ? $q->{polygenes} : 'none',
+            probs => ($q->{probs} // '') eq 'marginal' ? 'marginal' : 'joint',
+            d_sint => _num($q->{d_sint}, 1.5),
+            # polyqtlR
+            perm => int(_num($q->{perm}, 100)), alpha => _num($q->{alpha}, 0.05),
+            cofactors => $q->{cofactors} ? JSON::true : JSON::false,
         };
     } else {
         my $g = $p->{gwas} || {};
@@ -553,13 +737,16 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
     }
     write_file("$base.params.json", { binmode => ':raw' }, _json()->encode(\%params));
 
-    # database connection for the genotype step: read once, then deleted
-    my $dbconf = _write_dbconf($c, $base);
-
     my $basepath = $c->config->{basepath};
     my $script = $wf eq 'gwas' ? 'gwas.R' : 'linkage_qtl.R';
     my $log = _shell_quote("$base.log");
-    my $cmd = '( perl -I' . _shell_quote("$basepath/lib") . ' ' . _shell_quote("$basepath/bin/polyploid_genotypes.pl")
+    # database connection for the genotype step: read once, then deleted
+    my $dbconf = $stored ? undef : _write_dbconf($c, $base);
+    my $cmd = $stored
+        ? '( Rscript ' . _shell_quote("$basepath/R/polyploid/linkage_qtl.R") . ' --stored_map=' . _shell_quote($stored->{path})
+          . ' --pheno=' . _shell_quote("$base.pheno.txt") . ' --params=' . _shell_quote("$base.params.json")
+          . ' --out=' . _shell_quote($base) . " ) > $log 2>&1; echo \$? > " . _shell_quote("$base.exit")
+        : '( perl -I' . _shell_quote("$basepath/lib") . ' ' . _shell_quote("$basepath/bin/polyploid_genotypes.pl")
         . ' --conf=' . _shell_quote($dbconf) . " --protocol=$params{inputs}->{protocol_id} --samples=" . _shell_quote("$base.samples.txt")
         . " --ploidy=$params{ploidy} --out=" . _shell_quote("$base.geno.txt") . ' --report=' . _shell_quote("$base.report.json")
         . ' && Rscript ' . _shell_quote("$basepath/R/polyploid/$script") . ' --geno=' . _shell_quote("$base.geno.txt")
@@ -567,15 +754,15 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
         . ' --params=' . _shell_quote("$base.params.json") . ' --report=' . _shell_quote("$base.report.json")
         . ' --out=' . _shell_quote($base) . " ) > $log 2>&1; echo \$? > " . _shell_quote("$base.exit");
 
-    my $label = $wf eq 'gwas' ? 'GWAS' : 'Linkage map' . ($params{qtl}->{engine} ne 'none' ? ' and QTL' : '');
-    my $name = "Polyploid $label: " . ($fam ? $fam->{name} : $ds_name // "dataset $p->{dataset_id}");
+    my $label = $wf eq 'gwas' ? 'GWAS' : $stored ? "QTL on map $stored->{name}" : 'Linkage map' . ($params{qtl}->{engine} ne 'none' ? ' and QTL' : '');
+    my $name = $stored ? "Polyploid $label" . ($ds_name ? ": $ds_name" : '') : "Polyploid $label: " . ($fam ? $fam->{name} : $wf eq 'linkage_qtl' ? "$params{parents}->{p1} x $params{parents}->{p2}" : $ds_name // "dataset $p->{dataset_id}");
     my $meta = {
         run_id => $run_id, workflow => $wf, name => $name, sp_person_id => _person_id($c),
         created => strftime('%Y-%m-%d %H:%M:%S', localtime), params => \%params,
     };
     my $err = _submit($c, $run_id, $cmd, $name, $meta);
     if ($err) {
-        unlink($dbconf);    # never leave the connection file of a run that did not start
+        unlink($dbconf) if $dbconf;    # never leave the connection file of a run that did not start
         $c->stash->{rest} = { error => $err };
         return;
     }
@@ -828,7 +1015,7 @@ sub _archive {
     try {
         make_path($to);
         opendir(my $D, $dir) or die "cannot read $dir";
-        foreach my $f (grep { /^\Q$run_id\E\.(meta\.json|params\.json|manifest\.json|results\.json|report\.json|log|exit|archived|\w+\.csv|calls\.vcf|genoprob\.rds)$/ } readdir($D)) {
+        foreach my $f (grep { /^\Q$run_id\E\.(meta\.json|params\.json|manifest\.json|results\.json|report\.json|log|exit|archived|\w+\.csv|plot_\w+\.png|calls\.vcf|genoprob\.rds)$/ } readdir($D)) {
             copy("$dir/$f", "$to/$f");
         }
         closedir($D);
@@ -888,15 +1075,17 @@ sub file : Path('/ajax/polyploid/file') Args(0) {
     my $run_id = $c->req->param('run_id');
     my $name = $c->req->param('name') // '';
     my ($meta, $dir) = _run($c, $run_id);
-    if (!$meta || $name !~ /^(\w+\.csv|calls\.vcf|manifest\.json|results\.json|params\.json|log|genoprob\.rds)$/) {
+    if (!$meta || $name !~ /^(\w+\.csv|plot_\w+\.png|calls\.vcf|manifest\.json|results\.json|params\.json|log|genoprob\.rds)$/) {
         $c->stash->{rest} = { error => 'File not found.' };
         return;
     }
     my $f = "$dir/$run_id.$name";
     if (!-e $f) { $c->stash->{rest} = { error => 'File not found.' }; return; }
-    my $type = $name =~ /\.csv$/ ? 'text/csv' : $name =~ /\.vcf$/ ? 'text/plain' : $name =~ /\.json$/ ? 'application/json' : $name =~ /\.rds$/ ? 'application/octet-stream' : 'text/plain';
+    my $type = $name =~ /\.csv$/ ? 'text/csv' : $name =~ /\.png$/ ? 'image/png' : $name =~ /\.vcf$/ ? 'text/plain' : $name =~ /\.json$/ ? 'application/json' : $name =~ /\.rds$/ ? 'application/octet-stream' : 'text/plain';
     $c->res->content_type($type);
-    $c->res->header('Content-Disposition', qq{attachment; filename="$run_id.$name"});
+    # figures are shown in the page, unless downloaded
+    my $inline = $name =~ /\.png$/ && !$c->req->param('download');
+    $c->res->header('Content-Disposition', ($inline ? 'inline' : 'attachment') . qq{; filename="$run_id.$name"});
     $c->res->body(scalar(read_file($f, binmode => ':raw')));
     $c->detach();
 }
@@ -1150,6 +1339,155 @@ sub _ensembl_genes {
         description => $_->{description} // '', biotype => $_->{biotype} // '',
         url => "https://plants.ensembl.org/$species/Gene/Summary?g=" . ($_->{gene_id} // $_->{id}),
     } } @$list ];
+}
+
+
+# ---------------------------------------------------------------------------
+# linkage maps stored in Breedbase
+# ---------------------------------------------------------------------------
+
+sub _is_curator { my $c = shift; return ($c->user->get_object->get_user_type() // '') eq 'curator'; }
+
+sub _read_csv {
+    my $f = shift;
+    my $csv = Text::CSV->new({ binary => 1 });
+    open(my $F, '<:encoding(UTF-8)', $f) or die "cannot read $f\n";
+    my $head = $csv->getline($F) or die "empty file $f\n";
+    my @rows;
+    while (my $r = $csv->getline($F)) { my %h; @h{@$head} = @$r; push @rows, \%h; }
+    close($F);
+    return \@rows;
+}
+
+# saves the map of a finished linkage run: genetic map in the sgn map tables
+# plus the MAPpoly result (.rds) archived and linked to it
+sub save_map : Path('/ajax/polyploid/save_map') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    if (!_can_upload_genotypes($c)) {
+        $c->stash->{rest} = { error => 'Saving a map in the database needs a submitter or curator account.' };
+        return;
+    }
+    my $run_id = $c->req->param('run_id');
+    my ($meta, $dir) = _run($c, $run_id);
+    if (!$meta || ($meta->{workflow} // '') ne 'linkage_qtl') { $c->stash->{rest} = { error => 'Linkage run not found.' }; return; }
+    my $schema = _schema($c);
+    my $lm = CXGN::Polyploid::LinkageMap->new({ schema => $schema, archive_path => $c->config->{archive_path} });
+    if ($meta->{saved_map_id} && (my $m = $lm->get($meta->{saved_map_id}))) {
+        $c->stash->{rest} = { map_id => $m->{map_id}, name => $m->{name}, already => 1 };
+        return;
+    }
+    my $params = $meta->{params} || {};
+    if ($params->{stored_map}) { $c->stash->{rest} = { error => 'This run used a stored map: there is no new map to save.' }; return; }
+    my $base = "$dir/$run_id";
+    if (!-e "$base.genoprob.rds" || !-e "$base.map.csv") {
+        $c->stash->{rest} = { error => 'This run has no finished map to save (map and genotype probabilities).' };
+        return;
+    }
+    my $name = $c->req->param('name') // '';
+    $name =~ s/^\s+|\s+$//g;
+    if ($name eq '' || length($name) > 200) { $c->stash->{rest} = { error => 'Give the map a name (at most 200 characters).' }; return; }
+    my $description = $c->req->param('description') // '';
+
+    my $res = try { decode_json(read_file("$base.results.json", binmode => ':raw')) } catch { {} };
+    my $rows = try { _read_csv("$base.map.csv") } catch { undef };
+    if (!$rows || !@$rows) { $c->stash->{rest} = { error => 'The map file of this run could not be read.' }; return; }
+
+    my $poly = CXGN::Polyploid->new({ schema => $schema });
+    my $par = $params->{parents} || {};
+    my ($a1, $a2) = map { $poly->accession_by_name($_) } ($par->{p1}, $par->{p2});
+    my $inp = $params->{inputs} || {};
+    my $info = {
+        ploidy => $params->{ploidy}, run_id => $run_id, created => $meta->{created},
+        protocol_id => $inp->{protocol_id}, protocol_name => $inp->{protocol_name},
+        reference_genome => $inp->{reference_genome}, species => $inp->{species},
+        parents => $par, family_id => $inp->{family_id}, family_name => $inp->{family_name},
+        progeny_source => $inp->{progeny_source},
+        progeny => $res->{map}->{individuals} || [],
+        population => {
+            type => 'F1 full-sib', checked => ($params->{population_check} || {})->{on} ? JSON::true : JSON::false,
+            pedigree => ($params->{population_check} || {})->{pedigree},
+            genotypes => $res->{population} ? { map { $_ => $res->{population}->{$_} } grep { $_ ne 'individuals' } keys %{ $res->{population} } } : undef,
+            removed => $res->{population} ? [ map { { name => $_->{individual}, reason => $_->{likely} } } grep { $_->{removed} } @{ $res->{population}->{individuals} || [] } ] : [],
+        },
+        map_settings => $params->{map}, filters => $params->{filters},
+        versions => $res->{versions},
+    };
+    if (!@{ $info->{progeny} }) { $c->stash->{rest} = { error => 'The run does not list the progeny of the map; rerun the map with this version of the tool.' }; return; }
+
+    my $person = $c->user->get_object;
+    my $uploader = CXGN::UploadFile->new({
+        tempfile => "$base.genoprob.rds",
+        subdirectory => 'polyploid_linkage_map',
+        archive_path => $c->config->{archive_path},
+        archive_filename => "$run_id.mappoly.rds",
+        timestamp => strftime('%Y-%m-%d_%H:%M:%S', localtime),
+        user_id => $person->get_sp_person_id(),
+        user_role => $person->get_user_type(),
+        file_type => $CXGN::Polyploid::LinkageMap::FILETYPE,
+        metadata_schema => $c->dbic_schema('CXGN::Metadata::Schema'),
+    });
+    my ($file_id, $path) = try { $uploader->archive() } catch { () };
+    if (!$file_id) { $c->stash->{rest} = { error => 'The MAPpoly file could not be archived.' }; return; }
+    my $dbh = $schema->storage->dbh;
+    my ($md_id) = $dbh->selectrow_array("SELECT metadata_id FROM metadata.md_files WHERE file_id = ?", undef, $file_id);
+    $dbh->do("UPDATE metadata.md_files SET comment = ? WHERE file_id = ?", undef, _json()->encode($info), $file_id);
+
+    my $abstract = $description ne '' ? $description
+        : "Linkage map (MAPpoly, ploidy $params->{ploidy}) of " . ($inp->{family_name} // "$par->{p1} x $par->{p2}")
+          . ", " . scalar(@{ $info->{progeny} }) . " progeny, genotyping protocol " . ($inp->{protocol_name} // '?') . ". Tools for polyploids run $run_id.";
+    my $stored = try {
+        $lm->store({
+            name => $name, description => $abstract, metadata_id => $md_id,
+            rows => [ map { { group => $_->{group}, marker => $_->{marker}, cM => $_->{cM} } } @$rows ],
+            parent1_stock_id => $a1 ? $a1->{stock_id} : undef, parent2_stock_id => $a2 ? $a2->{stock_id} : undef,
+            population_stock_id => $inp->{family_id},
+        });
+    } catch {
+        my $err = "$_";
+        $dbh->do("UPDATE metadata.md_metadata SET obsolete = 1, obsolete_note = 'polyploid map not stored' WHERE metadata_id = ?", undef, $md_id);
+        $c->stash->{rest} = { error => "The map could not be stored: $err" };
+        undef;
+    };
+    return if !$stored;
+    $meta->{saved_map_id} = $stored->{map_id} + 0;
+    try { write_file("$dir/$run_id.meta.json", { binmode => ':raw' }, _json()->encode($meta)) };
+    $c->stash->{rest} = { %$stored, name => $name };
+}
+
+sub maps : Path('/ajax/polyploid/maps') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    my $pid = _person_id($c);
+    my $cur = _is_curator($c);
+    my $list = CXGN::Polyploid::LinkageMap->new({ schema => _schema($c), archive_path => $c->config->{archive_path} })->list();
+    $c->stash->{rest} = { can_save => _can_upload_genotypes($c) ? 1 : 0, maps => [ map {
+        my $i = $_->{info} || {};
+        {
+            map_id => $_->{map_id}, name => $_->{name}, description => $_->{description}, date => $_->{date},
+            parent1 => $_->{parent1} // ($i->{parents} || {})->{p1}, parent2 => $_->{parent2} // ($i->{parents} || {})->{p2},
+            population => $_->{population} // $i->{family_name},
+            n_markers => $_->{n_markers}, n_groups => $_->{n_groups},
+            ploidy => $i->{ploidy}, species => $i->{species}, protocol => $i->{protocol_name}, reference_genome => $i->{reference_genome},
+            n_progeny => scalar(@{ $i->{progeny} || [] }),
+            can_delete => ($cur || ($_->{owner_id} // -1) == $pid) ? 1 : 0,
+        }
+    } @$list ] };
+}
+
+sub delete_map : Path('/ajax/polyploid/delete_map') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    my $lm = CXGN::Polyploid::LinkageMap->new({ schema => _schema($c), archive_path => $c->config->{archive_path} });
+    my $m = $lm->get($c->req->param('map_id'));
+    if (!$m) { $c->stash->{rest} = { error => 'Map not found.' }; return; }
+    if (!_is_curator($c) && ($m->{owner_id} // -1) != _person_id($c)) {
+        $c->stash->{rest} = { error => 'Only who saved the map or a curator can delete it.' };
+        return;
+    }
+    my $err;
+    try { $lm->delete($m->{map_id}) } catch { $err = "$_" };
+    $c->stash->{rest} = $err ? { error => "The map could not be deleted: $err" } : { deleted => $m->{map_id} + 0 };
 }
 
 1;
