@@ -43,7 +43,7 @@ ok($pedigree2->set_male_parent($male_parent2), "Set a male parent for a pedigree
 
 # unknown male parent
 #
-ok(my $pedigree3 = Bio::GeneticRelationships::Pedigree->new(name => "XG120251", cross_type => "open"),"Create pedigree object");
+ok(my $pedigree3 = Bio::GeneticRelationships::Pedigree->new(name => "XG120030", cross_type => "open"),"Create pedigree object");
 ok(my $female_parent3 = Bio::GeneticRelationships::Individual->new(name => 'XG120287'),"Create individual for pedigree");
 ok(my $male_parent3 = Bio::GeneticRelationships::Individual->new(name => 'XG120261'),"Create individual for pedigree");
 ok($pedigree3->set_female_parent($female_parent3), "Set a female parent for a pedigree");

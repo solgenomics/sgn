@@ -68,7 +68,7 @@ sub add_pedigrees {
 
     my @added_stock_ids;
     my $transaction_error = "";
-    my $cycle_error;
+    my $error;
 
     my $coderef = sub {
         #print STDERR "Getting cvterms...\n";
@@ -109,9 +109,22 @@ sub add_pedigrees {
 
             for my $parent ([$female_parent, $female_parent_name], [$male_parent, $male_parent_name]) {
                 next unless $parent->[0];
-                $cycle_error = CXGN::Stock->parent_cycle_error($schema, $progeny_accession->[0],
+                $error = CXGN::Stock->parent_cycle_error($schema, $progeny_accession->[0],
                     $parent->[0]->[0], $pedigree->get_name(), $parent->[1]);
-                return if $cycle_error;
+                return if $error;
+            }
+
+            # Without overwrite, refuse to add a second parent of the same role beside the stored one.
+            for my $role (['female', $female_parent, $female_parent_cvterm], ['male', $male_parent, $male_parent_cvterm]) {
+                my ($role_name, $parent, $role_cvterm) = @$role;
+                next if $overwrite_pedigrees || !$parent;
+                if ($schema->resultset('Stock::StockRelationship')->search({
+                    type_id => $role_cvterm->cvterm_id(),
+                    object_id => $progeny_accession->[0],
+                })->count()) {
+                    $error = $pedigree->get_name()." already has a $role_name parent and overwriting parents is turned off.";
+                    return;
+                }
             }
 
             # organism of cross experiment will be the same as the female parent
@@ -168,14 +181,14 @@ sub add_pedigrees {
         print STDERR "Performing database operations... \n";
         my $txn = $schema->txn_scope_guard();
         $coderef->();
-        return if $cycle_error;
+        return if $error;
         $txn->commit();
         print STDERR "Done.\n";
     } catch {
         $transaction_error =  $_;
     };
 
-    return { error => $cycle_error } if $cycle_error;
+    return { error => $error } if $error;
     if ($transaction_error) {
         $return{error} = "Transaction error creating pedigrees: $transaction_error";
         print STDERR "Transaction error creating pedigrees: $transaction_error\n";
