@@ -229,16 +229,13 @@ my $coderef = sub {
 		});
 	}	
     }
+
+    die "Test run (-t), nothing stored.\n" if $opt_t;
 };
 
 try {
     $schema->txn_do($coderef);
-    if (!$opt_t) {
-	print "Transaction succeeded! Committing user data! \n\n";
-    }
-    else {
-	die "Not storing, rolling back\n";
-    }
+    print "Transaction succeeded! Committing user data! \n\n";
     
 } catch {
     # Transaction failed
