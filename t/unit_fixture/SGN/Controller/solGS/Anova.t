@@ -32,6 +32,7 @@ my $schema = $f->bcs_schema;
 my $user;
 
 
+## no critic (Modules::RequireFilenameMatchesPackage)
 my $person =  bless {
     count => 0,
 }, do {
@@ -143,6 +144,8 @@ $context->{stash} = {trial_id => $trial_id, training_pop_id => $trial_id,
 
 $context->mock(stash => sub { $context->{stash} });
 make_path($context->stash->{analysis_metadata_dir});
+# The cache freshness check may clear the trial's cached analyses of every type.
+$context->{stash}->{"${_}_dir"} //= "$directory/$_/trials" for @SGN::Controller::solGS::clearCache::ANALYSIS_TYPES;
 $context->mock(controller => sub { $controller_lookup{lc($_[1])} or die "Unexpected controller $_[1]" });
 $context->mock(error => sub { [] });
 $context->mock(user => sub { $user});

@@ -3,6 +3,7 @@ use warnings;
 
 use Test::More;
 use Test::MockObject;
+use Test::MockModule;
 use File::Temp qw(tempdir);
 use File::Spec;
 use File::Slurp qw(read_file write_file);
@@ -14,6 +15,10 @@ use SGN::Controller::solGS::Files;
 my $directory = tempdir('AnovaMeansXXXXXX', TMPDIR => 1, CLEANUP => 1);
 my $files = SGN::Controller::solGS::Files->new;
 my $anova = SGN::Controller::solGS::Anova->new;
+# The stored phenotypes of the synthetic trial do not change in this test, and
+# there is no database here: without a fingerprint the cache is left as it is.
+my $files_mock = Test::MockModule->new('SGN::Controller::solGS::Files');
+$files_mock->mock(trial_phenotypes_fingerprint => sub { return });
 
 sub context {
     my ($trait_id) = @_;
