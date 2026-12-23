@@ -3486,9 +3486,10 @@ sub create_plant_entities {
     };
 
     eval {
-        $self->bcs_schema()->txn_do($create_plant_entities_txn);
+        my $guard = $self->bcs_schema()->txn_scope_guard();
+        $create_plant_entities_txn->();
 
-        if ($inherits_plot_treatments && $treatments) {
+        if ($inherits_plot_treatments && $treatments && %phenostore_stocks) {
             my @treatment_names = map {$_->{trait_name}} @{$treatments};
 
             my $store_phenotypes = CXGN::Phenotypes::StorePhenotypes->new({
@@ -3523,6 +3524,7 @@ sub create_plant_entities {
                 die "An error occurred inheriting treatments: $stored_phenotype_error\n";
             }
         }
+        $guard->commit();
     };
     if ($@) {
         print STDERR "An error occurred creating the plant entities. $@\n";
@@ -3705,7 +3707,8 @@ sub save_plant_entries {
     };
 
     eval {
-        $self->bcs_schema()->txn_do($create_plant_entities_txn);
+        my $guard = $self->bcs_schema()->txn_scope_guard();
+        $create_plant_entities_txn->();
 
         # Skip storing when no plot has a treatment value to inherit; StorePhenotypes fails on an empty stock list
         if ($inherits_plot_treatments && $treatments && %phenostore_stocks) {
@@ -3744,6 +3747,7 @@ sub save_plant_entries {
             }
         }
 
+        $guard->commit();
     };
     if ($@) {
         print STDERR "An error occurred creating the plant entities. $@\n";
@@ -3954,9 +3958,10 @@ sub create_plant_subplot_entities {
     };
 
     eval {
-        $self->bcs_schema()->txn_do($create_plant_entities_txn);
+        my $guard = $self->bcs_schema()->txn_scope_guard();
+        $create_plant_entities_txn->();
 
-        if ($inherits_plot_treatments && $treatments) {
+        if ($inherits_plot_treatments && $treatments && %phenostore_stocks) {
             my @treatment_names = map {$_->{trait_name}} @{$treatments};
 
             my $store_phenotypes = CXGN::Phenotypes::StorePhenotypes->new({
@@ -3991,6 +3996,7 @@ sub create_plant_subplot_entities {
                 die "An error occurred inheriting treatments: $stored_phenotype_error\n";
             }
         }
+        $guard->commit();
     };
     if ($@) {
         print STDERR "An error occurred creating the plant entities. $@\n";
@@ -4206,9 +4212,10 @@ sub save_plant_subplot_entries {
 
     eval {
 
-        $self->bcs_schema()->txn_do($create_plant_entities_txn);
+        my $guard = $self->bcs_schema()->txn_scope_guard();
+        $create_plant_entities_txn->();
 
-        if ($inherits_plot_treatments && $treatments) {
+        if ($inherits_plot_treatments && $treatments && %phenostore_stocks) {
             my @treatment_names = map {$_->{trait_name}} @{$treatments};
 
             my $store_phenotypes = CXGN::Phenotypes::StorePhenotypes->new({ #not right stock list...
@@ -4243,6 +4250,7 @@ sub save_plant_subplot_entries {
                 die "An error occurred inheriting treatments: $stored_phenotype_error\n";
             }
         }
+        $guard->commit();
     };
     if ($@) {
         print STDERR "An error occurred creating the plant entities. $@\n";
@@ -4574,9 +4582,10 @@ sub create_tissue_samples {
     };
 
     eval {
-        $self->bcs_schema()->txn_do($create_tissue_sample_entries_txn);
+        my $guard = $self->bcs_schema()->txn_scope_guard();
+        $create_tissue_sample_entries_txn->();
 
-        if ($inherits_plot_treatments && $treatments) {
+        if ($inherits_plot_treatments && $treatments && %phenostore_stocks) {
 
             my @treatment_names = map {$_->{trait_name}} @{$treatments};
 
@@ -4612,6 +4621,7 @@ sub create_tissue_samples {
                 die "An error occurred inheriting treatments: $stored_phenotype_error\n";
             }
         }
+        $guard->commit();
     };
     if ($@) {
         print STDERR "An error occurred creating the tissue sample entities. $@\n";
@@ -4831,7 +4841,8 @@ sub save_tissue_sample_entries {
     };
 
     eval {
-        $chado_schema->txn_do($create_tissue_sample_entries_txn);
+        my $guard = $chado_schema->txn_scope_guard();
+        $create_tissue_sample_entries_txn->();
 
         if ($inherits_parent_treatments && %phenostore_stocks) {
             my $store_phenotypes = CXGN::Phenotypes::StorePhenotypes->new({
@@ -4858,6 +4869,7 @@ sub save_tissue_sample_entries {
             my ($stored_phenotype_error, $stored_phenotype_success) = $store_phenotypes->store();
             die "An error occurred inheriting treatments: $stored_phenotype_error\n" if $stored_phenotype_error;
         }
+        $guard->commit();
     };
     if ($@) {
         print STDERR "An error occurred creating the tissue sample entries. $@\n";
@@ -5067,9 +5079,10 @@ sub create_subplot_entities {
     };
 
     eval {
-        $self->bcs_schema()->txn_do($create_subplot_entities_txn);
+        my $guard = $self->bcs_schema()->txn_scope_guard();
+        $create_subplot_entities_txn->();
 
-        if ($inherits_plot_treatments && $treatments) { 
+        if ($inherits_plot_treatments && $treatments && %phenostore_stocks) {
 
             my @treatment_names = map {$_->{trait_name}} @{$treatments};
 
@@ -5105,6 +5118,7 @@ sub create_subplot_entities {
                 die "An error occurred inheriting treatments: $stored_phenotype_error\n";
             }
         }
+        $guard->commit();
     };
     if ($@) {
         print STDERR "An error occurred creating the subplot entities. $@\n";
@@ -5252,9 +5266,10 @@ sub save_subplot_entries {
     };
 
     eval {
-        $self->bcs_schema()->txn_do($create_subplot_entities_txn);
+        my $guard = $self->bcs_schema()->txn_scope_guard();
+        $create_subplot_entities_txn->();
 
-        if ($inherits_plot_treatments && $treatments) {
+        if ($inherits_plot_treatments && $treatments && %phenostore_stocks) {
             my @treatment_names = map {$_->{trait_name}} @{$treatments};
 
             my $store_phenotypes = CXGN::Phenotypes::StorePhenotypes->new({
@@ -5289,6 +5304,7 @@ sub save_subplot_entries {
                 die "An error occurred inheriting treatments: $stored_phenotype_error\n";
             }
         }
+        $guard->commit();
     };
     if ($@) {
         print STDERR "An error occurred creating the subplot entities. $@\n";
