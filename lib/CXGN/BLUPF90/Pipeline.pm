@@ -406,7 +406,7 @@ sub _treatments {
         my $vals = $self->{pheno_col}->($col);
         my @on = grep { $applied->($vals->[$_]) } 0 .. $n - 1;
         next if !@on;
-        if (!$tf{$var}) { $tf{$var} = { name => $factor, var => $var, source => 'management factor', values => [ (undef) x $n ] }; push @order, $var; }
+        if (!$tf{$var}) { $tf{$var} = { name => $factor, var => $var, source => 'treatment project (legacy)', values => [ (undef) x $n ] }; push @order, $var; }
         my $cur = $tf{$var}->{values};
         foreach my $i (@on) { $cur->[$i] = (!defined($cur->[$i]) || $cur->[$i] eq $level) ? $level : "$cur->[$i] + $level"; }
     }
@@ -415,7 +415,7 @@ sub _treatments {
         my @v = map { my $x = $_; $applied->($x) ? ($x =~ s/^\s+|\s+$//gr) : undef } @{$self->{pheno_col}->($col)};
         next if !grep { defined } @v;
         push @order, $var if !$tf{$var};
-        $tf{$var} = { name => short_trait($col), var => $var, source => 'treatment variable', values => \@v };
+        $tf{$var} = { name => short_trait($col), var => $var, source => 'treatment ontology', values => \@v };
     }
     foreach my $k (@order) { $_ //= 'none' for @{$tf{$k}->{values}}; $self->{dat}->{$k} = $tf{$k}->{values}; }
     $self->{tf} = \%tf;

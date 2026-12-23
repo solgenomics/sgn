@@ -8,7 +8,6 @@ use SGN::Controller::AJAX::List;
 use CXGN::List::Transform;
 use CXGN::BreedersToolbox::Projects;
 use CXGN::BreedersToolbox::Accessions;
-use SGN::Model::Cvterm;
 use URI::FromHash 'uri';
 use Spreadsheet::WriteExcel;
 use Spreadsheet::Read;
@@ -240,7 +239,7 @@ sub index :Path('/breeders/meeting') :Args(0) {
   }
 
   $c->stash->{template} = '/breeders_toolbox/decision_meeting.mas';
-  
+
 }
 
 
@@ -455,6 +454,7 @@ sub manage_upload :Path("/breeders/upload") Args(0) {
         $c->res->redirect( uri( path => '/user/login', query => { goto_url => $c->req->uri->path_query } ) );
         return;
     }
+    my $sp_person_id = $c->user->get_object()->get_sp_person_id();
 
     my @editable_stock_props = split ',', $c->config->{editable_stock_props};
     my %editable_stock_props = map { $_=>1 } @editable_stock_props;
@@ -478,6 +478,46 @@ sub manage_upload :Path("/breeders/upload") Args(0) {
     my $design_type_string = $c->config->{design_types};
     my @design_types = split ',',$design_type_string;
 
+    my $default_seedlot_material_type = $c->config->{default_seedlot_material_type};
+
+    my @editable_vector_props = split ',',$c->get_conf('editable_vector_props');
+
+    # TODO: Change this to use the advanced permissions system, loop through allowed upload types and only add to list if allowed
+    my $allowed_upload_types = "<option value='null_choice'>Select...</option>".
+        "<option value='trials'>Trials (Multi-trial format)</option>".
+        "<option value='trial_metadata'>Trial Metadata</option>".
+        "<option value='trial_additional_file'>Trial Additional File</option>'".
+        "<option value='genotyping_plate'>Genotyping Plates</option>".
+        "<option value='genotyping_data'>Genotyping Data</option>".
+        #"<option value='locations'>Locations</option>".
+        "<option value='accessions'>Accessions</option>".
+        #"<option value='populations'>Populations</option>".
+        #"<option value='seedlots'>Seedlots</option>".
+        #"<option value='seedlot_inventory'>Seedlot Inventory</option>".
+        #"<option value='seedlot_transaction'>Seedlot Transaction</option>".
+        "<option value='pedigrees'>Pedigrees</option>".
+        "<option value='crosses'>Crosses</option>".
+        #"<option value='new_progenies'>New Progeny Names</option>".
+        #"<option value='existing_progenies'>Existing Progeny Names</option>".
+        #"<option value='family_names'>Cross Family Names</option>".
+        "<option value='phenotyping_spreadsheet'>Phenotyping Spreadsheet</option>".
+        "<option value='fieldbook_phenotypes'>Fieldbook Phenotypes</option>".
+        "<option value='datacollector_spreadsheet'>Datacollector Spreadsheet</option>".
+        "<option value='treatments'>Treatments</option>".
+        "<option value='gps_coords'>Plot GPS Coordinates</option>".
+        "<option value='spatial_layout'>Trial Spatial Layout</option>".
+        "<option value='change_accessions'>Accession Swap</option>".
+        "<option value='entry_numbers'>Entry Numbers</option>".
+        "<option value='nirs'>NIRS</option>".
+        "<option value='metabolomics'>Metabolomics</option>".
+        "<option value='transcriptomics'>Transcriptomics</option>".
+        "<option value='images'>Images</option>".
+        #"<option value='soil_data'>Soil Data</option>".
+        "<option value='vectors'>Vectors</option>".
+        "<option value='subplots'>Subplots</option>".
+        "<option value='plants'>Plants</option>";
+
+    $c->stash->{sp_person_id} = $sp_person_id;
     $c->stash->{editable_stock_props} = \%editable_stock_props;
     $c->stash->{editable_stock_props_definitions} = \%def_hash;
     $c->stash->{design_types} = \@design_types;
@@ -489,6 +529,9 @@ sub manage_upload :Path("/breeders/upload") Args(0) {
     $c->stash->{timestamp} = localtime;
     $c->stash->{preferred_species} = $c->config->{preferred_species};
     $c->stash->{template} = '/breeders_toolbox/manage_upload.mas';
+    $c->stash->{default_seedlot_material_type} = $default_seedlot_material_type;
+    $c->stash->{editable_vector_props} = \@editable_vector_props;
+    $c->stash->{allowed_upload_types} = $allowed_upload_types;
 }
 
 sub manage_file_share_dump :Path("/breeders/file_share_dump") Args(0) {
@@ -577,10 +620,11 @@ sub manage_phenotyping_download : Path("/breeders/phenotyping/download") Args(1)
     my $self =shift;
     my $c = shift;
     my $file_id = shift;
+    my $archive_path = $c->config->{archive_path};
 
     my $metadata_schema = $c->dbic_schema('CXGN::Metadata::Schema');
     my $file_row = $metadata_schema->resultset("MdFiles")->find({file_id => $file_id});
-    my $file_destination =  File::Spec->catfile($file_row->dirname, $file_row->basename);
+    my $file_destination =  File::Spec->catfile($archive_path, $file_row->dirname, $file_row->basename);
     #print STDERR "\n\n\nfile name:".$file_row->basename."\n";
     my $contents = read_file($file_destination);
     my $file_name = $file_row->basename;
@@ -596,7 +640,8 @@ sub manage_phenotyping_view : Path("/breeders/phenotyping/view") Args(1) {
 
     my $metadata_schema = $c->dbic_schema('CXGN::Metadata::Schema');
     my $file_row = $metadata_schema->resultset("MdFiles")->find({file_id => $file_id});
-    my $file_destination =  File::Spec->catfile($file_row->dirname, $file_row->basename);
+    my $archive_path = $c->config->{archive_path};
+    my $file_destination =  File::Spec->catfile($archive_path, $file_row->dirname, $file_row->basename);
     #print STDERR "\n\n\nfile name:".$file_row->basename."\n";
     my @contents = ReadData ($file_destination);
     #print STDERR Dumper \@contents;
@@ -606,162 +651,6 @@ sub manage_phenotyping_view : Path("/breeders/phenotyping/view") Args(1) {
     $c->stash->{template} = '/breeders_toolbox/view_file.mas';
 }
 
-
-sub make_cross_form :Path("/stock/cross/new") :Args(0) {
-    my ($self, $c) = @_;
-    $c->stash->{template} = '/breeders_toolbox/new_cross.mas';
-    if ($c->user()) {
-      my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
-      # get projects
-      my @rows = $schema->resultset('Project::Project')->all();
-      my @projects = ();
-      foreach my $row (@rows) {
-	push @projects, [ $row->project_id, $row->name, $row->description ];
-      }
-      $c->stash->{project_list} = \@projects;
-      @rows = $schema->resultset('NaturalDiversity::NdGeolocation')->all();
-      my @locations = ();
-      foreach my $row (@rows) {
-	push @locations,  [ $row->nd_geolocation_id,$row->description ];
-      }
-      $c->stash->{locations} = \@locations;
-
-    }
-    else {
-      $c->res->redirect( uri( path => '/user/login', query => { goto_url => $c->req->uri->path_query } ) );
-      return;
-    }
-}
-
-
-sub make_cross :Path("/stock/cross/generate") :Args(0) {
-    my ($self, $c) = @_;
-    $c->stash->{template} = '/breeders_toolbox/progeny_from_crosses.mas';
-    my $schema = $c->dbic_schema('Bio::Chado::Schema', 'sgn_chado');
-    my $cross_name = $c->req->param('cross_name');
-    $c->stash->{cross_name} = $cross_name;
-    my $trial_id = $c->req->param('trial_id');
-    $c->stash->{trial_id} = $trial_id;
-    #my $location = $c->req->param('location_id');
-    my $maternal = $c->req->param('maternal');
-    my $paternal = $c->req->param('paternal');
-    my $prefix = $c->req->param('prefix');
-    my $suffix = $c->req->param('suffix');
-    my $progeny_number = $c->req->param('progeny_number');
-    my $visible_to_role = $c->req->param('visible_to_role');
-
-    if (! $c->user()) { # redirect
-	$c->res->redirect( uri( path => '/user/login', query => { goto_url => $c->req->uri->path_query } ) );
-	return;
-    }
-
-
-    #check that progeny number is an integer less than maximum allowed
-    my $maximum_progeny_number = 1000;
-    if ((! $progeny_number =~ m/^\d+$/) or ($progeny_number > $maximum_progeny_number)){
-      #redirect to error page?
-      return;
-    }
-
-    #check that parent names are not blank
-    if ($maternal eq "" or $paternal eq "") {
-      return;
-    }
-
-    #check that parents exist in the database
-    if (! $schema->resultset("Stock::Stock")->find({name=>$maternal,})){
-      return;
-    }
-    if (! $schema->resultset("Stock::Stock")->find({name=>$paternal,})){
-      return;
-    }
-
-    #check that cross name does not already exist
-    if ($schema->resultset("Stock::Stock")->find({name=>$cross_name})){
-      return;
-    }
-
-    #check that progeny do not already exist
-    if ($schema->resultset("Stock::Stock")->find({name=>$prefix.$cross_name.$suffix."-1",})){
-      return;
-    }
-
-    my $organism = $schema->resultset("Organism::Organism")->find_or_create(
-    {
-	genus   => 'Manihot',
-	species => 'Manihot esculenta',
-    } );
-    my $organism_id = $organism->organism_id();
-
-    my $accession_cvterm = SGN::Model::Cvterm->get_cvterm_row($schema, 'accession', 'stock_type');
-
-    my $population_cvterm = $schema->resultset("Cv::Cvterm")->find(
-      { name   => 'population',
-    });
-
-
-    my $female_parent_stock = $schema->resultset("Stock::Stock")->find(
-	{ name       => $maternal,
-	} );
-
-    my $male_parent_stock = $schema->resultset("Stock::Stock")->find(
-            { name       => $paternal,
-            } );
-
-    my $population_stock = $schema->resultset("Stock::Stock")->find_or_create(
-            { organism_id => $organism_id,
-	      name       => $cross_name,
-	      uniquename => $cross_name,
-	      type_id => $population_cvterm->cvterm_id,
-            } );
-      my $female_parent =  SGN::Model::Cvterm->get_cvterm_row($schema, 'female_parent',  'stock_relationship');
-
-      my $male_parent =  SGN::Model::Cvterm->get_cvterm_row($schema, 'male_parent', 'stock_relationship');
-
-
-      my $population_members =  SGN::Model::Cvterm->get_cvterm_row($schema,  'cross_relationship','stock_relationship');
-
-
-    my $visible_to_role_cvterm =  SGN::Model::Cvterm->get_cvterm_row($schema,  'visible_to_role', 'local');
-
-    my $increment = 1;
-    while ($increment < $progeny_number + 1) {
-	$increment = sprintf "%03d", $increment;
-	my $stock_name = $prefix.$cross_name."_".$increment.$suffix;
-      my $accession_stock = $schema->resultset("Stock::Stock")->create(
-            { organism_id => $organism_id,
-              name       => $stock_name,
-              uniquename => $stock_name,
-              type_id     => $accession_cvterm->cvterm_id,
-            } );
-      $accession_stock->find_or_create_related('stock_relationship_objects', {
-		type_id => $female_parent->cvterm_id(),
-		object_id => $accession_stock->stock_id(),
-		subject_id => $female_parent_stock->stock_id(),
-	 					  } );
-      $accession_stock->find_or_create_related('stock_relationship_objects', {
-		type_id => $male_parent->cvterm_id(),
-		object_id => $accession_stock->stock_id(),
-		subject_id => $male_parent_stock->stock_id(),
-	 					  } );
-      $accession_stock->find_or_create_related('stock_relationship_objects', {
-		type_id => $population_members->cvterm_id(),
-		object_id => $accession_stock->stock_id(),
-		subject_id => $population_stock->stock_id(),
-	 					  } );
-      if ($visible_to_role ne "") {
-	my $accession_stock_prop = $schema->resultset("Stock::Stockprop")->find_or_create(
-	       { type_id =>$visible_to_role_cvterm->cvterm_id(),
-		 value => $visible_to_role,
-		 stock_id => $accession_stock->stock_id()
-		 });
-      }
-      $increment++;
-
-    }
-    if ($@) {
-    }
-}
 
 sub selection_index : Path("/selection/index") :Args(0) {
     my $self = shift;
@@ -1070,6 +959,8 @@ sub manage_transformations : Path("/breeders/transformations") Args(0) {
     }
 
     my $locations = $transformation->get_all_locations_by_breeding_program();
+    my $breeding_program_serial_numbers = $c->config->{breeding_program_serial_numbers};
+    $c->stash->{breeding_program_serial_numbers} = $breeding_program_serial_numbers;
 
     $c->stash->{locations} = $locations;
 

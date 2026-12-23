@@ -139,8 +139,8 @@ sub register_POST : Args(0) {
     my $first_name  = $c->req->param('first_name');
     my $last_name = $c->req->param('last_name');
 
-    # Apply the same checks as the web signup (/ajax/user/new): this endpoint
-    # takes no login, so without them anyone can create accounts with no rules.
+    # Apply the same checks as the web signup (/ajax/user/new) so accounts
+    # created here follow the same rules.
     if ($c->config->{is_mirror}) {
         $c->stash->{rest} = { error => "This site is a mirror site and does not support adding users." };
         return;

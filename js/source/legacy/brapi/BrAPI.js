@@ -7,7 +7,7 @@
 class NodeFrayError extends Error {
     constructor(message) {
         super(message);
-        console.log("***Error Occured During BrAPI.js Node Creation*** (Check provided user callback)");
+        console.log("***Error Occurred During BrAPI.js Node Creation*** (Check provided user callback)");
         console.log(message);
         this.name = "NodeFrayError";
     }
@@ -242,7 +242,7 @@ class ThreadNode {
         return Promise.all(arr).then(res_arr=>{
             return Promise.all(res_arr.map(d=>{
                 return Promise.resolve(d).then(d=>Array.isArray(d)?this._flatten_filaments(d):[d])
-            })).then(peices=>peices.reduce((a, v)=>a.concat(v),[]))
+            })).then(pieces=>pieces.reduce((a, v)=>a.concat(v),[]))
         })
     }
     
@@ -280,23 +280,23 @@ class EmptyThreadNode extends ThreadNode {
 //     })));
 // }
 // 
-// var mye = (new EmptyThreadNode()).data([ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+// var myNode = (new EmptyThreadNode()).data([ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
 //     .map(randDelay)
 //     .keys(d=>`Key{${d}}`)
 //     .each((d,key)=>console.log(d,"initial",key))
 //     .all(d=>console.log("DONE::initial",d));
 // 
-// var j1 = mye.map(d=>d*2)
+// var j1 = myNode.map(d=>d*2)
 //     .map(randDelay)
 //     .each((d,key)=>console.log(d,"j1",key))
 //     .all(d=>console.log("DONE::j1",d));
 // 
-// var j2 = mye.map(d=>d*3)
+// var j2 = myNode.map(d=>d*3)
 //     .map(randDelay)
 //     .each((d,key)=>console.log(d,"j2",key))
 //     .all(d=>console.log("DONE::j2",d));
 // 
-// var j3 = mye.map(d=>d*5)
+// var j3 = myNode.map(d=>d*5)
 //     .map(randDelay)
 //     .each((d,key)=>console.log(d,"j3",key))
 //     .all(d=>console.log("DONE::j3",d));
@@ -1878,7 +1878,7 @@ function studytypes (params,behavior){
         'behaviorOptions': ['fork','map'],
         'behavior': behavior,
     };
-    if(this.verison.predates("v1.1")){
+    if(this.version.predates("v1.1")){
         call.urlTemplate = '/studyTypes';
         this.version.check(call.urlTemplate,{
             introduced:"v1.0",
@@ -2465,7 +2465,7 @@ class BrAPINode extends ThreadNode {
         
         // check if behavior is specified and in behaviorOptions if 
         // behaviorOptions exists, otherwise use behaviorOptions[0] if 
-        // behaviorOptions exists, otherwise deafult to "map"
+        // behaviorOptions exists, otherwise default to "map"
         var behavior = call.behaviorOptions ? 
             (call.behaviorOptions.indexOf(call.behavior) >= 0 ? 
                 call.behavior : 
@@ -2594,7 +2594,7 @@ class BrAPINode extends ThreadNode {
 
         // // create a brapi call
         // return this.brapi_call(behavior,call.defaultMethod,function(datum){
-        //   // create or duplicate the parameters for this datum (create shallow copy to protect original parmeter object)
+        //   // create or duplicate the parameters for this datum (create shallow copy to protect original parameter object)
         //   var datum_params = Object.assign({}, multicall ? call.params(datum) : call.params);
         //   // fill urlTemplate with specified parameters and remove them from the datum_params
         //   return this.consumeUrlParams(call.urlTemplate,datum_params);
@@ -2817,7 +2817,7 @@ Object.keys(brapiMethods).forEach(function(method_name){
  * @param   {String} server      URL without trailing '/' to the BrAPI endpoint 
  * @param   {String} version     Optional. BrAPI version of endpoint (e.g. "1.2" or "v1.1") 
  * @param   {String} auth_token  Optional. BrAPI Auth Bearer token.
- * @param   {Int}    call_limit  Optional. Maximum number of simultanious calls the server which can be running.
+ * @param   {Int}    call_limit  Optional. Maximum number of simultaneous calls the server which can be running.
  * @returns {EmptyBrAPINode}            
  */ 
 function BrAPI(address, version, auth_token, call_limit){

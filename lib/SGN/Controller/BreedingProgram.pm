@@ -44,8 +44,13 @@ sub get_breeding_program : Chained('/') PathPart('breeders/program') CaptureArgs
 	$c->stash->{message} = "The requested breeding program ($program_id) does not exist";
 	return;
     }
+
+    my $breeding_program_serial_numbers = $c->config->{breeding_program_serial_numbers};
+
     $c->stash->{user} = $c->user();
     $c->stash->{program} = $program;
+    $c->stash->{breeding_program_serial_numbers} = $breeding_program_serial_numbers;
+
 }
 
 
