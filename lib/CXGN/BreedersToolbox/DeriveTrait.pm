@@ -104,14 +104,15 @@ sub generate_plot_phenotypes {
             $info{'notes'} = '';
         }
 
-        if ($rounding eq 'round') {
-            $info{'value_to_store'} = ceil($info{'value_to_store'});
-        } elsif ($rounding eq 'round_up') {
-            my $n = $info{'value_to_store'};
-            my $ceiling = ($n == int $n) ? $n : int($n + 1);
-            $info{'value_to_store'} = $ceiling;
-        } elsif ($rounding eq 'round_down') {
-            $info{'value_to_store'} = floor($info{'value_to_store'});
+        # a tied mode has no value to store: rounding the empty string would make it 0
+        if ($info{'value_to_store'} ne '') {
+            if ($rounding eq 'round') {
+                $info{'value_to_store'} = POSIX::round($info{'value_to_store'});
+            } elsif ($rounding eq 'round_up') {
+                $info{'value_to_store'} = ceil($info{'value_to_store'});
+            } elsif ($rounding eq 'round_down') {
+                $info{'value_to_store'} = floor($info{'value_to_store'});
+            }
         }
 
         $store_hash{$plot_name}->{$trait_name} = [$info{'value_to_store'}, ''];

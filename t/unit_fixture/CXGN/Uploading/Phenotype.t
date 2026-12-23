@@ -4643,7 +4643,7 @@ $response = decode_json $mech->content;
 is_deeply($response->{info}, [
                       [
                         {
-                          'value_to_store' => '27',
+                          'value_to_store' => '26',
                           'plot_name' => 'test_trial21',
                           'output' => '26.25',
                           'plant_values' => '["10","11","42","42"]',
@@ -4828,7 +4828,7 @@ is_deeply($store_data, [
                               },
             'test_trial21' => {
                                 'dry matter content percentage|CO_334:0000092' => [
-                                                                                    27,
+                                                                                    26,
                                                                                     ''
                                                                                   ]
                               },
