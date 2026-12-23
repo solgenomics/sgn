@@ -162,15 +162,18 @@ sub extract_trait_data :Path('/ajax/qualitycontrol/grabdata') Args(0) {
 
         }
 
-        #print STDERR Dumper \@validated_projects;
-        my $list_projects = join(", ", @validated_projects);
+        # A validated trial is left out of this check; the other trials of the
+        # dataset are still returned, with the validated ones listed.
+        @validated_projects = sort @validated_projects;
+        my %validated = map { $_ => 1 } @validated_projects;
+        my @open_data = grep { !(defined $_->{studyName} && $validated{$_->{studyName}}) } @data;
 
-        if (scalar(@validated_projects) > 0) {
-            my $project_names_str = join(", ", @validated_projects);
+        if (@validated_projects && !@open_data) {
+            my $list_projects = join(", ", @validated_projects);
             my $message = "Trait $trait is already validated data for trials: $list_projects";
-            $c->stash->{rest} = { message => $message };
+            $c->stash->{rest} = { message => $message, validated_trials => \@validated_projects };
         } else {
-            $c->stash->{rest} = { data => \@data, trait => $trait};
+            $c->stash->{rest} = { data => \@open_data, trait => $trait, validated_trials => \@validated_projects };
         }
     };
 
@@ -267,10 +270,16 @@ sub store_outliers : Path('/ajax/qualitycontrol/storeoutliers') Args(0) {
     my %unique_traits = map { $_ => 1 } @$othertraits;
     my @unique_othertraits = keys %unique_traits;
 
+    # The trials to mark as validated: every trial the page checked ('trials'),
+    # not only the ones with an outlier. Without that list, the outliers' trials.
+    my $trials = eval { decode_json($c->req->param('trials') // '') };
+    my @checked_trials = ref $trials eq 'ARRAY' ? grep { defined $_ && !ref $_ && length $_ } @$trials : ();
+    $study_names{$_} = 1 for @checked_trials;
+
     foreach my $entry (@$outliers_data) {
         $trait = $entry->{trait};  # Directly use the trait from the entry
         my $study_name = $entry->{studyName};
-        $study_names{$study_name} = 1 if defined $study_name;
+        $study_names{$study_name} = 1 if defined $study_name && !@checked_trials;
     }
 
     my @alltraits = ($main_trait, @unique_othertraits);
@@ -312,7 +321,7 @@ sub store_outliers : Path('/ajax/qualitycontrol/storeoutliers') Args(0) {
         $sth_trial->execute($trait_operator);
     };
 
-    my @plot_names  = map { $_->{plotName} } @$outliers_data;
+    my @plot_names  = grep { defined $_ && length $_ } map { $_->{plotName} } @$outliers_data;
     my @plot_values = map { $_->{value} } @$outliers_data;
 
     my %seen;
