@@ -87,7 +87,7 @@ is($params->{model}, $model, 'lme4 run fits the model of the model string, with 
 ok($run->{adjusted_blups_data}, 'lme4 run with interaction returned adjusted BLUPs');
 
 my $r_output = -e $r_output_file ? read_file($r_output_file) : "";
-like($r_output, qr/Formula:.*?studyName \* replicate/s, 'lme4 fitted the interaction');
+like($r_output, qr/Formula:.*?studyName\s+\*\s+replicate/s, 'lme4 fitted the interaction');
 
 $lme4 = { engine => 'lme4', fixed => [ 'studyName' ], random => [ 'germplasmName' ], variable_slope_intersects => [ [ 'replicate', 'studyName' ], [ 'replicate', 'locationName' ] ] };
 $model = model_string($lme4);
@@ -104,7 +104,7 @@ is($model, 'studyName + (1|germplasmName) + (1|replicate)', 'lme4 model string w
 is($params->{model}, $model, 'lme4 run fits the model of the model string, with the two random factors');
 
 $r_output = -e $r_output_file ? read_file($r_output_file) : "";
-like($r_output, qr/Formula:.*?\(1 \| germplasmName\) \+ \(1 \| replicate\)/s, 'lme4 fitted both random factors');
+like($r_output, qr/Formula:.*?\(1\s+\|\s+germplasmName\)\s+\+\s+\(1\s+\|\s+replicate\)/s, 'lme4 fitted both random factors');
 
 # sommer and spl2D (the results depend on the sommer version, so only the
 # model given to R is checked here)
