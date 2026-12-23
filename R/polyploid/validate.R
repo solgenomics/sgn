@@ -104,6 +104,14 @@ if (requireNamespace("polyqtlR", quietly = TRUE)) {
   ph <- tryCatch(polyqtlR::convert_mappoly_to_phased.maplist(maps), error = function(e) e)
   check("polyqtlR: MAPpoly map converts to a phased map list", !inherits(ph, "error") && length(ph) == 1,
         if (inherits(ph, "error")) conditionMessage(ph) else sprintf("(%d markers)", nrow(ph[[1]])))
+  # IBD probabilities from polyqtlR's hidden Markov model (never the heuristic), parents as P1 and P2
+  bd <- get(maps[[1]]$info$data.name)
+  off <- as.matrix(bd$geno.dose); off[off > 4] <- NA
+  off <- cbind(P1 = bd$dosage.p1[rownames(off)], P2 = bd$dosage.p2[rownames(off)], off)
+  ibd <- tryCatch(polyqtlR::estimate_IBD(genotypes = off, phased_maplist = ph, ploidy = 4, method = "hmm", error = 0.05), error = function(e) e)
+  check("polyqtlR: IBD probabilities from its hidden Markov model", !inherits(ibd, "error") && identical(ibd[[1]]$method, "hmm"),
+        if (inherits(ibd, "error")) conditionMessage(ibd) else sprintf("(%d positions, %d progeny)", dim(ibd[[1]]$IBDarray)[1], dim(ibd[[1]]$IBDarray)[3]))
+  check("polyqtlR is refused above hexaploid", inherits(tryCatch(pp_polyqtlr(maps, off, data.frame(geno = character()), 8), error = function(e) e), "error"))
 }
 
 # ---------------------------------------------------------------- GWASpoly

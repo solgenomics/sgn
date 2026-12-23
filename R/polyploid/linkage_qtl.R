@@ -68,6 +68,9 @@ fail <- function(msg, hint = NULL) finish("failed", msg, hint)
 stage <- function(id, label, expr, fatal = TRUE) pp_stage(diag, id, label, expr, fatal = fatal, on_fatal = fail)
 
 engine <- params$qtl$engine %||% "qtlpoly"
+if (engine == "polyqtlR" && !is.na(suppressWarnings(as.integer(params$ploidy))) && as.integer(params$ploidy) > 6)
+  fail(sprintf("polyqtlR computes IBD probabilities with a hidden Markov model only for ploidy 2, 4 and 6 (this family: %s).", params$ploidy),
+       "Choose QTLpoly: it uses the MAPpoly HMM genotype probabilities, which work at any even ploidy.")
 pkgs <- c("mappoly", if (engine == "polyqtlR") "polyqtlR" else if (engine != "none") "qtlpoly")
 results$versions <- pp_versions(pkgs)
 for (p in pkgs) if (!requireNamespace(p, quietly = TRUE))
@@ -292,9 +295,11 @@ if (engine != "none" && length(traits) && !is.null(a$pheno) && file.exists(a$phe
       r <- stage("qtl_polyqtlR", "QTL interval mapping with polyqtlR", {
         off <- as.matrix(dat$geno.dose)
         off[off > ploidy] <- NA
+        # the HMM reads the parental dosages as columns P1 and P2
+        off <- cbind(P1 = dat$dosage.p1[rownames(off)], P2 = dat$dosage.p2[rownames(off)], off)
         pp_polyqtlr(maps, off, data.frame(geno = ind, pheno, check.names = FALSE), ploidy,
                     perm = as.integer(params$qtl$perm %||% 100), alpha = as.numeric(params$qtl$alpha %||% 0.05),
-                    cofactors = isTRUE(params$qtl$cofactors), ncpus = ncpus)
+                    cofactors = isTRUE(params$qtl$cofactors), ncpus = ncpus, error = as.numeric(params$map$error %||% 0.05))
       }, fatal = FALSE)
       if (!is.null(r)) {
         qtl <- stage("qtl_tables", "Summarising the QTL scans", pp_polyqtlr_tables(r), fatal = FALSE)

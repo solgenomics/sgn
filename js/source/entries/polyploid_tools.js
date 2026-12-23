@@ -114,8 +114,10 @@ function refreshOptionCards() {
     if (de === 'clustercall') $('#pp_d_ploidy').val('4');
     const fromProtocol = dosageFromProtocol();
     $('.pp-dosage-array').toggle(de === 'fitpoly' || de === 'clustercall');
+    const newVcf = de === 'updog' && dosageSource() === 'newvcf';
     $('.pp-d-src-protocol').toggle(fromProtocol);
-    $('.pp-d-src-file').toggle(!fromProtocol);
+    $('.pp-d-src-newvcf').toggle(newVcf);
+    $('.pp-d-src-file').toggle(de !== 'updog');
     if (state.wf === 'dosage') $('#pp_dataset_card').toggle(fromProtocol);
     // a stored map replaces the family, the genotypes and the MAPpoly settings
     const stored = state.wf === 'linkage_qtl' && mapSource() === 'stored';
@@ -236,6 +238,8 @@ function renderTubarPhotos() {
             }).join('') + '</div>').join('') + '</div>';
     }
     $('#pp_t_preview').html(h);
+    $('.pp-t-overwrite-row').toggle(!!(r.overwrite && r.overwrite.allowed));
+    if (!(r.overwrite && r.overwrite.allowed)) $('#pp_t_autosave_overwrite').prop('checked', false);
     renderSummary();
 }
 
@@ -326,8 +330,9 @@ function suggestAccessions(term) {
 }
 
 /** updog reading the read counts of a stored genotyping protocol */
+function dosageSource() { return $('#pp_d_source .bb-seg.on').data('v') || 'protocol'; }
 function dosageFromProtocol() {
-    return $('input[name=pp_dosage_engine]:checked').val() === 'updog' && ($('#pp_d_source .bb-seg.on').data('v') || 'protocol') === 'protocol';
+    return $('input[name=pp_dosage_engine]:checked').val() === 'updog' && dosageSource() === 'protocol';
 }
 
 // ---------------------------------------------------------------------------
@@ -505,7 +510,7 @@ function renderSummary() {
         items.push(['Engine', $('input[name=pp_dosage_engine]:checked').val()]);
         if (dosageFromProtocol()) {
             items.push(['Read counts', $('#pp_d_counts_protocol option:selected').val() ? $('#pp_d_counts_protocol option:selected').text() : '-']);
-            items.push(['Accessions', state.dataset ? state.dataset.name : '-']);
+            items.push(['Accessions', state.dataset ? state.dataset.name : 'every sample of the protocol']);
         } else {
             items.push(['File', ($('#pp_dosage_file')[0].files[0] || {}).name || '-']);
         }
@@ -516,6 +521,8 @@ function renderSummary() {
         const k = tubarCounts();
         items.push(['Photos', state.tubar ? k.chosen + ' photo(s) of ' + k.plots + ' plot(s)' : '-']);
         items.push(['Several photos of a plot', $('input[name=pp_t_combine]:checked').val() === 'mean' ? 'average the photos' : 'pool the tubers']);
+        const am = autosaveMapping();
+        items.push(['Save in Breedbase', $('#pp_t_autosave').is(':checked') ? Object.keys(am).length + ' trait(s) when finished' + ($('#pp_t_autosave_overwrite').is(':checked') ? ', replacing stored values' : '') : 'no (choose on the results)']);
     }
     $('#pp_summary').html('<dl>' + items.map(i => '<dt>' + esc(i[0]) + '</dt><dd>' + esc(i[1]) + '</dd>').join('') + '</dl>');
 }
@@ -530,11 +537,21 @@ function runCheck() {
             if (!tubarSelection()) errs.push('Choose a plot list or a dataset (step 2).');
             else if (state.tubar && !tubarCounts().usable) errs.push('None of the plots has a JPEG photo' + (state.tubar.tag ? ' tagged "' + state.tubar.tag + '"' : '') + '.');
             else if (state.tubar && !tubarCounts().chosen) errs.push('Every photo is unticked: tick the photos to measure (step 2).');
+            if ($('#pp_t_autosave').is(':checked')) {
+                const am = autosaveMapping();
+                if (state.tubar && !state.tubar.can_store) errs.push('Saving phenotypes needs a submitter or curator account: untick "Save the plot values in Breedbase" (step 3).');
+                if (!Object.keys(am).length) errs.push('Choose the trait of at least one measurement to save (step 3), or untick the automatic save.');
+                const bad = Object.keys(am).filter(k => !/\S\|\S+:\S+/.test(am[k]));
+                if (bad.length) errs.push('Pick the trait from the suggestions (name|ONTOLOGY:id) for: ' + bad.join(', ') + ' (step 3).');
+                const vals = Object.values(am);
+                if (new Set(vals).size !== vals.length) errs.push('One trait per measurement: the same trait is chosen twice (step 3).');
+            }
         } else if (state.wf === 'dosage' && dosageFromProtocol()) {
             const pr = state.protocols.find(x => String(x.protocol_id) === $('#pp_d_counts_protocol').val());
             if (!pr) errs.push('Choose the genotyping protocol with the read counts (step 2).');
             else if (!pr.n_markers) errs.push('This protocol has no marker details (old format): its read counts cannot be exported. Upload the VCF instead.');
-            if (!state.dataset) errs.push('Tick the dataset with the accessions to call (step 2).');
+        } else if (state.wf === 'dosage' && $('input[name=pp_dosage_engine]:checked').val() === 'updog') {
+            errs.push('Load the new VCF into Breedbase first (step 2), then choose its protocol under "A genotyping protocol in Breedbase".');
         } else if (!file) {
             errs.push('Choose the file to upload (step 2).');
         }
@@ -591,10 +608,24 @@ function startRun() {
             const sel = tubarSelection();
             Object.keys(sel).forEach(k => fd.append(k, sel[k]));
             fd.append('combine', $('input[name=pp_t_combine]:checked').val() || 'pool');
+            if ($('#pp_t_autosave').is(':checked')) {
+                const am = autosaveMapping();
+                const k = tubarCounts();
+                const over = $('#pp_t_autosave_overwrite').is(':checked');
+                const ok = window.confirm('Save the TubAR values in Breedbase when the job finishes?\n\n'
+                    + k.plots + ' plot(s), ' + k.chosen + ' photo(s)\n'
+                    + Object.keys(am).map(c => '  ' + c + '  \u2192  ' + am[c]).join('\n') + '\n\n'
+                    + (over ? 'Values already stored for these plots and traits will be REPLACED.' : 'Values already stored for these plots and traits are kept (the new ones are skipped).'));
+                if (!ok) { $('#pp_run').prop('disabled', false); return; }
+                try { window.localStorage.setItem(TUBAR_TRAITS_KEY, JSON.stringify(am)); } catch (e) { /* private mode */ }
+                fd.append('auto_save', 1);
+                fd.append('mapping', JSON.stringify(am));
+                fd.append('overwrite', over ? 1 : 0);
+            }
         } else if (state.wf === 'dosage' && dosageFromProtocol()) {
             fd.append('source', 'protocol');
             fd.append('counts_protocol_id', $('#pp_d_counts_protocol').val());
-            fd.append('dataset_id', state.dataset.dataset_id);
+            if (state.dataset) fd.append('dataset_id', state.dataset.dataset_id);
         } else {
             fd.append('file', $('#pp_dosage_file')[0].files[0]);
         }
@@ -1084,20 +1115,45 @@ function dosageHtml(runId, res) {
 function openLoadForm(runId) {
     const box = $('#pp_load');
     box.html('<span class="bb-spin"></span> Preparing the file for the genotype loader...');
-    Promise.all([get('/ajax/polyploid/load_options'), post('/ajax/polyploid/archive_calls', { run_id: runId })]).then(([o, a]) => {
-        state.load = { runId: runId, fileId: a.file_id, options: o };
-        const d = a.defaults || {};
+    Promise.all([get('/ajax/polyploid/load_options'), post('/ajax/polyploid/archive_calls', { run_id: runId })]).then(([o, a]) =>
+        renderLoadForm(box, { fileId: a.file_id, options: o, defaults: a.defaults || {}, projectName: 'Polyploid dosage calls ' + runId.slice(3, 11), kind: 'calls' })
+    ).catch(e => box.html(alertBox('danger', esc(e.message))));
+}
+
+/** a new VCF of read counts: archived, then stored by the standard loader */
+function openNewVcfLoad() {
+    const box = $('#pp_d_newvcf_load');
+    const file = $('#pp_d_newvcf')[0].files[0];
+    if (!file) { box.html(alertBox('warning', 'Choose the VCF file.')); return; }
+    box.html('<span class="bb-spin"></span> Reading and archiving the VCF...');
+    const fd = new FormData();
+    fd.append('file', file);
+    Promise.all([get('/ajax/polyploid/load_options'), post('/ajax/polyploid/archive_vcf', fd, true)]).then(([o, a]) => {
+        const warn = a.has_counts ? '' : alertBox('warning', 'This VCF declares no read counts (FORMAT AD, or RA and AO): updog cannot call dosages from it. Load it only if you need it in Breedbase for another reason.');
+        renderLoadForm(box, { fileId: a.file_id, options: o, defaults: a.defaults || {}, projectName: (a.defaults || {}).project_name, kind: 'counts',
+                              intro: '<p>' + a.n_samples + ' samples; FORMAT fields: ' + esc(asList(a.format).join(', ')) + '.</p>' + warn });
+    }).catch(e => box.html(alertBox('danger', esc(e.message))));
+}
+
+/** the form of the standard genotype loader: project and protocol */
+function renderLoadForm(box, L) {
+    // one form at a time (its fields have fixed ids)
+    $('#pp_load, #pp_d_newvcf_load').not(box).empty();
+    {
+        const o = L.options;
+        state.load = { fileId: L.fileId, options: o, kind: L.kind };
+        const d = L.defaults || {};
         const opt = (list, f) => list.map(x => '<option value="' + esc(f ? f(x)[0] : x) + '">' + esc(f ? f(x)[1] : x) + '</option>').join('');
         const projects = asList(o.projects);
         const year = new Date().getFullYear();
-        let h = '';
+        let h = L.intro || '';
         if (!d.has_positions) h += alertBox('warning', 'These calls have no marker positions (chromosome 0 and the row number). Load them into a protocol only if positions are not needed, or run the calling again with the marker positions of a protocol.');
         h += '<div class="pp-load-form"><h4>Genotyping project</h4><div class="bb-segs" id="pp_load_proj_mode"><button type="button" class="bb-seg on" data-v="new">New project</button>'
             + (projects.length ? '<button type="button" class="bb-seg" data-v="existing">Existing project</button>' : '') + '</div>'
             + '<div class="pp-load-existing" style="display:none"><select class="form-control" id="pp_load_project">' + opt(projects, p => [p.id, p.name + (p.year ? ' (' + p.year + ')' : '') + (asList(p.protocols).length ? ' - protocol: ' + asList(p.protocols).map(x => x.name).join(', ') : '')]) + '</select>'
             + '<div class="pp-muted">A project holds one protocol: the calls are added to that protocol, or to a new protocol when the project has none.</div></div>'
             + '<div class="pp-load-new form-inline pp-form-row">'
-            + '<label>Name <input class="form-control" id="pp_load_pname" value="' + esc('Polyploid dosage calls ' + runId.slice(3, 11)) + '" /></label>'
+            + '<label>Name <input class="form-control" id="pp_load_pname" value="' + esc(L.projectName || '') + '" /></label>'
             + '<label>Breeding program <select class="form-control" id="pp_load_program">' + opt(asList(o.programs), p => [p.id, p.name]) + '</select></label>'
             + '<label>Year <input class="form-control pp-num" id="pp_load_year" value="' + year + '" /></label>'
             + '<label>Facility <select class="form-control" id="pp_load_facility">' + opt(asList(o.facilities).length ? asList(o.facilities) : ['None']) + '</select></label>'
@@ -1114,7 +1170,7 @@ function openLoadForm(runId) {
             + '<span class="pp-muted">The loader validates the file (sample names, markers) and runs as a background job.</span><div id="pp_load_msg"></div></div>';
         if (!o.can_upload) h = alertBox('warning', 'Loading genotypes needs a submitter or curator account.');
         box.html(h);
-    }).catch(e => box.html(alertBox('danger', esc(e.message))));
+    }
 }
 
 function loadProjectChanged() {
@@ -1168,7 +1224,9 @@ function sendToLoader() {
             $('#pp_load_go').prop('disabled', false);
             return;
         }
-        $('#pp_load_msg').html(alertBox('success', 'The genotype loader is validating and storing the calls (job ' + esc(r.job_id) + '). Follow it in <a href="/breeders/upload" target="_blank">Manage &gt; Upload (uploads in progress)</a>; when it finishes the protocol appears in the linkage and GWAS workflows.'));
+        $('#pp_load_msg').html(alertBox('success', L.kind === 'counts'
+            ? 'The genotype loader is validating and storing the VCF (job ' + esc(r.job_id) + '). Follow it in <a href="/breeders/upload" target="_blank">Manage &gt; Upload (uploads in progress)</a>. When it finishes, <button type="button" class="btn btn-default btn-xs" id="pp_d_use_protocol">refresh the protocols</button> and choose it to call the dosages.'
+            : 'The genotype loader is validating and storing the calls (job ' + esc(r.job_id) + '). Follow it in <a href="/breeders/upload" target="_blank">Manage &gt; Upload (uploads in progress)</a>; when it finishes the protocol appears in the linkage and GWAS workflows.'));
     }).fail(x => {
         $('#pp_load_msg').html(alertBox('danger', 'The genotype loader refused the request (' + x.status + ').'));
         $('#pp_load_go').prop('disabled', false);
@@ -1177,6 +1235,30 @@ function sendToLoader() {
 
 /** TubAR: choose the trait of each measurement, then store the plot values */
 const TUBAR_TRAITS_KEY = 'pp_tubar_traits';
+const TUBAR_COLUMNS = [
+    ['bbox.height', 'Tuber length (longest side of the minimal box)', 'pixels'], ['bbox.width', 'Tuber width (shortest side of the minimal box)', 'pixels'],
+    ['lw_ratio', 'Length / width ratio', 'ratio'], ['max.length', 'Longest distance across the outline', 'pixels'],
+    ['perim', 'Perimeter', 'pixels'], ['convex.perim', 'Perimeter of the convex hull', 'pixels'], ['area', 'Area', 'pixels\u00b2'],
+    ['chull.area', 'Area of the convex hull', 'pixels\u00b2'], ['roundness', 'Roundness', '0-1'], ['compactness', 'Compactness', '0-1'],
+    ['redness', 'Skin redness (a*)', 'CIELAB a*'], ['lightness', 'Skin lightness (L*)', 'CIELAB L*'], ['skinning', 'Skinning', 'fraction']
+];
+function rememberedTraits() {
+    try { return JSON.parse(window.localStorage.getItem(TUBAR_TRAITS_KEY) || '{}'); } catch (e) { return {}; }
+}
+function renderAutosaveTable() {
+    if ($('#pp_t_autosave_table .pp-t-auto').length) return;
+    const rem = rememberedTraits();
+    $('#pp_t_autosave_table').html('<div class="bb-table-wrap"><table class="bb-table"><thead><tr><th>TubAR measurement</th><th>Unit</th><th>Breedbase trait</th></tr></thead><tbody>'
+        + TUBAR_COLUMNS.map(c => '<tr><td>' + esc(c[1]) + ' <code class="pp-muted">' + esc(c[0]) + '</code></td><td>' + esc(c[2]) + '</td>'
+            + '<td><input class="form-control input-sm pp-t-trait pp-t-auto" data-col="' + esc(c[0]) + '" list="pp_t_trait_list" placeholder="type to search, e.g. tuber length" autocomplete="off" size="44" value="' + esc(rem[c[0]] || '') + '" /></td></tr>').join('')
+        + '</tbody></table></div><datalist id="pp_t_trait_list"></datalist>');
+}
+/** traits chosen before the run: { column: 'name|DB:acc' } */
+function autosaveMapping() {
+    const m = {};
+    $('.pp-t-auto').each(function() { const v = $(this).val().trim(); if (v) m[$(this).data('col')] = v; });
+    return m;
+}
 function loadTubarSave(runId) {
     const box = $('#pp_tubar_save');
     get('/ajax/polyploid/tubar_traits', { run_id: runId }).then(r => {
@@ -1189,16 +1271,21 @@ function loadTubarSave(runId) {
             + '<p class="pp-muted"><b>Units:</b> sizes are in <b>pixels</b> of the photo; they compare only between photos taken at the same camera height and zoom. Choose traits whose scale fits (pixels, or a ratio / index for length/width, roundness, compactness).</p>'
             + '<p><a class="btn btn-default btn-sm" href="/tools/compose" target="_blank"><span class="glyphicon glyphicon-plus"></span> Create a post-composed trait</a> '
             + '<a class="btn btn-link btn-sm" href="/search/traits" target="_blank">Search the traits</a> <span class="pp-muted">Created a trait in another tab? Type its name below.</span></p>';
-        if (st) h += alertBox('info', 'Already saved on ' + esc(st.date) + ': ' + st.n_values + ' values of ' + st.n_plots + ' plots (' + Object.keys(st.mapping || {}).map(k => esc(k) + ' &rarr; ' + esc(st.mapping[k])).join('; ') + ').');
+        const ar = r.auto_result;
+        if (r.auto_save && ar && ar.error) h += alertBox('danger', '<b>The automatic save did not work</b> (' + esc(ar.finished || '') + '):<pre class="pp-pre">' + esc(ar.error) + '</pre>Fix the traits below and save again.');
+        else if (r.auto_save && !ar) h += alertBox('info', 'The values will be saved automatically at the end of the job.');
+        if (st) h += alertBox('success', (st.automatic ? 'Saved automatically' : 'Saved') + ' on ' + esc(st.date) + ': ' + st.n_values + ' values of ' + st.n_plots + ' plots ('
+            + Object.keys(st.mapping || {}).map(k => esc(k) + ' &rarr; ' + esc(st.mapping[k])).join('; ') + ').' + existingMsg(st));
         h += '<div class="bb-table-wrap"><table class="bb-table"><thead><tr><th>TubAR measurement</th><th>Unit</th><th>Plots with a value</th><th>Breedbase trait</th></tr></thead><tbody>'
             + asList(r.columns).map(x => '<tr><td>' + esc(x.label) + ' <code class="pp-muted">' + esc(x.column) + '</code></td><td>' + esc(x.unit || '') + '</td><td>' + x.n_values + '</td>'
                 + '<td><input class="form-control input-sm pp-t-trait" data-col="' + esc(x.column) + '" list="pp_t_trait_list" placeholder="type to search, e.g. tuber length" autocomplete="off" size="44" value="'
-                + esc((st && st.mapping && st.mapping[x.column]) || remembered[x.column] || '') + '" /></td></tr>').join('')
+                + esc((st && st.mapping && st.mapping[x.column]) || (r.auto_save && r.auto_save.mapping && r.auto_save.mapping[x.column]) || remembered[x.column] || '') + '" /></td></tr>').join('')
             + '</tbody></table></div><datalist id="pp_t_trait_list"></datalist>';
         if (!r.can_store) {
             h += alertBox('info', 'Saving phenotypes needs a submitter or curator account: download the phenotype file instead, with the trait names as column headers.');
         } else {
-            h += (r.can_overwrite ? '<div class="checkbox"><label><input type="checkbox" id="pp_t_overwrite" /> Overwrite values already stored for these plots and traits</label></div>' : '')
+            h += '<p class="pp-muted">Values already stored for a plot and trait are kept and the new value is skipped (traits measured once); only a curator can replace them.</p>'
+                + (r.can_overwrite ? '<div class="checkbox"><label><input type="checkbox" id="pp_t_overwrite" /> Replace values already stored for these plots and traits (curator)</label></div>' : '')
                 + '<button class="btn btn-primary" id="pp_t_store" data-run="' + esc(runId) + '"><span class="glyphicon glyphicon-floppy-disk"></span> Save the chosen traits</button> <span id="pp_t_store_msg"></span>';
         }
         box.html(h);
@@ -1211,6 +1298,11 @@ function suggestTraits(term) {
     if (!term || term.length < 2 || term.indexOf('|') >= 0) return;
     traitTimer = setTimeout(() => get('/ajax/polyploid/trait_search', { term: term }).then(r =>
         $('#pp_t_trait_list').html(asList(r.traits).map(t => '<option value="' + esc(t.trait) + '">' + (t.composed ? 'post-composed' : esc(t.db)) + '</option>').join(''))), 250);
+}
+
+function existingMsg(r) {
+    if (!r || !r.n_existing) return '';
+    return ' ' + r.n_existing + ' plot/trait value(s) were already stored: ' + (r.existing === 'replaced' ? 'replaced by the new values.' : 'kept (the new values were skipped).');
 }
 
 function tubarHtml(runId, res) {
@@ -1316,6 +1408,13 @@ export function init() {
         renderTubarPhotos();
     });
     $(document).on('click', '.pp-t-pick', function() { pickTubar($(this).data('v')); });
+    $(document).on('change', '#pp_t_autosave', function() {
+        if (this.checked) renderAutosaveTable();
+        $('.pp-t-autosave-opts').toggle(this.checked);
+        $('.pp-t-overwrite-row').toggle(!!(state.tubar && state.tubar.overwrite && state.tubar.overwrite.allowed));
+        renderSummary();
+    });
+    $(document).on('change', '.pp-t-auto, #pp_t_autosave_overwrite', renderSummary);
     $(document).on('input', '.pp-t-trait', function() { suggestTraits($(this).val()); });
     $(document).on('click', '#pp_t_store', function() {
         const btn = $(this);
@@ -1328,7 +1427,7 @@ export function init() {
         btn.prop('disabled', true);
         $('#pp_t_store_msg').html('<span class="bb-spin"></span> Checking and saving the values...');
         post('/ajax/polyploid/tubar_store', { run_id: btn.data('run'), mapping: JSON.stringify(mapping), overwrite: $('#pp_t_overwrite').is(':checked') ? 1 : 0 }).then(r => {
-            $('#pp_t_store_msg').html(alertBox('success', r.n_values + ' values saved for ' + r.n_plots + ' plots.' + (r.warnings ? '<pre class="pp-pre">' + esc(r.warnings) + '</pre>' : '')));
+            $('#pp_t_store_msg').html(alertBox('success', r.n_values + ' values saved for ' + r.n_plots + ' plots.' + existingMsg(r)));
         }).catch(e => {
             btn.prop('disabled', false);
             $('#pp_t_store_msg').html(alertBox('danger', '<pre class="pp-pre">' + esc(e.message) + '</pre>'));
@@ -1384,6 +1483,11 @@ export function init() {
     });
     $(document).on('change', '#pp_load_project', loadProjectChanged);
     $(document).on('click', '#pp_load_go', sendToLoader);
+    $(document).on('click', '#pp_d_newvcf_go', openNewVcfLoad);
+    $(document).on('click', '#pp_d_use_protocol', function() {
+        $('#pp_d_source .bb-seg').removeClass('on'); $('#pp_d_source .bb-seg[data-v=protocol]').addClass('on');
+        loadProtocols(); refreshOptionCards(); renderSummary();
+    });
     $(document).on('click', '#pp_d_source .bb-seg', function() {
         $('#pp_d_source .bb-seg').removeClass('on'); $(this).addClass('on'); refreshOptionCards(); renderSummary();
     });

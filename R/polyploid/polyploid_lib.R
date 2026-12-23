@@ -290,11 +290,16 @@ pp_qtlpoly_tables <- function(res) {
        profile = if (length(prof)) do.call(rbind, prof) else NULL)
 }
 
-# polyqtlR interval mapping (IBD probabilities from the MAPpoly maps)
-pp_polyqtlr <- function(maps, offspring_dose, pheno, ploidy, perm = 100, alpha = 0.05, cofactors = FALSE, ncpus = 1) {
+# polyqtlR interval mapping on the phased MAPpoly maps. IBD probabilities
+# come from polyqtlR's hidden Markov model (method "hmm"), which exists for
+# ploidy 2, 4 and 6 only; the heuristic method is never used. Higher
+# ploidy goes to QTLpoly on the MAPpoly HMM probabilities.
+pp_polyqtlr <- function(maps, offspring_dose, pheno, ploidy, perm = 100, alpha = 0.05, cofactors = FALSE, ncpus = 1, error = 0.05) {
+  if (!ploidy %in% c(2, 4, 6))
+    stop(sprintf("polyqtlR has a hidden Markov model for ploidy 2, 4 and 6 only (this map: %d); use QTLpoly.", ploidy))
   phased <- polyqtlR::convert_mappoly_to_phased.maplist(maps)
   ibd <- polyqtlR::estimate_IBD(genotypes = offspring_dose, phased_maplist = phased, ploidy = ploidy,
-                                method = "heur", ncores = ncpus)
+                                method = "hmm", error = error, ncores = ncpus)
   out <- list()
   cof <- list()
   for (t in setdiff(names(pheno), "geno")) {
@@ -329,11 +334,13 @@ pp_polyqtlr_tables <- function(res) {
       sub <- q[q$chromosome == lg, ]
       i <- which.max(sub$LOD)
       if (length(i) && !is.na(thr) && sub$LOD[i] >= thr) {
-        sup <- tryCatch(polyqtlR::findSupport(s, linkage_group = lg, LOD_support = 2), error = function(e) NULL)
+        # findSupport returns c(lower, upper) in cM
+        sup <- tryCatch(as.numeric(polyqtlR::findSupport(s, linkage_group = lg, LOD_support = 2)), error = function(e) NULL)
+        ok <- length(sup) == 2 && all(is.finite(sup))
         qtls[[length(qtls) + 1]] <- data.frame(trait = t, LG = lg, Pos = sub$position[i], LOD = sub$LOD[i],
-                                               threshold = thr,
-                                               lower_cM = if (!is.null(sup)) min(sup$position) else NA,
-                                               upper_cM = if (!is.null(sup)) max(sup$position) else NA)
+                                               threshold = unname(thr),
+                                               lower_cM = if (ok) min(sup) else NA,
+                                               upper_cM = if (ok) max(sup) else NA)
       }
     }
   }

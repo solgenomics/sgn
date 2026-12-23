@@ -80,8 +80,7 @@ use Text::CSV;
 use CXGN::UploadFile;
 use SGN::Image;
 use CXGN::Onto;
-use CXGN::Phenotypes::StorePhenotypes;
-use CXGN::BreederSearch;
+use CXGN::Polyploid::TubarStore;
 use CXGN::Trial::Search;
 use CXGN::BreedersToolbox::Projects;
 
@@ -341,6 +340,7 @@ sub _check {
         push @errors, 'QTLpoly is not installed on this server; choose polyqtlR or map only.' if $engine eq 'qtlpoly' && !$versions->{qtlpoly};
         push @errors, 'polyqtlR is not installed on this server; choose QTLpoly or map only.' if $engine eq 'polyqtlR' && !$versions->{polyqtlR};
         push @errors, 'MAPpoly maps even ploidy levels only (2, 4, 6, 8...).' if $ploidy && $ploidy % 2;
+        push @errors, _polyqtlr_ploidy_msg($ploidy) if $engine eq 'polyqtlR' && $ploidy && $ploidy > 6;
     }
     if ($wf eq 'gwas') {
         push @errors, 'GWASpoly is not installed on this server.' if !$versions->{GWASpoly};
@@ -587,6 +587,7 @@ sub _check_stored_map {
 
     my $ploidy = $info->{ploidy};
     $facts{ploidy} = $ploidy;
+    push @errors, _polyqtlr_ploidy_msg($ploidy) if $engine eq 'polyqtlR' && $ploidy && $ploidy > 6;
     push @warnings, "The stored map has ploidy $ploidy: it is used instead of $p->{ploidy}." if $p->{ploidy} && $ploidy && $p->{ploidy} != $ploidy;
     my $ds = CXGN::Dataset->new({ people_schema => _people_schema($c), schema => $schema, sp_dataset_id => $p->{dataset_id} });
     my %in_ds = map { $_->[1] => $_->[0] } @{ $ds->retrieve_accessions() || [] };
@@ -820,12 +821,19 @@ sub upload_run : Path('/ajax/polyploid/upload_run') Args(0) {
         my $pid = $c->req->param('counts_protocol_id') // '';
         my $dsid = $c->req->param('dataset_id') // '';
         if ($pid !~ /^\d+$/) { $c->stash->{rest} = { error => 'Choose the genotyping protocol with the read counts.' }; return; }
-        if ($dsid !~ /^\d+$/) { $c->stash->{rest} = { error => 'Choose a dataset with the accessions to call.' }; return; }
         my $schema = _schema($c);
-        my $ds = try { CXGN::Dataset->new({ people_schema => _people_schema($c), schema => $schema, sp_dataset_id => $dsid }) };
-        my $acc = $ds ? (try { $ds->retrieve_accessions() } || []) : [];
-        if (!@$acc) { $c->stash->{rest} = { error => 'The dataset has no accessions.' }; return; }
         my $poly = CXGN::Polyploid->new({ schema => $schema });
+        # the accessions to call: those of a dataset, or every sample of the protocol
+        my ($ds, $acc);
+        if ($dsid =~ /^\d+$/) {
+            $ds = try { CXGN::Dataset->new({ people_schema => _people_schema($c), schema => $schema, sp_dataset_id => $dsid }) };
+            $acc = $ds ? (try { $ds->retrieve_accessions() } || []) : [];
+            if (!@$acc) { $c->stash->{rest} = { error => 'The dataset has no accessions.' }; return; }
+        } else {
+            $dsid = '';
+            $acc = $poly->protocol_samples($pid);
+            if (!@$acc) { $c->stash->{rest} = { error => 'This protocol has no genotyped samples.' }; return; }
+        }
         ($counts_protocol) = grep { $_->{protocol_id} == $pid } @{ $poly->protocols() };
         if (!$counts_protocol) { $c->stash->{rest} = { error => 'Genotyping protocol not found.' }; return; }
         if (!$counts_protocol->{n_markers}) {
@@ -833,14 +841,19 @@ sub upload_run : Path('/ajax/polyploid/upload_run') Args(0) {
             return;
         }
         $samples = $acc;
-        $fname = "$counts_protocol->{name} (" . scalar(@$acc) . ' accessions of dataset ' . $ds->name() . ')';
+        $fname = "$counts_protocol->{name} (" . scalar(@$acc) . ($ds ? ' accessions of dataset ' . $ds->name() : ' samples, the whole protocol') . ')';
         $ext = 'vcf';
     } else {
         $upload = $c->req->upload('file');
         if (!$upload) { $c->stash->{rest} = { error => 'Choose a file to upload.' }; return; }
         $fname = basename($upload->filename);
         $ext = lc(($fname =~ /\.([A-Za-z0-9]+(\.gz)?)$/)[0] // '');
-        my %ok = (tubar => [qw(zip)], updog => [qw(vcf vcf.gz csv txt tsv)], fitpoly => [qw(csv txt tsv)], clustercall => [qw(csv txt tsv)]);
+        # a new VCF is loaded into a genotyping project and protocol first (standard loader), then called from the protocol
+        if ($tool eq 'updog') {
+            $c->stash->{rest} = { error => 'Load the VCF into Breedbase first (a genotyping project and protocol), then call the dosages from that protocol.' };
+            return;
+        }
+        my %ok = (fitpoly => [qw(csv txt tsv)], clustercall => [qw(csv txt tsv)]);
         if (!grep { $_ eq $ext } @{ $ok{$tool} }) {
             $c->stash->{rest} = { error => "Upload a " . join(' or ', map { ".$_" } @{ $ok{$tool} }) . " file." };
             return;
@@ -879,6 +892,31 @@ sub upload_run : Path('/ajax/polyploid/upload_run') Args(0) {
         },
     );
     $params{inputs} = { source => $source };
+    my $auto_save;
+    if ($tool eq 'tubar' && $c->req->param('auto_save')) {
+        my $role = $c->user->get_object->get_user_type() // '';
+        if ($role ne 'submitter' && $role ne 'curator') { $c->stash->{rest} = { error => 'Saving phenotypes needs a submitter or curator account: untick "Save in Breedbase when finished".' }; return; }
+        my $overwrite = $c->req->param('overwrite') ? 1 : 0;
+        if ($overwrite && !CXGN::Polyploid::TubarStore::overwrite_permission(_schema($c)->storage->dbh, _person_id($c))->{allowed}) {
+            $c->stash->{rest} = { error => 'Only a curator can replace values already stored: untick "Replace values already stored" (the stored values are then kept).' };
+            return;
+        }
+        my ($map, $merr) = CXGN::Polyploid::TubarStore::clean_mapping(try { decode_json($c->req->param('mapping') // '{}') } catch { {} });
+        if ($merr) { $c->stash->{rest} = { error => $merr }; return; }
+        # the traits must exist now, not only when the job ends
+        my $sch = _schema($c);
+        my $dbs = _trait_dbs($sch);
+        my @missing;
+        foreach my $t (sort values %$map) {
+            my ($name, $db, $acc) = $t =~ /^(.*)\|([^|:]+):(\S+)$/;
+            my ($ok) = $sch->storage->dbh->selectrow_array(
+                "SELECT t.cvterm_id FROM cvterm t JOIN dbxref x ON x.dbxref_id = t.dbxref_id JOIN db ON db.db_id = x.db_id
+                  WHERE db.name = ? AND x.accession = ? AND db.name = ANY(?) AND t.is_obsolete = 0", undef, $db // '', $acc // '', $dbs);
+            push @missing, $t if !$ok;
+        }
+        if (@missing) { $c->stash->{rest} = { error => 'Not a trait of the trait ontologies (' . join(', ', @$dbs) . '): ' . join('; ', @missing) . '.' }; return; }
+        $auto_save = { mapping => $map, overwrite => $overwrite, confirmed => strftime('%Y-%m-%d %H:%M:%S', localtime) };
+    }
     if ($images) {
         $params{inputs}->{$_} = $images->{$_} for qw(list_id dataset_id source_name tag per_unit n_units n_units_with_images n_used n_skipped n_excluded);
         $params{inputs}->{excluded_image_ids} = [ map { $_->{image_id} + 0 } @{ $images->{excluded} } ];
@@ -886,7 +924,7 @@ sub upload_run : Path('/ajax/polyploid/upload_run') Args(0) {
     if ($counts_protocol) {
         $params{inputs}->{counts_protocol_id} = $counts_protocol->{protocol_id} + 0;
         $params{inputs}->{protocol_id} = $counts_protocol->{protocol_id} + 0;
-        $params{inputs}->{dataset_id} = $c->req->param('dataset_id') + 0;
+        $params{inputs}->{dataset_id} = ($c->req->param('dataset_id') // '') =~ /^\d+$/ ? $c->req->param('dataset_id') + 0 : undef;
         $params{inputs}->{reference_genome} = $counts_protocol->{reference_genome};
         $params{inputs}->{species} = $counts_protocol->{species};
     }
@@ -900,6 +938,8 @@ sub upload_run : Path('/ajax/polyploid/upload_run') Args(0) {
     write_file("$base.params.json", { binmode => ':raw' }, _json()->encode(\%params));
     my $basepath = $c->config->{basepath};
     my $dbconf = ($counts_protocol || $pos_pid) ? _write_dbconf($c, $base) : undef;
+    # automatic save of the TubAR traits: its own connection file, read at the end
+    my $store_conf = $auto_save ? _write_dbconf($c, "$base.store") : undef;
     my $export = '';
     my $perl = 'perl -I' . _shell_quote("$basepath/lib") . ' ' . _shell_quote("$basepath/bin/polyploid_genotypes.pl") . ' --conf=' . _shell_quote($dbconf // '');
     if ($counts_protocol) {
@@ -912,13 +952,18 @@ sub upload_run : Path('/ajax/polyploid/upload_run') Args(0) {
     my $cmd = '( ' . $export . 'Rscript ' . _shell_quote("$basepath/R/polyploid/$script{$tool}") . " --engine=$tool " . ($images ? '--images=' : '--input=') . _shell_quote($input)
         . ' --params=' . _shell_quote("$base.params.json") . ' --out=' . _shell_quote($base)
         . ($pos_pid ? ' --markers=' . _shell_quote("$base.markers.txt") : '')
+        # the save never fails the run: the exit code is TubAR's
+        . ($store_conf ? ' && { perl -I' . _shell_quote("$basepath/lib") . ' ' . _shell_quote("$basepath/bin/polyploid_store_traits.pl")
+            . ' --conf=' . _shell_quote($store_conf) . " --run=$run_id --dir=" . _shell_quote($dir) . ' --basepath=' . _shell_quote($basepath)
+            . ' --composable_check=' . ($c->config->{composable_validation_check_name} ? 1 : 0) . ' --repeat_measures=' . ($c->config->{allow_repeat_measures} ? 1 : 0)
+            . ' || true; }' : '')
         . ' ) > ' . _shell_quote("$base.log") . ' 2>&1; echo $? > ' . _shell_quote("$base.exit");
     my %label = (updog => 'Dosage calling (updog)', fitpoly => 'Dosage calling (fitPoly)', clustercall => 'Dosage calling (ClusterCall)', tubar => 'Tuber images (TubAR)');
     my $meta = { run_id => $run_id, workflow => $tool, name => "$label{$tool}: $fname", sp_person_id => _person_id($c),
-                 created => strftime('%Y-%m-%d %H:%M:%S', localtime), params => \%params };
+                 created => strftime('%Y-%m-%d %H:%M:%S', localtime), params => \%params, ($auto_save ? (auto_save => $auto_save) : ()) };
     my $err = _submit($c, $run_id, $cmd, $meta->{name}, $meta);
     if ($err) {
-        unlink($dbconf) if $dbconf;
+        unlink(grep { $_ } ($dbconf, $store_conf));
         $c->stash->{rest} = { error => $err };
         return;
     }
@@ -1043,7 +1088,7 @@ sub _archive {
     try {
         make_path($to);
         opendir(my $D, $dir) or die "cannot read $dir";
-        foreach my $f (grep { /^\Q$run_id\E\.(meta\.json|params\.json|manifest\.json|results\.json|report\.json|log|exit|archived|\w+\.csv|plot_\w+\.png|calls\.vcf|genoprob\.rds)$/ } readdir($D)) {
+        foreach my $f (grep { /^\Q$run_id\E\.(meta\.json|params\.json|manifest\.json|results\.json|report\.json|log|exit|archived|\w+\.csv|plot_\w+\.png|calls\.vcf|genoprob\.rds|autosave\.json)$/ } readdir($D)) {
             copy("$dir/$f", "$to/$f");
         }
         closedir($D);
@@ -1606,8 +1651,11 @@ sub tubar_images : Path('/ajax/polyploid/tubar_images') Args(0) {
         $x->{thumb} = $img ? (try { $img->get_image_url('thumbnail') }) : undef;
         delete $x->{path};
     }
+    my $perm = CXGN::Polyploid::TubarStore::overwrite_permission(_schema($c)->storage->dbh, _person_id($c));
+    my $role = $c->user->get_object->get_user_type() // '';
     delete $sel->{$_} for qw(used excluded skipped);
-    $c->stash->{rest} = { %$sel, photos => \@photos, truncated => $truncated };
+    $c->stash->{rest} = { %$sel, photos => \@photos, truncated => $truncated, overwrite => $perm,
+                          can_store => ($role eq 'submitter' || $role eq 'curator') ? 1 : 0 };
 }
 
 
@@ -1616,19 +1664,6 @@ sub tubar_images : Path('/ajax/polyploid/tubar_images') Args(0) {
 # ontology (or a post-composed trait) chosen by the user
 # ---------------------------------------------------------------------------
 
-# what each TubAR column is, and its unit (sizes are in pixels of the photo)
-my %TUBAR_COLUMN = (
-    'bbox.height' => [ 'Tuber length (longest side of the minimal box)', 'pixels' ],
-    'bbox.width' => [ 'Tuber width (shortest side of the minimal box)', 'pixels' ],
-    'lw_ratio' => [ 'Length / width ratio', 'ratio' ],
-    'max.length' => [ 'Longest distance across the outline', 'pixels' ],
-    'perim' => [ 'Perimeter', 'pixels' ],
-    'convex.perim' => [ 'Perimeter of the convex hull', 'pixels' ],
-    'area' => [ 'Area', 'pixels²' ],
-    'chull.area' => [ 'Area of the convex hull', 'pixels²' ],
-    'roundness' => [ 'Roundness (4π hull area / hull perimeter²)', '0-1' ],
-    'compactness' => [ 'Compactness (4π area / perimeter²)', '0-1' ],
-);
 
 sub _trait_dbs {
     my $schema = shift;
@@ -1674,12 +1709,16 @@ sub tubar_traits : Path('/ajax/polyploid/tubar_traits') Args(0) {
     my @columns = map {
         my $col = $_;
         my $n = grep { defined $_->{$col} && $_->{$col} =~ /^-?[0-9.]+(e[-+]?\d+)?$/i } @$rows;
-        { column => $col, label => ($TUBAR_COLUMN{$col} || [ "TubAR $col" ])->[0], unit => ($TUBAR_COLUMN{$col} || [ undef, '' ])->[1], n_values => $n + 0 }
-    } sort { (exists $TUBAR_COLUMN{$a} ? 0 : 1) <=> (exists $TUBAR_COLUMN{$b} ? 0 : 1) || $a cmp $b } @cols;
+        my $d = $CXGN::Polyploid::TubarStore::COLUMN{$col};
+        { column => $col, label => $d ? $d->[1] : "TubAR $col", unit => $d ? $d->[2] : '', n_values => $n + 0 }
+    } sort { (exists $CXGN::Polyploid::TubarStore::COLUMN{$a} ? 0 : 1) <=> (exists $CXGN::Polyploid::TubarStore::COLUMN{$b} ? 0 : 1) || $a cmp $b } @cols;
     my $role = $c->user->get_object->get_user_type() // '';
+    my $perm = CXGN::Polyploid::TubarStore::overwrite_permission(_schema($c)->storage->dbh, _person_id($c));
     $c->stash->{rest} = {
-        columns => \@columns, n_plots => scalar(@$rows), stored => $meta->{stored_traits},
-        can_store => ($role eq 'submitter' || $role eq 'curator') ? 1 : 0, can_overwrite => $role eq 'curator' ? 1 : 0,
+        columns => \@columns, n_plots => scalar(@$rows), stored => $meta->{stored_traits}, overwrite => $perm,
+        auto_save => $meta->{auto_save},
+        auto_result => -e "$dir/$run_id.autosave.json" ? (try { decode_json(read_file("$dir/$run_id.autosave.json", binmode => ':raw')) }) : undef,
+        can_store => ($role eq 'submitter' || $role eq 'curator') ? 1 : 0, can_overwrite => $perm->{allowed},
         ontologies => _trait_dbs(_schema($c)),
     };
 }
@@ -1691,60 +1730,79 @@ sub tubar_store : Path('/ajax/polyploid/tubar_store') Args(0) {
     my $role = $c->user->get_object->get_user_type() // '';
     if ($role ne 'submitter' && $role ne 'curator') { $c->stash->{rest} = { error => 'Saving phenotypes needs a submitter or curator account.' }; return; }
     my $overwrite = $c->req->param('overwrite') ? 1 : 0;
-    if ($overwrite && $role ne 'curator') { $c->stash->{rest} = { error => 'Only a curator can overwrite values already stored.' }; return; }
     my $run_id = $c->req->param('run_id');
     my ($meta, $dir) = _run($c, $run_id);
     if (!$meta || ($meta->{workflow} // '') ne 'tubar') { $c->stash->{rest} = { error => 'TubAR run not found.' }; return; }
     my $map = try { decode_json($c->req->param('mapping') // '{}') } catch { {} };
-    my %map = map { $_ => $map->{$_} } grep { defined $map->{$_} && $map->{$_} =~ /\S\|\S+:\S+/ } keys %$map;
-    if (!%map) { $c->stash->{rest} = { error => 'Choose the trait of at least one TubAR measurement.' }; return; }
-    my %dup;
-    push @{ $dup{ $map{$_} } }, $_ for keys %map;
-    my @dups = grep { @{ $dup{$_} } > 1 } keys %dup;
-    if (@dups) { $c->stash->{rest} = { error => 'One trait per measurement: ' . join('; ', map { "$_ is chosen for " . join(' and ', @{ $dup{$_} }) } @dups) . '.' }; return; }
-
-    my $rows = try { _read_csv("$dir/$run_id.phenotypes.csv") } || [];
-    my (%values, %plots, $n);
-    foreach my $r (@$rows) {
-        my $plot = $r->{observationunit_name} // next;
-        foreach my $col (keys %map) {
-            my $v = $r->{$col};
-            next if !defined $v || $v !~ /^-?[0-9.]+(e[-+]?\d+)?$/i;
-            $values{$plot}->{ $map{$col} } = [ $v + 0, '' ];
-            $plots{$plot} = 1;
-            $n++;
-        }
-    }
-    if (!$n) { $c->stash->{rest} = { error => 'The chosen measurements have no value.' }; return; }
-
     my $pid = _person_id($c);
-    my $schema = $c->dbic_schema('Bio::Chado::Schema', undef, $pid);
-    my $timestamp = strftime('%Y-%m-%d_%H:%M:%S', localtime);
     $c->tempfiles_subdir('/delete_nd_experiment_ids');
-    my $store = CXGN::Phenotypes::StorePhenotypes->new(
-        basepath => $c->config->{basepath}, dbhost => $c->config->{dbhost}, dbname => $c->config->{dbname},
-        dbuser => $c->config->{dbuser}, dbpass => $c->config->{dbpass},
-        temp_file_nd_experiment_id => $c->config->{basepath} . '/' . $c->tempfile(TEMPLATE => 'delete_nd_experiment_ids/fileXXXX'),
-        bcs_schema => $schema, metadata_schema => $c->dbic_schema('CXGN::Metadata::Schema', undef, $pid),
+    my $r = CXGN::Polyploid::TubarStore::store(
+        bcs_schema => $c->dbic_schema('Bio::Chado::Schema', undef, $pid),
+        metadata_schema => $c->dbic_schema('CXGN::Metadata::Schema', undef, $pid),
         phenome_schema => $c->dbic_schema('CXGN::Phenome::Schema', undef, $pid),
-        user_id => $pid, stock_list => [ sort keys %plots ], trait_list => [ sort values %map ], values_hash => \%values,
-        has_timestamps => 0, overwrite_values => $overwrite,
-        metadata_hash => { archived_file => 'none', archived_file_type => "TubAR, Tools for polyploids run $run_id", operator => $pid, date => $timestamp },
-        composable_validation_check_name => $c->config->{composable_validation_check_name},
-        allow_repeat_measures => $c->config->{allow_repeat_measures},
+        user_id => $pid, file => "$dir/$run_id.phenotypes.csv", mapping => $map, overwrite => $overwrite, run_id => $run_id,
+        basepath => $c->config->{basepath},
+        temp_file_nd_experiment_id => $c->config->{basepath} . '/' . $c->tempfile(TEMPLATE => 'delete_nd_experiment_ids/fileXXXX'),
+        (map { $_ => $c->config->{$_} } qw(dbhost dbname dbuser dbpass composable_validation_check_name allow_repeat_measures)),
     );
-    my $text = sub { my $h = shift // ''; $h =~ s{<br\s*/?>}{\n}gi; $h =~ s/<[^>]+>//g; $h =~ s/\n{3,}/\n\n/g; $h =~ s/^\s+|\s+$//g; return $h; };
-    my ($warn, $err) = $store->verify();
-    if ($err) { $c->stash->{rest} = { error => $text->($err) }; return; }
-    my ($serr, $ok) = $store->store();
-    if ($serr) { $c->stash->{rest} = { error => $text->($serr) }; return; }
-    try {
-        CXGN::BreederSearch->new({ dbh => $c->dbc->dbh, dbname => $c->config->{dbname} })
-            ->refresh_matviews($c->config->{dbhost}, $c->config->{dbname}, $c->config->{dbuser}, $c->config->{dbpass}, 'fullview', 'concurrent', $c->config->{basepath});
-    };
-    $meta->{stored_traits} = { date => $timestamp, mapping => \%map, n_values => $n, n_plots => scalar(keys %plots), overwrite => $overwrite };
+    if ($r->{error}) { $c->stash->{rest} = { error => $r->{error} }; return; }
+    $meta->{stored_traits} = { %$r };
+    delete $meta->{stored_traits}->{success};
     try { write_file("$dir/$run_id.meta.json", { binmode => ':raw' }, _json()->encode($meta)) };
-    $c->stash->{rest} = { success => 1, n_values => $n, n_plots => scalar(keys %plots), warnings => $warn ? $text->($warn) : undef };
+    $c->stash->{rest} = { success => 1, (map { $_ => $r->{$_} } qw(n_values n_plots warnings n_existing existing)) };
+}
+
+
+# a new VCF for dosage calling: archived for the standard genotype loader
+# (/ajax/genotype/upload with archived_vcf_file_id), which stores it in a
+# genotyping project and protocol; updog then reads it from the protocol
+# MAPpoly (HMM, any even ploidy) builds every map; QTLpoly, the default, uses
+# its HMM genotype probabilities. polyqtlR's own IBD HMM covers ploidy 2-6.
+sub _polyqtlr_ploidy_msg {
+    my $ploidy = shift;
+    return "polyqtlR computes its IBD probabilities with a hidden Markov model only for ploidy 2, 4 and 6; for ploidy $ploidy use QTLpoly, which works on the MAPpoly HMM genotype probabilities at any even ploidy.";
+}
+
+sub archive_vcf : Path('/ajax/polyploid/archive_vcf') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    if (!_can_upload_genotypes($c)) { $c->stash->{rest} = { error => 'Loading genotypes needs a submitter or curator account.' }; return; }
+    my $upload = $c->req->upload('file');
+    if (!$upload) { $c->stash->{rest} = { error => 'Choose the VCF file.' }; return; }
+    my $fname = basename($upload->filename);
+    if ($fname !~ /\.vcf$/i) { $c->stash->{rest} = { error => 'Choose an uncompressed .vcf file (the genotype loader reads plain VCF).' }; return; }
+    # header: samples and the read-count fields updog needs
+    my (%format, @samples, $n_lines);
+    if (open(my $F, '<', $upload->tempname)) {
+        while (my $l = <$F>) {
+            if ($l =~ /^##FORMAT=<ID=([^,>]+)/) { $format{$1} = 1; next; }
+            if ($l =~ /^#CHROM/) { chomp $l; my @h = split /\t/, $l; @samples = @h[9 .. $#h]; next; }
+            next if $l =~ /^#/;
+            last if ++$n_lines >= 1;
+        }
+        close($F);
+    }
+    if (!@samples) { $c->stash->{rest} = { error => 'This file has no #CHROM header line with sample columns: is it a VCF?' }; return; }
+    my $counts = ($format{AD} || ($format{RA} && $format{AO})) ? 1 : 0;
+    my $person = $c->user->get_object;
+    my ($file_id) = try {
+        CXGN::UploadFile->new({
+            tempfile => $upload->tempname, subdirectory => 'genotype_vcf_upload', archive_path => $c->config->{archive_path},
+            archive_filename => $fname, timestamp => strftime('%Y-%m-%d_%H:%M:%S', localtime),
+            user_id => $person->get_sp_person_id(), user_role => $person->get_user_type(), file_type => 'genotype_data_vcf',
+            metadata_schema => $c->dbic_schema('CXGN::Metadata::Schema'),
+        })->archive();
+    } catch { () };
+    if (!$file_id) { $c->stash->{rest} = { error => 'The VCF could not be archived for the loader.' }; return; }
+    (my $base = $fname) =~ s/\.vcf$//i;
+    $c->stash->{rest} = {
+        file_id => $file_id + 0, n_samples => scalar(@samples), has_counts => $counts, format => [ sort keys %format ],
+        defaults => {
+            project_name => $base, protocol_name => "$base read counts",
+            protocol_description => "Read counts of $fname (" . scalar(@samples) . " samples), loaded for allele dosage calling in Tools for polyploids.",
+            reference_genome => '', species => '', has_positions => 1,
+        },
+    };
 }
 
 1;

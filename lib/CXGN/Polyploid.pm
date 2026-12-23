@@ -116,6 +116,26 @@ sub search_families {
     return \@out;
 }
 
+=head2 protocol_samples($protocol_id)
+
+Every accession genotyped in a protocol (a tissue sample counts as its
+accession): [[stock_id, name], ...] sorted by name.
+
+=cut
+
+sub protocol_samples {
+    my ($self, $protocol_id) = @_;
+    my $rows = $self->schema->storage->dbh->selectall_arrayref(
+        "SELECT DISTINCT a.stock_id, a.uniquename
+           FROM nd_experiment_protocol nep
+           JOIN nd_experiment_stock nes ON nes.nd_experiment_id = nep.nd_experiment_id
+           LEFT JOIN stock_relationship ts ON ts.subject_id = nes.stock_id
+             AND ts.type_id = (SELECT cvterm_id FROM cvterm WHERE name = 'tissue_sample_of' LIMIT 1)
+           JOIN stock a ON a.stock_id = COALESCE(ts.object_id, nes.stock_id)
+          WHERE nep.nd_protocol_id = ? ORDER BY a.uniquename", undef, $protocol_id);
+    return [ map { [ $_->[0], $_->[1] ] } @$rows ];
+}
+
 =head2 cross_types($stock_id)
 
 Cross types recorded for a cross, or for the crosses of a family name (the

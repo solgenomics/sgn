@@ -83,7 +83,7 @@ $tool => ''
           <h3>Choose the dataset</h3>
           <p class="bb-help pp-wf pp-wf-gwas">Tick one dataset: its accessions are the GWAS panel, its trials and traits give the phenotypes, and its genotyping protocol is chosen below.</p>
           <p class="bb-help pp-wf pp-wf-linkage_qtl">Tick the dataset with the trials where the family was phenotyped: the families with progeny in it are listed below. Leave it empty to build the map only.</p>
-          <p class="bb-help pp-wf pp-wf-dosage">Tick a dataset: the read counts of its accessions are taken from the genotyping protocol chosen below.</p>
+          <p class="bb-help pp-wf pp-wf-dosage"><b>Optional.</b> Tick a dataset to call only its accessions; leave it empty to call every sample of the genotyping protocol chosen below.</p>
           <div id="pp_dataset_select"></div>
           <div class="pp-muted">No suitable dataset? <a href="/breeders/search/?dsp=genotyping_protocols,trials|traits,accessions&amp;dsr=/tools/polyploid">Create one with the Wizard</a> (genotyping protocol, trials, traits, accessions).</div>
           <div class="checkbox pp-wf pp-wf-linkage_qtl pp-wf-gwas"><label><input type="checkbox" id="pp_validated" /> <b>Use validated trials</b>: leave out the values marked as outliers in <a href="/tools/validatedtrials" target="_blank">Quality Control</a>, as in the other analysis tools</label></div>
@@ -181,13 +181,19 @@ $tool => ''
             <label class="pp-label">Read counts from</label>
             <div class="bb-segs" id="pp_d_source">
               <button type="button" class="bb-seg on" data-v="protocol">A genotyping protocol in Breedbase</button>
-              <button type="button" class="bb-seg" data-v="file">A VCF file</button>
+              <button type="button" class="bb-seg" data-v="newvcf">A new VCF: load it into Breedbase first</button>
             </div>
-            <p class="bb-help">A VCF loaded with <a href="/breeders/genotyping">Manage &gt; Genotyping Projects</a> keeps its read counts (AD, or RA and AO): call the dosages from it without uploading the file again.</p>
+            <p class="bb-help">The read counts (AD, or RA and AO) are read from a genotyping protocol. A new VCF is first stored by the standard genotype loader in a genotyping project and protocol, then called from that protocol, so the raw counts stay in Breedbase with their samples and markers.</p>
           </div>
           <div class="pp-d-src-protocol">
             <label class="pp-label">Genotyping protocol with read counts</label>
             <select class="form-control" id="pp_d_counts_protocol"><option value="">Loading...</option></select>
+          </div>
+          <div class="pp-d-src-newvcf" style="display:none">
+            <label class="pp-label">New VCF with read counts (.vcf)</label>
+            <div class="form-inline"><input type="file" id="pp_d_newvcf" accept=".vcf" /> <button type="button" class="btn btn-default btn-sm" id="pp_d_newvcf_go"><span class="glyphicon glyphicon-cloud-upload"></span> Prepare the loading</button></div>
+            <div class="pp-muted">Sample names must be accessions (or tissue samples) of the database. The loader validates the file and stores it as a background job; when it is done, choose its protocol under <i>A genotyping protocol in Breedbase</i>.</div>
+            <div id="pp_d_newvcf_load"></div>
           </div>
           <div class="pp-d-src-file">
             <label class="pp-label">File</label>
@@ -270,11 +276,11 @@ $tool => ''
           <h3>QTL mapping</h3>
           <div class="bb-options" id="pp_qtl_engine">
             <label class="bb-option on"><input type="radio" name="pp_qtl_engine" value="qtlpoly" checked />
-              <span class="bb-option-title">QTLpoly (REMIM)</span>
-              <span class="bb-option-text">Random-effect multiple-QTL model with score tests; QTL heritability and parental allele effects (Pereira et al., 2020). The most complete, also the slowest.</span></label>
+              <span class="bb-option-title">QTLpoly (REMIM) - recommended</span>
+              <span class="bb-option-text">Random-effect multiple-QTL model with score tests on the genotype probabilities of the MAPpoly hidden Markov model, which handles any even ploidy and maps multiple-dose markers (Mollinari &amp; Garcia, 2019; Pereira et al., 2020). QTL heritability and parental allele effects. The most complete, also the slowest.</span></label>
             <label class="bb-option"><input type="radio" name="pp_qtl_engine" value="polyqtlR" />
               <span class="bb-option-title">polyqtlR</span>
-              <span class="bb-option-text">Interval mapping on identity-by-descent probabilities, permutation threshold (Bourke et al., 2021). Faster.</span></label>
+              <span class="bb-option-text">Interval mapping on identity-by-descent probabilities from polyqtlR's own hidden Markov model on the MAPpoly phased map, permutation threshold (Bourke et al., 2021). <b>Ploidy 2, 4 and 6 only.</b></span></label>
             <label class="bb-option"><input type="radio" name="pp_qtl_engine" value="none" />
               <span class="bb-option-title">Map only</span>
               <span class="bb-option-text">Build the map and keep the genotype probabilities; QTL later.</span></label>
@@ -375,6 +381,18 @@ $tool => ''
           <h3>Image settings</h3>
           <div class="form-inline pp-form-row">
             <label>Colour card <select class="form-control" id="pp_t_card"><option value="none">no colour card</option><option value="bottomright">bottom right</option><option value="bottomleft">bottom left</option><option value="topright">top right</option><option value="topleft">top left</option></select></label>
+          </div>
+        </div>
+        <div class="bb-card pp-wf pp-wf-tubar">
+          <h3>Save the traits in Breedbase</h3>
+          <div class="checkbox"><label><input type="checkbox" id="pp_t_autosave" /> <b>Save the plot values in Breedbase when the job finishes</b> (you confirm when you start the run; the page can be closed)</label></div>
+          <div class="pp-t-autosave-opts" style="display:none">
+            <p class="bb-help">Choose the trait of each measurement to keep: a variable of the trait ontology or a post-composed trait. Measurements left empty are not saved. Sizes are in <b>pixels</b> of the photo: they compare only between photos taken at the same camera height and zoom.</p>
+            <p><a class="btn btn-default btn-sm" href="/tools/compose" target="_blank"><span class="glyphicon glyphicon-plus"></span> Create a post-composed trait</a>
+              <a class="btn btn-link btn-sm" href="/search/traits" target="_blank">Search the traits</a> <span class="pp-muted">Created a trait in another tab? Type its name below.</span></p>
+            <div id="pp_t_autosave_table"></div>
+            <p class="pp-muted"><b>Values already stored</b> for a plot and trait are kept and the new value is skipped (traits measured once). Traits recorded as repeated measurements get the new value beside the old one.</p>
+            <div class="checkbox pp-t-overwrite-row" style="display:none"><label><input type="checkbox" id="pp_t_autosave_overwrite" /> Replace values already stored (curators only)</label></div>
           </div>
         </div>
         <div class="bb-nav"><button class="btn btn-default pp-next" data-goto="2">Back</button><button class="btn btn-primary pp-next" data-goto="4">Next: check &amp; run</button></div>

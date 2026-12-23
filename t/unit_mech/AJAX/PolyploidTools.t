@@ -13,7 +13,8 @@
 #  5. the optional population check (pedigree);
 #  6. TubAR takes the photos stored for the plots of a list (no upload);
 #  7. the TubAR measurements are saved to the plots in the traits the user
-#     chooses (standard phenotype storage).
+#     chooses (standard phenotype storage); values already stored are kept,
+#     only a curator replaces them; the automatic save at the end of the job.
 # No R package is run here: the R steps are checked by R/polyploid/validate.R.
 
 use strict;
@@ -101,6 +102,19 @@ is_deeply($poly->sample_ploidy($reads_protocol, 50)->{gt}, { 4 => 100 }, 'the lo
 
 # ------------------------------------------------------------------ 2. export
 my $conf = $f->config;
+
+# ------------------------------------------------------------------ dosage calling: the whole protocol, a new VCF loaded first
+is_deeply([ map { $_->[1] } @{ $poly->protocol_samples($reads_protocol) } ], [ sort @$acc ], 'without a dataset every sample of the protocol is called');
+$mech->post("$base/ajax/polyploid/archive_vcf", Content_Type => 'form-data', Content => [ file => [ "$tmp/reads.vcf", 'new_reads.vcf' ] ]);
+my $av = decode_json($mech->content);
+ok($av->{file_id}, 'a new VCF is archived for the genotype loader') or diag($mech->content);
+is($av->{n_samples}, 30, 'its samples are read');
+is($av->{has_counts}, 1, 'its read counts (AD) are seen');
+is($av->{defaults}->{protocol_name}, 'new_reads read counts', 'protocol name suggested from the file');
+$mech->post("$base/ajax/polyploid/archive_vcf", Content_Type => 'form-data', Content => [ file => [ "$tmp/reads.vcf", 'reads.txt' ] ]);
+like(decode_json($mech->content)->{error} // '', qr/\.vcf/, 'only a VCF is accepted');
+$mech->post("$base/ajax/polyploid/upload_run", Content_Type => 'form-data', Content => [ tool => 'updog', ploidy => 4, file => [ "$tmp/reads.vcf", 'reads.vcf' ] ]);
+like(decode_json($mech->content)->{error} // '', qr/(Load the VCF into Breedbase first|not installed)/, 'updog does not take a VCF that is not stored in a protocol');
 my $ids = $dbh->selectall_arrayref("SELECT stock_id, uniquename FROM stock WHERE uniquename IN (" . join(',', map { '?' } @$acc) . ")", undef, @$acc);
 write_file("$tmp/samples.txt", join('', map { "$_->[0]\t$_->[1]\n" } @$ids));
 sub dbconf {
@@ -338,6 +352,46 @@ my $saved = $dbh->selectcol_arrayref("SELECT p.value FROM phenotype p JOIN cvter
                                        WHERE p.phenotype_id > ? AND t.name = 'fresh root weight' ORDER BY p.value", undef, $max_ph);
 is_deeply($saved, [ 1000, 1001, 1002 ], 'values stored as phenotypes of the plots');
 is(get_json("/ajax/polyploid/tubar_traits?run_id=$tub_run")->{stored}->{mapping}->{area}, 'fresh root weight|CO_334:0000012', 'the run records what was saved');
+
+# values already stored: kept, unless a curator replaces them
+write_file("$work/$tub_run.phenotypes.csv", join("\n", '"observationunit_name","area"', map { qq{"$tplots->[$_]",} . (2000 + $_) } 0 .. 2) . "\n");
+my $mech2 = Test::WWW::Mechanize->new;
+$mech2->post_ok("$base/ajax/user/login", [ username => 'johndoe', password => 'secretpw' ], 'login as a submitter');
+my $jd = $dbh->selectrow_array("SELECT sp_person_id FROM sgn_people.sp_person WHERE username = 'johndoe'");
+my $tub_run2 = 'pp_20261223_120000_TeSt04';
+write_file("$work/$tub_run2.phenotypes.csv", read_file("$work/$tub_run.phenotypes.csv"));
+write_file("$work/$tub_run2.meta.json", encode_json({ run_id => $tub_run2, workflow => 'tubar', sp_person_id => $jd, name => 'tubar test', params => { workflow => 'tubar' } }));
+is(decode_json(do { $mech2->get("$base/ajax/polyploid/tubar_traits?run_id=$tub_run2"); $mech2->content })->{can_overwrite}, 0, 'a submitter cannot replace stored values');
+$mech2->post("$base/ajax/polyploid/tubar_store", [ run_id => $tub_run2, overwrite => 1, mapping => encode_json({ area => 'fresh root weight|CO_334:0000012' }) ]);
+like(decode_json($mech2->content)->{error} // '', qr/Only a curator/, 'replacing is refused to a submitter');
+$mech2->post("$base/ajax/polyploid/tubar_store", [ run_id => $tub_run2, mapping => encode_json({ area => 'fresh root weight|CO_334:0000012' }) ]);
+my $kept = decode_json($mech2->content);
+is($kept->{n_existing} . ' ' . ($kept->{existing} // ''), '3 kept', 'the 3 stored values are reported as kept') or diag($mech2->content);
+my $now = sub { $dbh->selectcol_arrayref("SELECT p.value FROM phenotype p JOIN cvterm t ON t.cvterm_id = p.cvalue_id
+                                           WHERE p.phenotype_id > ? AND t.name = 'fresh root weight' ORDER BY p.value", undef, $max_ph) };
+is_deeply($now->(), [ 1000, 1001, 1002 ], 'stored values unchanged without overwrite');
+is(get_json("/ajax/polyploid/tubar_traits?run_id=$tub_run")->{can_overwrite}, 1, 'a curator can replace');
+$mech->post_ok("$base/ajax/polyploid/tubar_store", [ run_id => $tub_run, overwrite => 1, mapping => encode_json({ area => 'fresh root weight|CO_334:0000012' }) ], 'curator replaces');
+is(decode_json($mech->content)->{existing}, 'replaced', 'reported as replaced');
+is_deeply($now->(), [ 2000, 2001, 2002 ], 'values replaced by the curator');
+unlink(map { "$work/$tub_run2.$_" } qw(phenotypes.csv meta.json));
+
+# automatic save at the end of the job (bin/polyploid_store_traits.pl)
+$mech2->post("$base/ajax/polyploid/upload_run", [ tool => 'tubar', list_id => 0, auto_save => 1, overwrite => 1, mapping => '{}' ]);
+ok(decode_json($mech2->content)->{error}, 'automatic save checked before the run');
+my $tub_run3 = 'pp_20261223_120000_TeSt05';
+write_file("$work/$tub_run3.phenotypes.csv", join("\n", '"observationunit_name","roundness"', map { qq{"$tplots->[$_]",0.} . (70 + $_) } 0 .. 2) . "\n");
+write_file("$work/$tub_run3.meta.json", encode_json({ run_id => $tub_run3, workflow => 'tubar', sp_person_id => $person_id, name => 'tubar auto', params => { workflow => 'tubar' },
+                                                      auto_save => { mapping => { roundness => 'dry matter content percentage|CO_334:0000092' }, overwrite => 0 } }));
+write_file("$work/$tub_run3.store.dbconf.json", encode_json({ map { $_ => $conf->{$_} } qw(dbhost dbname dbuser dbpass) }));
+is(system('perl', "-I$conf->{basepath}/lib", "$conf->{basepath}/bin/polyploid_store_traits.pl", "--conf=$work/$tub_run3.store.dbconf.json",
+          "--run=$tub_run3", "--dir=$work", "--basepath=$conf->{basepath}"), 0, 'end-of-job save script');
+ok(!-e "$work/$tub_run3.store.dbconf.json", 'its connection file is deleted');
+my $auto = decode_json(read_file("$work/$tub_run3.autosave.json"));
+is($auto->{n_values}, 3, 'automatic save: 3 values') or diag(explain($auto));
+my $at = get_json("/ajax/polyploid/tubar_traits?run_id=$tub_run3");
+ok($at->{stored}->{automatic} && $at->{auto_result}->{success}, 'the results page shows the automatic save');
+unlink(map { "$work/$tub_run3.$_" } qw(phenotypes.csv meta.json autosave.json nd_experiment_ids));
 
 my $nde = $dbh->selectcol_arrayref("SELECT nd_experiment_id FROM nd_experiment_phenotype WHERE phenotype_id > ?", undef, $max_ph);
 $dbh->do("DELETE FROM nd_experiment_phenotype WHERE phenotype_id > ?", undef, $max_ph);
