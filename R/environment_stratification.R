@@ -321,12 +321,15 @@ calculate_anova <- function(data) {
   d <- prepare_design_factors(data)
   design_info <- detect_design(d)
 
-  fit <- tryCatch(lm(design_info$formula, data = d, na.action = stats::na.omit), error = function(e) e)
-  if (inherits(fit, "error")) {
-    return(data.frame(design = design_info$design, term = "ERROR", df = NA_real_, sum_sq = NA_real_, mean_sq = NA_real_, f_value = NA_real_, p_value = NA_real_, message = fit$message))
-  }
+  tab <- tryCatch(nested_anova(d, design_info$formula), error = function(e) NULL)
+  if (is.null(tab)) {
+    fit <- tryCatch(lm(design_info$formula, data = d, na.action = stats::na.omit), error = function(e) e)
+    if (inherits(fit, "error")) {
+      return(data.frame(design = design_info$design, term = "ERROR", df = NA_real_, sum_sq = NA_real_, mean_sq = NA_real_, f_value = NA_real_, p_value = NA_real_, message = fit$message))
+    }
 
-  tab <- as.data.frame(anova(fit))
+    tab <- as.data.frame(anova(fit))
+  }
   tab$term <- rownames(tab)
   rownames(tab) <- NULL
 
@@ -341,6 +344,68 @@ calculate_anova <- function(data) {
       p_value = `Pr(>F)`,
       message = design_info$message
     )
+}
+
+# The sequential table of anova(lm(formula)) without the full design matrix.
+# The terms before environment:accession_name come from one lm() without that
+# term; environment:accession_name and every term after it are nested in
+# environment, so their residual sums of squares and ranks are the sums of the
+# per-environment fits (nested_error_ss). Returns NULL for other models, for a
+# sum of squares that is a difference at rounding scale, and for non-finite
+# results, so that the caller fits the single lm() instead.
+nested_anova <- function(d, formula) {
+  terms <- attr(stats::terms(formula), "term.labels")
+  split_at <- match("environment:accession_name", terms)
+  if (is.na(split_at) || !all(c("environment", "accession_name") %in% terms[seq_len(split_at - 1)])) {
+    return(NULL)
+  }
+  d <- d[stats::complete.cases(d[, all.vars(formula), drop = FALSE]), , drop = FALSE]
+  if (any(vapply(setdiff(all.vars(formula), "phenotype"), function(v) dplyr::n_distinct(d[[v]]) < 2, logical(1)))) {
+    return(NULL)
+  }
+  fit <- lm(stats::reformulate(terms[seq_len(split_at - 1)], response = "phenotype"), data = d)
+  tab <- as.data.frame(anova(fit))
+  tab <- tab[-nrow(tab), c("Df", "Sum Sq")]
+  rss <- sum(residuals(fit)^2)
+  rank <- fit$rank
+  genotypes <- unique(as.character(d$accession_name))
+  for (j in split_at:length(terms)) {
+    nested <- nested_error_ss(d, stats::reformulate(terms[seq_len(j)], response = "phenotype"), genotypes)
+    if (is.null(nested)) {
+      return(NULL)
+    }
+    new_rank <- nrow(d) - nested$df
+    if (new_rank < rank) {
+      return(NULL)
+    }
+    if (new_rank > rank) {
+      if (rss - nested$ss < 1e-9 * max(rss, nested$ss)) {
+        return(NULL)
+      }
+      tab <- rbind(tab, data.frame(Df = new_rank - rank, `Sum Sq` = rss - nested$ss, row.names = terms[j], check.names = FALSE))
+    }
+    rss <- nested$ss
+    rank <- new_rank
+  }
+
+  if (rss <= 1e-12 * sum(d$phenotype^2)) {
+    return(NULL)
+  }
+
+  # The same arithmetic as stats:::anova.lm.
+  dfr <- nrow(d) - rank
+  ss <- c(tab$`Sum Sq`, rss)
+  df <- c(tab$Df, dfr)
+  ms <- ss / df
+  f <- ms / (rss / dfr)
+  p <- pf(f, df, dfr, lower.tail = FALSE)
+  out <- data.frame(df, ss, ms, f, p)
+  out[length(p), 4:5] <- NA
+  dimnames(out) <- list(c(rownames(tab), "Residuals"), c("Df", "Sum Sq", "Mean Sq", "F value", "Pr(>F)"))
+  if (!all(is.finite(as.matrix(out[, 1:3]))) || !all(is.finite(as.matrix(out[-length(p), 4:5])))) {
+    return(NULL)
+  }
+  out
 }
 
 lin_ss_ge <- function(data, envs) {
@@ -419,7 +484,7 @@ lin_ss_ge <- function(data, envs) {
   )
 }
 
-lin_error_mse <- function(data, envs, common_genotypes) {
+lin_error_mse <- function(data, envs, common_genotypes, cache = NULL) {
   d <- data %>%
     dplyr::filter(
       environment %in% envs,
@@ -428,21 +493,82 @@ lin_error_mse <- function(data, envs, common_genotypes) {
     prepare_design_factors()
 
   design <- detect_design(d)
-  fit <- tryCatch(lm(design$formula, data = d, na.action = stats::na.omit), error = function(e) e)
+  error_ss <- tryCatch(nested_error_ss(d, design$formula, common_genotypes, cache), error = function(e) NULL)
+  # An error sum at rounding scale of the values (the model fits the data
+  # exactly) is noise that differs between the per-environment fits and the
+  # single fit: the single fit decides, as before. Field data never come near
+  # this limit.
+  if (is.null(error_ss) || !is.finite(error_ss$ss) || !is.finite(error_ss$df) ||
+      error_ss$ss <= 1e-12 * sum(d$phenotype^2, na.rm = TRUE)) {
+    fit <- tryCatch(lm(design$formula, data = d, na.action = stats::na.omit), error = function(e) e)
 
-  if (inherits(fit, "error")) {
-    return(list(mse = NA_real_, df_error = NA_real_, message = fit$message))
+    if (inherits(fit, "error")) {
+      return(list(mse = NA_real_, df_error = NA_real_, message = fit$message))
+    }
+    error_ss <- list(ss = sum(residuals(fit)^2, na.rm = TRUE), df = df.residual(fit))
   }
 
-  df_error <- df.residual(fit)
+  df_error <- error_ss$df
   if (df_error <= 0) {
     return(list(mse = NA_real_, df_error = df_error, message = "No residual degrees of freedom"))
   }
 
-  list(mse = sum(residuals(fit)^2, na.rm = TRUE) / df_error, df_error = df_error, message = design$message)
+  list(mse = error_ss$ss / df_error, df_error = df_error, message = design$message)
 }
 
-lin_test_group <- function(data, envs, alpha = 0.05) {
+# When the model terms are environment, accession_name,
+# environment:accession_name and environment:<layout>, the model is a separate
+# fit per environment, so the pooled error sum of squares and degrees of
+# freedom are the sums of the per-environment ones. With a cache (an R
+# environment kept for one grouping run), each environment is fitted once per
+# genotype set and layout and reused for every pair and group. Returns NULL
+# for other models.
+nested_error_ss <- function(d, formula, common_genotypes, cache = NULL) {
+  terms <- attr(stats::terms(formula), "term.labels")
+  main_terms <- c("environment", "accession_name", "environment:accession_name")
+  layout_terms <- setdiff(terms, main_terms)
+  if (!all(main_terms %in% terms) || !all(grepl("^environment:", layout_terms))) {
+    return(NULL)
+  }
+  layout_terms <- sub("^environment:", "", layout_terms)
+
+  d <- d[stats::complete.cases(d[, all.vars(formula), drop = FALSE]), , drop = FALSE]
+  if (any(vapply(setdiff(all.vars(formula), "phenotype"), function(v) dplyr::n_distinct(d[[v]]) < 2, logical(1)))) {
+    return(NULL)
+  }
+  # The names come from a tab-separated file, so they hold no tab or newline.
+  genotype_key <- paste(sort(as.character(common_genotypes)), collapse = "\t")
+  ss <- 0
+  df <- 0
+  for (env in unique(as.character(d$environment))) {
+    key <- paste(env, paste(layout_terms, collapse = "+"), genotype_key, sep = "\n")
+    result <- if (is.null(cache)) NULL else cache[[key]]
+    if (is.null(result)) {
+      de <- d[d$environment == env, , drop = FALSE]
+      factors <- c(
+        list(accession_name = droplevels(de$accession_name)),
+        # One level per combination of the integer codes of the factors.
+        lapply(layout_terms, function(term) {
+          factor(do.call(paste, c(lapply(de[strsplit(term, ":")[[1]]], as.integer), sep = ":")))
+        })
+      )
+      factors <- factors[vapply(factors, nlevels, integer(1)) > 1]
+      x <- if (length(factors) > 0) {
+        stats::model.matrix(~ ., data = stats::setNames(as.data.frame(factors), paste0("f", seq_along(factors))))
+      } else {
+        matrix(1, nrow = nrow(de), ncol = 1)
+      }
+      fit <- stats::lm.fit(x, de$phenotype)
+      result <- list(ss = sum(fit$residuals^2), df = nrow(de) - fit$rank)
+      if (!is.null(cache)) cache[[key]] <- result
+    }
+    ss <- ss + result$ss
+    df <- df + result$df
+  }
+  list(ss = ss, df = df)
+}
+
+lin_test_group <- function(data, envs, alpha = 0.05, cache = NULL) {
   ss_obj <- lin_ss_ge(data, envs)
   ss_tab <- ss_obj$summary
   common_genotypes <- ss_obj$common_genotypes
@@ -454,7 +580,7 @@ lin_test_group <- function(data, envs, alpha = 0.05) {
     return(ss_tab)
   }
 
-  mse_obj <- lin_error_mse(data = data, envs = envs, common_genotypes = common_genotypes)
+  mse_obj <- lin_error_mse(data = data, envs = envs, common_genotypes = common_genotypes, cache = cache)
 
   if (is.na(mse_obj$mse)) {
     ss_tab$mse_error <- NA_real_
@@ -479,6 +605,7 @@ lin_test_group <- function(data, envs, alpha = 0.05) {
 
 lin_group_environments <- function(data, alpha = 0.05) {
   all_envs <- sort(unique(as.character(data$environment)))
+  cache <- new.env(hash = TRUE, parent = emptyenv())
 
   if (length(all_envs) < 2) {
     return(list(
@@ -493,7 +620,7 @@ lin_group_environments <- function(data, alpha = 0.05) {
 
   pairwise <- dplyr::bind_rows(lapply(env_pairs, function(x) {
     x <- as.character(x)
-    res <- lin_test_group(data = data, envs = x, alpha = alpha)
+    res <- lin_test_group(data = data, envs = x, alpha = alpha, cache = cache)
     res$env1 <- x[1]
     res$env2 <- x[2]
     res
@@ -524,7 +651,7 @@ lin_group_environments <- function(data, alpha = 0.05) {
       }
 
       add_tests <- dplyr::bind_rows(lapply(candidates_to_add, function(candidate_env) {
-        res <- lin_test_group(data = data, envs = c(current_group, candidate_env), alpha = alpha)
+        res <- lin_test_group(data = data, envs = c(current_group, candidate_env), alpha = alpha, cache = cache)
         res$candidate_env <- candidate_env
         res
       })) %>%
@@ -538,7 +665,7 @@ lin_group_environments <- function(data, alpha = 0.05) {
       current_group <- c(current_group, add_tests$candidate_env[1])
     }
 
-    final_test <- lin_test_group(data = data, envs = current_group, alpha = alpha)
+    final_test <- lin_test_group(data = data, envs = current_group, alpha = alpha, cache = cache)
     final_test$group_id <- paste0("Group_", group_id)
 
     groups[[group_id]] <- current_group
