@@ -199,6 +199,28 @@ my $log_failure_file = archived("existing_log_failure_$suffix.xls", [
     is(file_links($log_failure_file), 0, 'file log failure leaves the file unlinked');
 }
 
+my $parents_file = archived("existing_parents_$suffix.xls", [
+    [$stocks{cross_b}, $stocks{progeny_b}],
+    [$stocks{cross_a}, $stocks{progeny_a}],
+]);
+for my $stored (qw(parent_b parent_a)) {
+    my $scenario = $schema->txn_scope_guard();
+    my $female_parents = $schema->resultset('Stock::StockRelationship')->search({
+        object_id => $stocks{progeny_a}->stock_id, type_id => $female_type,
+    });
+    $female_parents->create({ subject_id => $stocks{$stored}->stock_id });
+    my $result = store($parents_file, $fixture->sp_person_id);
+    if ($stored eq 'parent_b') {
+        my $progeny_name = $stocks{progeny_a}->uniquename;
+        is($result->{error}, "Accession $progeny_name already has a different female parent and overwriting parents is turned off.",
+            'without overwrite, a cross with another female parent is refused');
+        is(links($stocks{progeny_a}, $offspring_type), 0, 'the refused progeny is not linked to the cross');
+    } else {
+        ok($result->{success}, 'a progeny that already has the parent of the cross is accepted');
+    }
+    is_deeply([map { $_->subject_id } $female_parents->all], [$stocks{$stored}->stock_id], 'the stored female parent is the only one');
+}
+
 my $good_file = archived("existing_good_$suffix.xls", [
     [$stocks{cross_a}, $stocks{progeny_a}],
     [$stocks{cross_b}, $stocks{progeny_b}],

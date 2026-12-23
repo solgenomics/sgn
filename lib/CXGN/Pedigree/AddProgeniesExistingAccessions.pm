@@ -94,6 +94,20 @@ sub add_progenies_existing_accessions {
                 return;
             }
 
+            # Without overwrite, refuse to add a second parent of the same role beside the stored one.
+            for my $role (['female', $female_parent, $female_parent_cvterm], ['male', $male_parent, $male_parent_cvterm]) {
+                my ($role_name, $parent, $role_cvterm) = @$role;
+                next if $overwrite_pedigrees || !$parent;
+                if ($chado_schema->resultset('Stock::StockRelationship')->search({
+                    type_id => $role_cvterm->cvterm_id(),
+                    object_id => $progeny_rs->stock_id(),
+                    subject_id => { '!=' => $parent->subject_id() },
+                })->count()) {
+                    $error = "Accession $progeny_name already has a different $role_name parent and overwriting parents is turned off.";
+                    return;
+                }
+            }
+
             if ($female_parent) {
                 if ($overwrite_pedigrees) {
 				    my $previous_female_parent = $chado_schema->resultset('Stock::StockRelationship')->search({
