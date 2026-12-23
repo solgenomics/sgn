@@ -87,32 +87,16 @@ my $dbh = CXGN::DB::InsertDBH->new( { dbhost=>$dbhost,
 my $schema= Bio::Chado::Schema->connect(  sub { $dbh->get_actual_dbh() } );
 $dbh->do('SET search_path TO public,sgn');
 
-# getting the last database ids for resetting at the end in case of rolling back
-#
-my $last_nd_experiment_id = $schema->resultset('NaturalDiversity::NdExperiment')->get_column('nd_experiment_id')->max;
-my $last_cvterm_id = $schema->resultset('Cv::Cvterm')->get_column('cvterm_id')->max;
-my $last_nd_experiment_project_id = $schema->resultset('NaturalDiversity::NdExperimentProject')->get_column('nd_experiment_project_id')->max;
-my $last_nd_experiment_stock_id = $schema->resultset('NaturalDiversity::NdExperimentStock')->get_column('nd_experiment_stock_id')->max;
-my $last_nd_experiment_genotype_id = $schema->resultset('NaturalDiversity::NdExperimentGenotype')->get_column('nd_experiment_genotype_id')->max;
-my $last_genotype_id = $schema->resultset('Genetic::Genotype')->get_column('genotype_id')->max;
-my $last_project_id = $schema->resultset('Project::Project')->get_column('project_id')->max;
-
-my %seq  = (
-    'nd_experiment_nd_experiment_id_seq' => $last_nd_experiment_id,
-    'cvterm_cvterm_id_seq' => $last_cvterm_id,
-    'nd_experiment_project_nd_experiment_project_id_seq' => $last_nd_experiment_project_id,
-    'nd_experiment_stock_nd_experiment_stock_id_seq' => $last_nd_experiment_stock_id,
-    'nd_experiment_genotype_nd_experiment_genotype_id_seq' => $last_nd_experiment_genotype_id,
-    'genotype_genotype_id_seq' => $last_genotype_id,
-    'project_project_id_seq'   => $last_project_id,
-    );
-
 my $accession_cvterm = SGN::Model::Cvterm->get_cvterm_row($schema, 'accession', 'stock_type');
 
 my $population_cvterm =  SGN::Model::Cvterm->get_cvterm_row($schema, 'training population', 'stock_type');
    
 
 my $igd_number_cvterm = SGN::Model::Cvterm->get_cvterm_row($schema, 'igd number', 'genotype_property');
+
+# Everything below is stored in one transaction, so a test run (-t) or an
+# error rolls back all of it.
+my $coderef = sub {
 
 #store a project
 my $project = $schema->resultset("Project::Project")->find_or_create(
@@ -162,7 +146,6 @@ my $gtio = CXGN::GenotypeIO->new( { file => $file, format => "dosage_transposed"
 #my @rows = $spreadsheet->row_labels();
 #my @columns = $spreadsheet->column_labels();
 
-my $coderef = sub {
     while (my $gt = $gtio->next())  {
 	my ($accession_name, $igd_number) = split(/:/, $gt->name());
 	my $db_name = $accession_name;
@@ -344,19 +327,16 @@ my $coderef = sub {
         my $nd_experiment_genotype = $experiment->find_or_create_related('nd_experiment_genotypes', { genotype_id => $genotype->genotype_id() } );
 	
     }
+
+    die "Test run (-t), nothing stored.\n" if $opt_t;
 };
 
 try {
     $schema->txn_do($coderef);
-    if (!$opt_t) { print "Transaction succeeded! Committing genotyping experiments! \n\n"; }
+    print "Transaction succeeded! Committing genotyping experiments! \n\n";
 } catch {
     # Transaction failed
-    foreach my $value ( keys %seq ) {
-        my $maxval= $seq{$value} || 0;
-        if ($maxval) { $dbh->do("SELECT setval ('$value', $maxval, true)") ;  }
-        else {  $dbh->do("SELECT setval ('$value', 1, false)");  }
-    }
-    die "An error occurred! Rolling back  and resetting database sequences!" . $_ . "\n";
+    die "An error occurred! Rolling back!" . $_ . "\n";
 };
 
 sub bychr { 
