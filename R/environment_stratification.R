@@ -572,13 +572,13 @@ main <- function() {
 
   pheno <- read.table(phenotype_file, sep = "\t", header = TRUE, check.names = FALSE, quote = "", comment.char = "", stringsAsFactors = FALSE)
   colnames(pheno) <- normalize_column_name(colnames(pheno))
-  study_trait <- normalize_column_name(gsub("\\.", " ", study_trait))
+  study_trait <- normalize_column_name(study_trait)
 
   trait_col <- find_column(pheno, c(study_trait), "selected trait")
   accession_col <- find_column(pheno, c("germplasmName", "accession_name", "accessionName", "stockName"), "accession")
   location_col <- find_column(pheno, c("locationName", "location", "studyLocation"), "location")
   trial_col <- c("studyName", "trialName", "trial_name", "projectName")
-  year_col <- c("year", "Year", "season")
+  year_col <- c("studyYear", "year", "Year", "season")
   design_col <- c("studyDesign", "study_design", "trialDesign", "design")
   rep_col <- c("replicate", "rep_number", "repNumber", "rep")
   block_col <- c("blockNumber", "block_number", "block", "block_number")

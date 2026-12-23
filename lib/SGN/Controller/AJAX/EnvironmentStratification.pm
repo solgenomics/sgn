@@ -155,10 +155,6 @@ sub generate_results : Path('/ajax/environment_stratification/generate_results')
     );
     $ds->retrieve_phenotypes($pheno_filepath);
 
-    my $r_trait = $trait_id;
-    $r_trait =~ tr/ /\./;
-    $r_trait =~ tr/\//\./;
-
     my $cxgn_tools_run_config = {
         backend => $c->config->{backend},
         submit_host => $c->config->{cluster_host},
@@ -173,7 +169,7 @@ sub generate_results : Path('/ajax/environment_stratification/generate_results')
         map { _shell_quote($_) } (
             "__BASEPATH__/R/environment_stratification.R",
             $pheno_filepath,
-            $r_trait,
+            $trait_id,
             $alpha,
             $pairwise_file,
             $group_summary_file,
