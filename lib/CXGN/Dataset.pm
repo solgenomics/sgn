@@ -423,6 +423,10 @@ sub BUILD {
 
 =head2 datasets_by_user()
 
+Returns all datasets owned by the user plus all public datasets. The
+stored tool_compatibility is reduced to what dataset lists use (see
+trim_tool_compatibility()), because for datasets with many traits it can
+reach tens of MB.
 
 =cut
 
@@ -450,11 +454,61 @@ sub get_datasets_by_user {
                 owner_name => $row->sp_person->first_name() . ' ' . $row->sp_person->last_name(),
             },
             $row->is_public(),
-            decode_json($row->dataset() || '{}')
+            $class->trim_tool_compatibility(decode_json($row->dataset() || '{}'))
         ];
     }
 
     return \@datasets;
+}
+
+=head2 trim_tool_compatibility($dataset_data, $max_lines, $max_chars)
+
+Reduces $dataset_data->{tool_compatibility} to what dataset lists use:
+
+Removes the 'Data Summary' entry (per-trait, per-location and per-trial
+counts). It is only shown on the dataset detail page, which loads the full
+tool_compatibility through /ajax/dataset/retrieve/<id>/tool_compatibility.
+
+Shortens the 'warn' message of each tool in $dataset_data->{tool_compatibility}
+to at most $max_lines lines (default 10) and $max_chars characters (default
+2000), adding a note with the number of lines left out. The warnings are
+only shown as tooltips, so the full text is not needed in dataset lists.
+Modifies and returns $dataset_data.
+
+=cut
+
+sub trim_tool_compatibility {
+    my $class = shift;
+    my $data = shift;
+    my $max_lines = shift || 10;
+    my $max_chars = shift || 2000;
+
+    return $data if ref($data) ne 'HASH' || ref($data->{tool_compatibility}) ne 'HASH';
+
+    delete $data->{tool_compatibility}->{'Data Summary'};
+
+    foreach my $tool (values %{$data->{tool_compatibility}}) {
+        next if ref($tool) ne 'HASH' || !defined($tool->{warn}) || ref($tool->{warn});
+        my $warn = $tool->{warn};
+        next if length($warn) <= $max_chars && ($warn =~ tr/\n//) < $max_lines;
+
+        my @lines = split /\n/, $warn;
+        my @kept;
+        my $length = 0;
+        foreach my $line (@lines) {
+            last if @kept >= $max_lines;
+            last if @kept && $length + length($line) + 1 > $max_chars;
+            $line = substr($line, 0, $max_chars) if length($line) > $max_chars;
+            push @kept, $line;
+            $length += length($line) + 1;
+        }
+        my $omitted = scalar(@lines) - scalar(@kept);
+        my $trimmed = join("\n", @kept);
+        $trimmed .= "\n... and $omitted more warning".($omitted == 1 ? '' : 's') if $omitted > 0;
+        $tool->{warn} = $trimmed;
+    }
+
+    return $data;
 }
 
 =head2 datasets_public()
