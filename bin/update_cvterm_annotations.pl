@@ -16,7 +16,7 @@ update_cvterm_annotations.pl
 
 =head1 DESCRIPTION
 
-This script updates phenotypes associated with depracated cvterms to the current ones. The infile provided has two columns, in the first column is the cvterm accession as it is in the database, and in the second column is the new cvterm accession (format is db.name:dbxref.accession e.g. PREFIX:NNNNNNN) . There is no header on the infile and the infile is .xls and .xlsx.
+This script updates phenotypes associated with deprecated cvterms to the current ones. The infile provided has two columns, in the first column is the cvterm accession as it is in the database, and in the second column is the new cvterm accession (format is db.name:dbxref.accession e.g. PREFIX:NNNNNNN) . There is no header on the infile and the infile is .xls and .xlsx.
 
 
 =head1 AUTHOR
@@ -114,8 +114,11 @@ my $coderef = sub {
 
 	print STDERR "Updating cvterm $db_cvterm to $file_cvterm\n";
 
-	$phenotypes->update(  { observable_id => $new_cvterm->cvterm_id }  );
-	$phenotypes->update( { cvalue_id => $new_cvterm->cvterm_id } );
+	# One update: the resultset filters on both columns, so a second update would match no rows.
+	$phenotypes->update( {
+	    observable_id => $new_cvterm->cvterm_id,
+	    cvalue_id     => $new_cvterm->cvterm_id,
+	} );
     }
 };
 
