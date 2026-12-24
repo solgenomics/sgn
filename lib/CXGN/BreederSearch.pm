@@ -172,7 +172,8 @@ sub metadata_query {
 
 parameters: trait_id, trial_id, allow_missing
 
-returns: values, the avg pheno value of each accession in a trial for the given trait, and column_names, an array of the trait names
+returns: values, the avg pheno value of each accession in a trial for the given trait, and column_names, an array of the trait names.
+If a selected control has no value, or a mean that rounds to zero, for its trait in the trial, returns only an error naming the control and the trait. Empty controls are allowed, and leave their trait unscaled.
 
 Side Effects: none
 
@@ -203,25 +204,25 @@ sub avg_phenotypes_query {
   my $h = $self->dbh->prepare($query);
   $h->execute(@$trait_ids);
 
-  my (@raw_avg_values, @reference_values, @rows_to_scale, @weighted_values);
+  my (@raw_avg_values, @reference_values, @weighted_values);
 
   if (grep { defined($_) } @controls) {
-  while (my @row = $h->fetchrow_array()) {
-    push @rows_to_scale, @row;
-    my ($id, $name, @avg_values) = @row;
-    for my $i (0..$#controls) {
-      my $control = $controls[$i] || 0;
-      if ($id == $control) {
-        #print STDERR "Matched control accession $name with values @avg_values\n";
-        if (!defined($avg_values[$i])) {
-          return { error => "Can't scale values using control $name, it has a zero or undefined value for trait with id @$trait_ids[$i] in this trial. Please select a different control for this trait." };
-        }
-        $reference_values[$i] = $avg_values[$i];
-      }
-    }
-  }
+    # Stop before ranking if a selected control can't be used. Traits without a control are left unscaled.
+    my @unusable_controls;
     for my $i (0..$#trait_ids) {
-        $reference_values[$i] = 1 unless defined $reference_values[$i];
+      if (!$controls[$i]) {
+        $reference_values[$i] = 1;
+        next;
+      }
+      my $control_mean = $self->_control_mean($trial_id, $trait_ids[$i], $controls[$i]);
+      if (!$control_mean) { # no value, or a mean that rounds to zero
+        push @unusable_controls, $self->_describe_unusable_control($trait_ids[$i], $controls[$i], $control_mean);
+        next;
+      }
+      $reference_values[$i] = $control_mean;
+    }
+    if (@unusable_controls) {
+      return { error => "Rankings were not calculated. " . join(" ", @unusable_controls) . " Please select a different control, or no control, for each trait listed." };
     }
 
     #print STDERR "reference values = @reference_values\n";
@@ -277,6 +278,32 @@ sub avg_phenotypes_query {
     weighted_values => \@weighted_values3
   };
 
+}
+
+# Mean of one trait for one control in a trial, rounded like the averages it scales. Undefined if the
+# control has no value. Looked up separately from the ranked accessions, because those leave out a
+# control that is missing a value for any other selected trait.
+sub _control_mean {
+  my ($self, $trial_id, $trait_id, $control_id) = @_;
+
+  my $h = $self->dbh->prepare("SELECT ROUND( CAST(AVG(value::REAL) AS NUMERIC), 2) FROM materialized_phenoview JOIN phenotype USING (phenotype_id) WHERE trial_id = ? AND trait_id = ? AND accession_id = ?");
+  $h->execute($trial_id, $trait_id, $control_id);
+  my ($mean) = $h->fetchrow_array();
+
+  # Adding 0 makes a mean of "0.00" false
+  return defined($mean) ? $mean + 0 : undef;
+}
+
+sub _describe_unusable_control {
+  my ($self, $trait_id, $control_id, $control_mean) = @_;
+
+  my ($control_name) = $self->dbh->selectrow_array("SELECT uniquename FROM stock WHERE stock_id = ?", undef, $control_id);
+  my ($trait_name) = $self->dbh->selectrow_array("SELECT name FROM cvterm WHERE cvterm_id = ?", undef, $trait_id);
+  $control_name = "with id $control_id" unless defined $control_name;
+  $trait_name = "with id $trait_id" unless defined $trait_name;
+
+  my $problem = defined($control_mean) ? "has a mean that rounds to zero" : "has no value";
+  return "Control $control_name $problem for trait $trait_name in this trial.";
 }
 
 =head2 test_matviews
