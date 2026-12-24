@@ -377,13 +377,12 @@ sub _prep_upload {
         }
     }
 
-    my $overwrite_values = $c->req->param('phenotype_upload_overwrite_values');
-    my $remove_values = $overwrite_values && $c->req->param('phenotype_upload_remove_values');
     my $ignore_warnings = $c->req->param('ignore_warnings');
-    if ($ignore_warnings) {
-        $overwrite_values = 1;
-        $remove_values = 1;
-    }
+    my ($overwrite_values, $remove_values) = _overwrite_and_remove_values(
+        scalar($c->req->param('phenotype_upload_overwrite_values')),
+        scalar($c->req->param('phenotype_upload_remove_values')),
+        $ignore_warnings
+    );
     if ($overwrite_values) {
         #print STDERR $user_type."\n";
         if ($user_type ne 'curator') {
@@ -485,6 +484,15 @@ sub _prep_upload {
     });
 }
 
+# Ignoring warnings overwrites stored values, but never removes them: blank values, NA and '.'
+# only remove a stored value if that was asked for, together with overwriting.
+sub _overwrite_and_remove_values {
+    my ($overwrite_values, $remove_values, $ignore_warnings) = @_;
+    my $overwrite = $overwrite_values || $ignore_warnings ? 1 : 0;
+    my $remove = $overwrite && $remove_values ? 1 : 0;
+    return ($overwrite, $remove);
+}
+
 sub update_plot_phenotype :  Path('/ajax/phenotype/plot_phenotype_upload') : ActionClass('REST') { }
 sub update_plot_phenotype_POST : Args(0) {
   my $self = shift;
@@ -492,7 +500,10 @@ sub update_plot_phenotype_POST : Args(0) {
   print STDERR Dumper $c->req->params();
   my $plot_name = $c->req->param("plot_name");
   my $trait_id = $c->req->param("trait");
-  my $trait_value = $c->req->param("trait_value");
+  my $trait_value = $c->req->param("trait_value") // '';
+  $trait_value =~ s/^\s+|\s+$//g;
+  my $is_empty_value = $trait_value eq '' || $trait_value eq 'NA' || $trait_value eq '.';
+  my $remove_empty_value = $c->req->param("remove_empty_value") ? 1 : 0;
   my $trait_list_option = $c->req->param("trait_list_option");
   my $trial_id = $c->req->param("trial_id");
   my $time = DateTime->now();
@@ -537,6 +548,19 @@ sub update_plot_phenotype_POST : Args(0) {
     return;
   }
 
+  # the permission above is for the breeding program of this trial, so a value can only be removed from its plots
+  if ($is_empty_value && $remove_empty_value && !exists($has_roles{curator})) {
+    my ($plot_in_trial) = $dbh->selectrow_array("SELECT 1
+        FROM nd_experiment_stock
+        JOIN nd_experiment_project USING(nd_experiment_id)
+        WHERE stock_id = ? AND project_id = ?
+        LIMIT 1", undef, $plot->stock_id(), $trial_id);
+    if (!$plot_in_trial) {
+      $c->stash->{rest} = {error => "Plot $plot_name was not found in this trial."};
+      return;
+    }
+  }
+
   if (!$trait_list_option){
       $trait = SGN::Model::Cvterm::get_trait_from_cvterm_id($schema, $trait_id, 'extended');
   }
@@ -574,6 +598,7 @@ sub update_plot_phenotype_POST : Args(0) {
       values_hash=>\%data,
       has_timestamps=> 1,
       overwrite_values=> 1,
+      remove_values=> $remove_empty_value,
       metadata_hash=>\%phenotype_metadata,
       composable_validation_check_name=>$c->config->{composable_validation_check_name},
       allow_repeat_measures=>$c->config->{allow_repeat_measures}
@@ -591,7 +616,12 @@ sub update_plot_phenotype_POST : Args(0) {
       $c->detach;
   }
 
-  $c->stash->{rest} = {success => 1};
+  my ($remove_count) = ($store_success // '') =~ /(\d+) previously stored values removed/;
+  $c->stash->{rest} = {
+      success => 1,
+      removed => $remove_count ? 1 : 0,
+      skipped => $is_empty_value && !$remove_count ? 1 : 0
+  };
 }
 
 sub retrieve_plot_phenotype :  Path('/ajax/phenotype/plot_phenotype_retrieve') : ActionClass('REST') { }
@@ -661,6 +691,7 @@ sub update_single_observation :Path('/ajax/phenotype/edit/') Args(1) {
     my $new_value = $c->req->param('new_observation_value');
     my $new_timestamp = $c->req->param('new_observation_timestamp');
     my $trial_id = $c->req->param('trial_id');
+    my $remove_empty_value = $c->req->param('remove_empty_value') ? 1 : 0;
 
     if (!$trial_id) {
         $c->stash->{rest} = {error => "This observation can only be edited in relation to a trial."};
@@ -672,10 +703,11 @@ sub update_single_observation :Path('/ajax/phenotype/edit/') Args(1) {
         return;
     }
 
-    if (!defined($new_value) || $new_value eq '') {
-        $c->stash->{rest} = {error => "This function can edit existing phenotype entries, but not delete them. Please enter a value."};
+    if (!defined($new_value)) {
+        $c->stash->{rest} = {error => "You must supply a new value."};
         return;
     }
+    $new_value =~ s/^\s+|\s+$//g;
 
     #check for user permissions on this trial
     my $this_trial = CXGN::Trial->new({
@@ -690,6 +722,19 @@ sub update_single_observation :Path('/ajax/phenotype/edit/') Args(1) {
         return;
     }
 
+    # the permission above is for this trial only, so the observation has to be part of it
+    my ($observation_in_trial) = $c->dbc->dbh()->selectrow_array("SELECT 1
+        FROM nd_experiment_phenotype
+        JOIN nd_experiment_stock AS observation_stock USING(nd_experiment_id)
+        JOIN nd_experiment_stock AS trial_stock ON (trial_stock.stock_id = observation_stock.stock_id)
+        JOIN nd_experiment_project ON (nd_experiment_project.nd_experiment_id = trial_stock.nd_experiment_id)
+        WHERE nd_experiment_phenotype.phenotype_id = ? AND nd_experiment_project.project_id = ?
+        LIMIT 1", undef, $observationID, $trial_id);
+    if (!$observation_in_trial) {
+        $c->stash->{rest} = {error => "This observation was not found in this trial. It may have been removed already."};
+        return;
+    }
+
     if ($new_timestamp) {
         my $epoch = str2time($new_timestamp);
         my $dt = DateTime->from_epoch(epoch => $epoch);
@@ -699,6 +744,7 @@ sub update_single_observation :Path('/ajax/phenotype/edit/') Args(1) {
     my $phenotype = CXGN::Phenotype->new({
         schema => $c->dbic_schema("Bio::Chado::Schema"),
         overwrite => 1,
+        remove_empty_value => $remove_empty_value, # a blank value, NA or '.' removes the observation if set, and is ignored if not
         phenotype_id => $observationID,
     });
 
@@ -711,6 +757,7 @@ sub update_single_observation :Path('/ajax/phenotype/edit/') Args(1) {
         $pheno_uniquename =~ s/operator: [\w]*,/operator: $username,/;
     }
 
+    my ($result, $store_error);
     try {
         $phenotype->value($new_value);
         if ($new_timestamp) {
@@ -720,13 +767,21 @@ sub update_single_observation :Path('/ajax/phenotype/edit/') Args(1) {
             $phenotype->operator($username);
         }
         $phenotype->uniquename($pheno_uniquename);
-        $phenotype->store();
+        $result = $phenotype->store();
     } catch {
-        $c->stash->{rest} = {error => "An error occurred trying to store phenotype: $_"};
-        return;
+        $store_error = $_;
     };
 
-    $c->stash->{rest} = {success => 1};
+    if ($store_error) {
+        $c->stash->{rest} = {error => "An error occurred trying to store phenotype: $store_error"};
+        return;
+    }
+
+    $c->stash->{rest} = {
+        success => 1,
+        removed => $result->{remove_count} ? 1 : 0,
+        skipped => $result->{skip_count} ? 1 : 0
+    };
     return;
 
 }

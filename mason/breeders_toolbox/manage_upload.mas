@@ -191,7 +191,12 @@ $allowed_upload_types => undef
                     <br>
                     <label class="control-label">Ignore warnings when possible: </label>
                     <input id="upload_submit_ignore_warnings" name="upload_submit_ignore_warnings" type="checkbox" data-toggle="toggle" encoding="multipart/form-data">
-                    <i class="list-group-item-warning">For phenotype uploads, this may cause existing values to be overwritten or deleted.</i>
+                    <i class="list-group-item-warning">For phenotype uploads, this may cause existing values to be overwritten.</i>
+                    <div id="upload_submit_remove_values_div" style="display: none">
+                        <label class="control-label" for="upload_submit_remove_values">Delete data if NA is present: </label>
+                        <input id="upload_submit_remove_values" name="upload_submit_remove_values" type="checkbox">
+                        <i class="list-group-item-warning">Stored values are deleted where the file has NA, '.' or a blank value. If not checked, these are ignored.</i>
+                    </div>
                     <br>
                     <br>
                     <div id="validate_upload_review_text"></div>
