@@ -134,11 +134,16 @@ $is_dataset_public => 0
                     </div>
                     <br />
                     <label>Description:</label>
-                    <textarea id="dataset-archive-publish-article-description" class="form-control dataset-archive-publish-article-details"></textarea>
+                    <textarea id="dataset-archive-publish-article-description" class="form-control dataset-archive-publish-article-details" rows=5></textarea>
                     <br />
-                    <label>Additional Authors (one per line):</label>
-                    <textarea id="dataset-archive-publish-article-authors" class="form-control dataset-archive-publish-article-details" placeholder="You will automatically be added as an Author"></textarea>
+                    <label>Authors:</label>
+                    <ul id="dataset-archive-publish-article-author-list"></ul>
                     <br />
+                    <button id="dataset-archive-publish-article-author-add" class="btn btn-info btn-sm">
+                        <span class="glyphicon glyphicon-plus"></span>&nbsp;&nbsp;Add Author
+                    </button>
+                    <br />
+                    <hr />
                     <p><em>The dataset metadata can be updated later on <span class="dataset-archive-publish-service-name dataset-archive-publish-article-details"></span> until the dataset on <span class="dataset-archive-publish-service-name"></span> is published and made public.</em></p>
                 </li>
                 <li class="dataset-archive-publish-connected">
@@ -287,6 +292,27 @@ $is_dataset_public => 0
   </div>
 </div>
 
+<!-- Add Author Dialog -->
+<div class="modal modal-md fade" id="dataset-archive-author-dialog" name="dataset-archive-author-dialog" tabindex="-1" role="dialog" aria-labelledby="datasetArchiveAuthorDialog" data-backdrop="static" data-keyboard="false">
+  <div class="modal-dialog modal-md" role="document">
+    <div class="modal-content ui-front">
+      <div class="modal-header">
+        <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+        <h4 class="modal-title" id="datasetArchiveAuthorDialog">Add Author</h4>
+      </div>
+      <div class="modal-body">
+        <div class="container-fluid" style="display: flex; flex-direction: column; gap: 10px;">
+          <input type="text" id="dataset-archive-publish-article-author-name" class="form-control" placeholder="First Name" />
+          <input type="text" id="dataset-archive-publish-article-author-last-name" class="form-control" placeholder="Last Name" />
+          <button id="dataset-archive-author-dialog-add" class="btn btn-primary btn-sm">
+              <span class="glyphicon glyphicon-plus"></span>&nbsp;&nbsp;Add Author
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
 var ISSUES = {};             // Status information about individual published issues of the dataset
 var SELECTED_ISSUE;          // The currently selected published issue
@@ -303,6 +329,8 @@ jQuery(document).ready(() => {
     jQuery("#dataset-archive-publish-public").click(makePublic);
     jQuery("#dataset-archive-publish-doi").click(getDOI);
     jQuery("#dataset-archive-publish-articles").on("change", onArticleChanged);
+    jQuery("#dataset-archive-publish-article-author-add").on("click", () => jQuery("#dataset-archive-author-dialog").modal("show"));
+    jQuery("#dataset-archive-author-dialog-add").on("click", addArticleAuthor);
 
     updateServices().then(updateIssues);
 });
@@ -516,7 +544,7 @@ function updateArticles() {
 function displayArticles(articles = []) {
     var html = `<option value="">Create a new ${SELECTED_SERVICE.display_name} dataset</option>`;
     articles.forEach((a) => {
-        html += `<option value='${a.id}'>${a.title}</a>`;
+        html += `<option value='${a.id}'>${getArticleTitle(a)}</a>`;
     });
     jQuery("#dataset-archive-publish-articles").html(html);
     onArticleChanged();
@@ -534,10 +562,14 @@ async function onArticleChanged() {
         jQuery(".dataset-archive-publish-article-details").attr("disabled", true);
         try {
             const details = await getArticleDetails(SELECTED_SERVICE.key, selected);
-            jQuery("#dataset-archive-publish-article-title").val(details.title);
-            jQuery("#dataset-archive-publish-article-title-addon").html(details.status.toUpperCase());
-            jQuery("#dataset-archive-publish-article-description").val(details.description);
-            jQuery("#dataset-archive-publish-article-authors").val(details.authors.map((e) => e.full_name).join('\n'));
+            jQuery("#dataset-archive-publish-article-title").val(getArticleTitle(details));
+            jQuery("#dataset-archive-publish-article-title-addon").html(details?.status?.toUpperCase() || '');
+            jQuery("#dataset-archive-publish-article-description").val(getArticleDescription(details, true));
+            jQuery("#dataset-archive-publish-article-author-list").html("");
+            getArticleAuthors(details).forEach((name) => {
+                jQuery("#dataset-archive-publish-article-author-list").append(`<li class="dataset-archive-publish-article-author-item">${name}</li>`);
+            });
+            jQuery("#dataset-archive-publish-article-author-add").attr("disabled", true);
             jQuery("#dataset-archive-publish-send-label").html("Add files to selected dataset");
             jQuery(".dataset-archive-publish-connected-btn").attr("disabled", false);
         }
@@ -551,7 +583,8 @@ async function onArticleChanged() {
         jQuery("#dataset-archive-publish-article-title").val("");
         jQuery("#dataset-archive-publish-article-title-addon").html("NEW");
         jQuery("#dataset-archive-publish-article-description").val("");
-        jQuery("#dataset-archive-publish-article-authors").val("");
+        jQuery("#dataset-archive-publish-article-author-list").html(`<li>${SELECTED_ACCOUNT?.profile?.first_name || ''} ${SELECTED_ACCOUNT?.profile?.last_name || ''}</li>`);
+        jQuery("#dataset-archive-publish-article-author-add").attr("disabled", false);
         jQuery("#dataset-archive-publish-send-label").html("Create new dataset and add files");
     }
 }
@@ -578,6 +611,41 @@ function getArticleDetails(service, article_id) {
             }
         });
     })
+}
+
+/**
+ * Article metadata accessors
+ * - Figshare API v3 nests metadata under `fields`, while metadata
+ *   stored from the v2 API has it at the top level of the article
+ */
+function getArticleTitle(article = {}) {
+    return article?.fields?.title ?? article?.title ?? '';
+}
+function getArticleDescription(article = {}, plain = false) {
+    const desc = article?.fields?.description ?? article?.description ?? '';
+    return plain ? desc.replace(/<[^>]*>/g, '') : desc;
+}
+function getArticleAuthors(article = {}) {
+    return (article?.fields?.authors ?? article?.authors ?? []).map((e) =>
+        e.full_name || [e.first_name, e.last_name].filter(Boolean).join(' ')
+    );
+}
+
+/**
+ * Add an author to the article's author list
+ */
+function addArticleAuthor() {
+    const firstName = jQuery("#dataset-archive-publish-article-author-name").val();
+    const lastName = jQuery("#dataset-archive-publish-article-author-last-name").val();
+    if ( !firstName || !lastName ) {
+        alert("Please enter both first and last name");
+        return;
+    }
+    jQuery("#dataset-archive-publish-article-author-list").append(`<li class="author-add"><span class="author-first">${firstName}</span> <span class="author-last">${lastName}</span> <button class="btn btn-danger btn-xs btn-remove-author"><span class="glyphicon glyphicon-minus"></span>&nbsp;&nbsp;Remove</button></li>`);
+    jQuery("#dataset-archive-author-dialog").modal("hide");
+    jQuery(".btn-remove-author").on("click", function() {
+        jQuery(this).closest("li").remove();
+    });
 }
 
 /**
@@ -656,12 +724,12 @@ async function displayIssues(issues = {}) {
 
                 // Display Public Link
                 if ( s.article.is_public ) {
-                    html += `<div><span class="label label-primary">Public</span>&nbsp;<a href='${s.article.url_public_html}' target='_blank'>${s.article.title}</a></div>`;
+                    html += `<div><span class="label label-primary">Public</span>&nbsp;<a href='${s.article.url_public_html}' target='_blank'>${getArticleTitle(s.article)}</a></div>`;
                 }
 
                 // Display Private Link, only to the dataset owner
 % if ( $is_dataset_owner ) {
-                    html += `<div><span class="label label-info">Preview</span>&nbsp;<a href='${s.article.url_private_html}' target='_blank'>${s.article.title}</a></div>`;
+                    html += `<div><span class="label label-info">Preview</span>&nbsp;<a href='${s.article.url_private_html}' target='_blank'>${getArticleTitle(s.article)}</a></div>`;
 % } else {
                     if ( !s.article.is_public ) html += `<em>Published to a private dataset</em>`;
 % }
@@ -834,9 +902,9 @@ function publishIssue(key, service) {
     }
 
     // Update article metadata to display
-    jQuery("#dataset-archive-publish-title").html(SELECTED_ISSUE.article.title);
-    jQuery("#dataset-archive-publish-authors").html((SELECTED_ISSUE.article.authors || []).map((e) => e.full_name).join(', '));
-    jQuery("#dataset-archive-publish-description").html(SELECTED_ISSUE.article.description);
+    jQuery("#dataset-archive-publish-title").html(getArticleTitle(SELECTED_ISSUE.article));
+    jQuery("#dataset-archive-publish-authors").html(getArticleAuthors(SELECTED_ISSUE.article).join(', '));
+    jQuery("#dataset-archive-publish-description").html(getArticleDescription(SELECTED_ISSUE.article));
     jQuery("#dataset-archive-publish-files").html((SELECTED_ISSUE.article.files || []).map((e) => e.name).join(', '));
     jQuery("#dataset-archive-publish-link").attr("href", SELECTED_ISSUE.article.url_private_html);
 
@@ -856,9 +924,9 @@ function reserveDOI(key, service) {
 
     // Update article metadata to display
     !SELECTED_ISSUE.article.is_public ? jQuery("#dataset-archive-doi-private-warning").show() : jQuery("#dataset-archive-doi-private-warning").hide();
-    jQuery("#dataset-archive-doi-title").html(SELECTED_ISSUE.article.title);
-    jQuery("#dataset-archive-doi-authors").html((SELECTED_ISSUE.article.authors || []).map((e) => e.full_name).join(', '));
-    jQuery("#dataset-archive-doi-description").html(SELECTED_ISSUE.article.description);
+    jQuery("#dataset-archive-doi-title").html(getArticleTitle(SELECTED_ISSUE.article));
+    jQuery("#dataset-archive-doi-authors").html(getArticleAuthors(SELECTED_ISSUE.article).join(', '));
+    jQuery("#dataset-archive-doi-description").html(getArticleDescription(SELECTED_ISSUE.article));
     jQuery("#dataset-archive-doi-files").html((SELECTED_ISSUE.article.files || []).map((e) => e.name).join(', '));
     jQuery("#dataset-archive-doi-link").attr("href", SELECTED_ISSUE.article.url_private_html);
 
@@ -967,15 +1035,22 @@ async function sendArchive() {
 }
 
 /**
- * Create a new article on the exernal service
- * - This uses the user-provided title, description, and additonal authors
+ * Create a new article on the external service
+ * - This uses the user-provided title, description, and additional authors
  * - This will resolve with the new article id, if successful
  */
 function createArticle() {
     return new Promise((resolve, reject) => {
         const title = jQuery("#dataset-archive-publish-article-title").val();
         const description = jQuery("#dataset-archive-publish-article-description").val();
-        const authors = jQuery("#dataset-archive-publish-article-authors").val();
+        const authors = [];
+        jQuery("#dataset-archive-publish-article-author-list li.author-add").each(function() {
+            const first_name = jQuery(this).find(".author-first").text();
+            const last_name = jQuery(this).find(".author-last").text();
+            if ( first_name && last_name ) {
+                authors.push({ first_name, last_name });
+            }
+        });
 
         if ( !title || title === '' ) return reject('Please provide a name for the new dataset');
         if ( !description || description === '' ) return reject('Please provide a description for the new dataset');
@@ -988,7 +1063,7 @@ function createArticle() {
                 service: SELECTED_SERVICE.key,
                 title,
                 description,
-                authors
+                authors: JSON.stringify(authors),
             },
             success: (resp) => {
                 if ( resp?.error || !resp?.entity_id) {
