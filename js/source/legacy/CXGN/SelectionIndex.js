@@ -300,6 +300,7 @@ jQuery(document).ready(function() {
             success: function(response) {
                 if (response.error) {
                     alert(response.error);
+                    return;
                 }
                 var raw_avgs = response.raw_avg_values || [];
                 var weighted_values = response.weighted_values || [];
