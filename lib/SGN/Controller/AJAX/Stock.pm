@@ -1700,6 +1700,18 @@ sub add_phenotype_POST {
         my $value = $c->req->param('value');
         my $date = DateTime->now;
         my $user =  $c->user->get_object->get_sp_person_id;
+
+        if (!defined($value)) {
+            $c->stash->{rest} = { error => "Nothing was stored: the request had no value." };
+            return;
+        }
+        # empty values are never stored, as in CXGN::Phenotype
+        $value =~ s/^\s+|\s+$//g;
+        if ($value eq '' || $value eq 'NA' || $value eq '.') {
+            $c->stash->{rest} = { error => "The value is blank or NA, so it was ignored and nothing was stored." };
+            return;
+        }
+
         try {
             # find the cvterm for a phenotyping experiment
             my $pheno_cvterm = SGN::Model::Cvterm->get_cvterm_row($schema,'phenotyping_experiment','experiment_type');
@@ -1737,6 +1749,7 @@ sub add_phenotype_POST {
         } catch {
             $response = { error => "Failed: $_" }
         };
+        $c->stash->{rest} = $response;
     }  else {  $c->stash->{rest} = { error => 'user does not have a curator/sequencer/submitter account' };
     }
 }

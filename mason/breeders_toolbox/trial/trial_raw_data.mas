@@ -113,6 +113,15 @@ data downloads."></span> &nbsp;
 
 	<br />
 
+% if ($user_can_modify) {
+	<div class="checkbox">
+		<label>
+			<input type="checkbox" id="raw_data_remove_empty_value"> Delete data if NA is present
+		</label>
+		<p class="help-block">When editing a value: if checked, entering NA, '.' or a blank value deletes the observation. If not checked, it is ignored and the stored value is kept.</p>
+	</div>
+% }
+
 	<table id="raw_trait_data_table">
 	</table>
 </div>
@@ -137,11 +146,16 @@ function edit_single_observation(observation_id) {
 }
 
 function save_single_observation(observation_id) {
+	let newValue = jQuery(`#${observation_id}_value_input`).val().trim();
+	let removeEmptyValue = jQuery('#raw_data_remove_empty_value').is(':checked');
+	if (removeEmptyValue && ['', 'NA', '.'].includes(newValue) && !confirm("This deletes the observation from the database and cannot be undone. Continue?")) {
+		return;
+	}
+
 	jQuery(`#${observation_id}_save_changes_btn`).attr("style", "display:none");
 	jQuery(`#${observation_id}_discard_changes_btn`).attr("style", "display:none");
 	jQuery(`#${observation_id}_edit_btn`).attr("style", "display:inline");
 
-	let newValue = jQuery(`#${observation_id}_value_input`).val();
 	let newTimestamp = jQuery(`#${observation_id}_timestamp_input`).val();
 	let newDisplay = newValue + (newTimestamp ? ", " + newTimestamp : "");
 	
@@ -150,7 +164,8 @@ function save_single_observation(observation_id) {
 		data : {
 			'new_observation_value' : newValue,
 			'new_observation_timestamp' : newTimestamp,
-			'trial_id' : <% $trial_id %>
+			'trial_id' : <% $trial_id %>,
+			'remove_empty_value' : removeEmptyValue ? 1 : 0
 		},
 		beforeSend : function() {
 			jQuery('#working_modal').modal("show");
@@ -160,6 +175,12 @@ function save_single_observation(observation_id) {
 			if (response.error) {
 				alert(response.error);
 				discard_observation_edit(observation_id);
+			} else if (response.skipped) {
+				alert("The NA or blank value was ignored and the stored value was kept. To delete the observation, check 'Delete data if NA is present' first.");
+				discard_observation_edit(observation_id);
+			} else if (response.removed) {
+				let row = jQuery(`#${observation_id}_edit_btn`).closest('tr');
+				jQuery('#raw_trait_data_table').DataTable().row(row).remove().draw(false);
 			} else {
 				let cell = jQuery(`#${observation_id}_save_changes_btn`).closest('tr').find('td').eq(3);
 				cell.html(newDisplay);

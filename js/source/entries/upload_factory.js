@@ -1061,6 +1061,23 @@ export function display_upload_formats(upload_type, config) {
     return;
 }
 
+// upload types that store trait values, so that can overwrite or delete stored ones
+const TRAIT_VALUE_UPLOAD_TYPES = new Set([
+    'phenotyping_spreadsheet', 'fieldbook_phenotypes', 'datacollector_spreadsheet', 'images_phenotypes', 'treatments'
+]);
+
+/**
+ * Offers to delete stored values only for uploads of trait values that overwrite (ignore warnings).
+ * It is never left checked while hidden.
+ */
+function update_remove_values_option(upload_type) {
+    let available = TRAIT_VALUE_UPLOAD_TYPES.has(upload_type) && jQuery('#upload_submit_ignore_warnings').prop('checked');
+    if (!available) {
+        jQuery('#upload_submit_remove_values').prop('checked', false);
+    }
+    jQuery('#upload_submit_remove_values_div').toggle(Boolean(available));
+}
+
 function display_validate_submit_modal(options) {
     let text = ""; 
     for (let key in options) {
@@ -1072,6 +1089,15 @@ function display_validate_submit_modal(options) {
         }
     }
     jQuery('#validate_upload_review_text').html(text);
+
+    // deleting values has to be chosen again for every upload
+    let upload_type = options.parameters_json ? options.parameters_json.upload_type : undefined;
+    jQuery('#upload_submit_remove_values').prop('checked', false);
+    jQuery('#upload_submit_ignore_warnings').off('change.remove_values').on('change.remove_values', function() {
+        update_remove_values_option(upload_type);
+    });
+    update_remove_values_option(upload_type);
+
     jQuery('#validate_upload_confirm_submit').modal("show");
 }
 
@@ -2594,6 +2620,7 @@ function as_flag(value) {
 export function submit_upload_job() {
     let submit_params = JSON.parse(jQuery('#upload_validation_parameters').text());
     let ignore_warnings = as_flag(jQuery('#upload_submit_ignore_warnings').prop('checked'));
+    let remove_values = as_flag(jQuery('#upload_submit_remove_values').prop('checked'));
 
     jQuery('.modal.fade').each(function(index, element){
         jQuery(this).modal("hide");
@@ -2634,7 +2661,8 @@ export function submit_upload_job() {
                     'upload_spreadsheet_phenotype_timestamp_checkbox' : submit_params.additional_args.include_timestamps,
                     'upload_spreadsheet_phenotype_data_level' : submit_params.additional_args.data_level,
                     'archived_file_id' : submit_params.file_id,
-                    'ignore_warnings' : ignore_warnings
+                    'ignore_warnings' : ignore_warnings,
+                    'phenotype_upload_remove_values' : remove_values
                 },
                 success: function(response) {
                     // These endpoints report errors as an array, and an empty array is truthy in
@@ -3179,7 +3207,8 @@ export function submit_upload_job() {
                     'upload_fieldbook_phenotype_data_level' : submit_params.additional_args.data_level,
                     'archived_image_zipfile_id' : submit_params.additional_args.image_zipfile_id,
                     'archived_file_id' : submit_params.file_id,
-                    'ignore_warnings' : ignore_warnings
+                    'ignore_warnings' : ignore_warnings,
+                    'phenotype_upload_remove_values' : remove_values
                 },
                 success: function(response) {
                     // These endpoints report errors as an array, and an empty array is truthy in
@@ -3204,7 +3233,8 @@ export function submit_upload_job() {
                 data : {
                     'upload_datacollector_phenotype_timestamp_checkbox' : submit_params.additional_args.include_timestamps,
                     'archived_file_id' : submit_params.file_id,
-                    'ignore_warnings' : ignore_warnings
+                    'ignore_warnings' : ignore_warnings,
+                    'phenotype_upload_remove_values' : remove_values
                 },
                 success: function(response) {
                     // These endpoints report errors as an array, and an empty array is truthy in
@@ -3374,7 +3404,8 @@ export function submit_upload_job() {
                     'upload_spreadsheet_phenotype_file_format' : 'associated_images',
                     'archived_file_id' : pheno_spreadsheet_id,
                     'archived_image_zipfile_id' : submit_params.file_id,
-                    'ignore_warnings' : ignore_warnings
+                    'ignore_warnings' : ignore_warnings,
+                    'phenotype_upload_remove_values' : remove_values
                 },
                 success : function(response) {
                     // These endpoints report errors as an array, and an empty array is truthy in
@@ -3406,7 +3437,8 @@ export function submit_upload_job() {
                     'upload_spreadsheet_treatment_timestamp_checkbox' : submit_params.additional_args.include_timestamps,
                     'upload_spreadsheet_treatment_data_level' : submit_params.additional_args.data_level,
                     'archived_file_id' : submit_params.file_id,
-                    'ignore_warnings' : ignore_warnings
+                    'ignore_warnings' : ignore_warnings,
+                    'phenotype_upload_remove_values' : remove_values
                 },
                 success: function(response) {
                     // These endpoints report errors as an array, and an empty array is truthy in
@@ -3481,8 +3513,8 @@ function send_upload_commit(job_id) {
                     'upload_spreadsheet_phenotype_data_level' : job.args.additional_args.upload_spreadsheet_phenotype_data_level,
                     'archived_file_id' : job.args.additional_args.file_id,
                     'ignore_warnings' : as_flag(job.args.additional_args.ignore_warnings),
-                    'phenotype_upload_overwrite_values' : job.args.additional_args.overwrite_values,
-                    'phenotype_upload_remove_values' : job.args.additional_args.remove_values
+                    'phenotype_upload_overwrite_values' : as_flag(job.args.additional_args.overwrite_values),
+                    'phenotype_upload_remove_values' : as_flag(job.args.additional_args.remove_values)
                 },
                 success: function(response) {
                     // These endpoints report errors as an array, and an empty array is truthy in
@@ -3509,8 +3541,8 @@ function send_upload_commit(job_id) {
                     'archived_file_id' : job.args.additional_args.file_id,
                     'archived_image_zipfile_id' : job.args.additional_args.image_zipfile_id,
                     'ignore_warnings' : as_flag(job.args.additional_args.ignore_warnings),
-                    'phenotype_upload_overwrite_values' : job.args.additional_args.overwrite_values,
-                    'phenotype_upload_remove_values' : job.args.additional_args.remove_values
+                    'phenotype_upload_overwrite_values' : as_flag(job.args.additional_args.overwrite_values),
+                    'phenotype_upload_remove_values' : as_flag(job.args.additional_args.remove_values)
                 },
                 success: function(response) {
                     // These endpoints report errors as an array, and an empty array is truthy in
@@ -3570,7 +3602,9 @@ function send_upload_commit(job_id) {
                     'upload_spreadsheet_treatment_timestamp_checkbox' : job.args.additional_args.upload_spreadsheet_treatment_timestamp_checkbox,
                     'upload_spreadsheet_treatment_data_level' : job.args.additional_args.upload_spreadsheet_treatment_data_level,
                     'archived_file_id' : job.args.additional_args.file_id,
-                    'ignore_warnings' : as_flag(job.args.additional_args.ignore_warnings)
+                    'ignore_warnings' : as_flag(job.args.additional_args.ignore_warnings),
+                    'phenotype_upload_overwrite_values' : as_flag(job.args.additional_args.overwrite_values),
+                    'phenotype_upload_remove_values' : as_flag(job.args.additional_args.remove_values)
                 },
                 success: function(response) {
                     // These endpoints report errors as an array, and an empty array is truthy in
@@ -3595,7 +3629,9 @@ function send_upload_commit(job_id) {
                 data : {
                     'upload_datacollector_phenotype_timestamp_checkbox' : job.args.additional_args.upload_datacollector_phenotype_timestamp_checkbox,
                     'archived_file_id' : job.args.additional_args.file_id,
-                    'ignore_warnings' : as_flag(job.args.additional_args.ignore_warnings)
+                    'ignore_warnings' : as_flag(job.args.additional_args.ignore_warnings),
+                    'phenotype_upload_overwrite_values' : as_flag(job.args.additional_args.overwrite_values),
+                    'phenotype_upload_remove_values' : as_flag(job.args.additional_args.remove_values)
                 },
                 success: function(response) {
                     // These endpoints report errors as an array, and an empty array is truthy in
@@ -3621,7 +3657,9 @@ function send_upload_commit(job_id) {
                     'upload_fieldbook_phenotype_data_level' : job.args.additional_args.upload_fieldbook_phenotype_data_level,
                     'archived_image_zipfile_id' : job.args.additional_args.image_zipfile_id,
                     'archived_file_id' : job.args.additional_args.file_id,
-                    'ignore_warnings' : as_flag(job.args.additional_args.ignore_warnings)
+                    'ignore_warnings' : as_flag(job.args.additional_args.ignore_warnings),
+                    'phenotype_upload_overwrite_values' : as_flag(job.args.additional_args.overwrite_values),
+                    'phenotype_upload_remove_values' : as_flag(job.args.additional_args.remove_values)
                 },
                 success: function(response) {
                     // These endpoints report errors as an array, and an empty array is truthy in

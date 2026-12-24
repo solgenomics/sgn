@@ -107,6 +107,12 @@ $trial_stock_type => undef
             </div>
         </div>
         <br /><br />
+        <div class="form-group form-group-sm">
+            <label class="col-sm-4 control-label" for="remove_empty_pheno_value">Delete data if the value is NA or blank: </label>
+            <div class="col-sm-8">
+                <input type="checkbox" id="remove_empty_pheno_value"/> If not checked, NA or a blank value is ignored and the stored value is kept.
+            </div>
+        </div>
         <div class="form-group form-group-sm" id = "new_pheno_input" style="display: none">
             <label class="col-sm-4 control-label">Enter trait value: </label>
             <div class="col-sm-3">
@@ -117,6 +123,8 @@ $trial_stock_type => undef
               <div id="success-trial-phenotype" style="display: none">
                 <span class="glyphicon glyphicon-ok" style="color: #A9AE00; font-size: 150%"></span>
               </div>
+              <div id="ignored-trial-phenotype" class="text-warning" style="display: none">NA or blank value ignored, nothing was changed.</div>
+              <div id="removed-trial-phenotype" class="text-warning" style="display: none">Stored value deleted.</div>
               <div id="error-trial-phenotype" style="display: none">
                 <span class="glyphicon glyphicon-remove-sign" style="color: #AE1000; font-size: 150%"></span>
               </div>
@@ -247,6 +255,7 @@ var trial_info_object = [];
     var trait_list_option_focusin;
     jQuery( "#select_pheno_value" ).focusin(function() {
         jQuery("#success-trial-phenotype").hide();
+        jQuery("#ignored-trial-phenotype, #removed-trial-phenotype").hide();
         jQuery("#error-trial-phenotype").hide();
         jQuery("#loading-trial-phenotype").hide();
         plot_focusin = jQuery("#plot_name").val();
@@ -269,8 +278,18 @@ var trial_info_object = [];
       var trait = trait_focusin;
       var trait_list_option = trait_list_option_focusin;
 
+      var remove_empty_value = jQuery("#remove_empty_pheno_value").is(':checked');
+
       jQuery("#success-trial-phenotype").hide();
       jQuery("#error-trial-phenotype").hide();
+      jQuery("#ignored-trial-phenotype, #removed-trial-phenotype").hide();
+
+      // leaving the field is enough to get here, so a blank value never deletes without asking.
+      // A number field gives a blank value for NA.
+      if (trait_value === '' && !(remove_empty_value && confirm("This deletes the stored value of this trait for plot " + plot_name + " and cannot be undone. Continue?"))) {
+        jQuery("#ignored-trial-phenotype").show();
+        return;
+      }
       jQuery("#loading-trial-phenotype").show();
       new jQuery.ajax ( {
         type: 'POST',
@@ -281,7 +300,8 @@ var trial_info_object = [];
                 'trait' : trait,
                 'trait_value' : trait_value,
                 'trait_list_option' : trait_list_option,
-                'trial_id' : trial_id
+                'trial_id' : trial_id,
+                'remove_empty_value' : remove_empty_value ? 1 : 0
         },
 
         success: function (response) {
@@ -289,6 +309,12 @@ var trial_info_object = [];
           if (response.error){
             alert("Error Saving Trait Value: "+response.error);
             jQuery("#error-trial-phenotype").show();
+          }
+          else if (response.skipped) {
+            jQuery("#ignored-trial-phenotype").show();
+          }
+          else if (response.removed) {
+            jQuery("#removed-trial-phenotype").show();
           }
           else {
             jQuery("#success-trial-phenotype").show();
