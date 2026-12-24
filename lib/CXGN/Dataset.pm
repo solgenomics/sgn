@@ -121,7 +121,7 @@ has 'name' =>        ( isa => 'Maybe[Str]',
 
 =head2 description()
 
-accessor for the descrition of this dataset
+accessor for the description of this dataset
 
 =cut
 
@@ -423,6 +423,12 @@ sub BUILD {
 
 =head2 datasets_by_user()
 
+Returns all datasets owned by the user plus all public datasets.
+
+The 'Data Summary' entry of tool_compatibility is left out: for datasets
+with many traits it can reach tens of MB, and it is only shown on the
+dataset detail page, which loads it through
+/ajax/dataset/retrieve/<id>/tool_compatibility.
 
 =cut
 
@@ -441,6 +447,8 @@ sub get_datasets_by_user {
 
     my @datasets;
     while (my $row = $rs->next()) {
+        my $data = decode_json($row->dataset() || '{}');
+        delete $data->{tool_compatibility}->{'Data Summary'} if ref($data->{tool_compatibility}) eq 'HASH';
         push @datasets, [ 
             $row->sp_dataset_id(),
             $row->name(),
@@ -450,7 +458,7 @@ sub get_datasets_by_user {
                 owner_name => $row->sp_person->first_name() . ' ' . $row->sp_person->last_name(),
             },
             $row->is_public(),
-            decode_json($row->dataset() || '{}')
+            $data
         ];
     }
 
