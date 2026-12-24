@@ -88,7 +88,7 @@ jQuery(document).ready(function ($) {
                         if (tmpl.name_type !== 'plot') { return; }
 
                         var preview = format_plot_name_template_preview(tmpl.name_attributes || []);
-                        var $option = jQuery('<option>').val(JSON.stringify(template_obj)).text(format_name + ': ' + preview);
+                        var $option = jQuery('<option>').val(format_name).text(format_name + ': ' + preview);
                         $select.append($option);
                     });
                 }
@@ -358,7 +358,7 @@ jQuery(document).ready(function ($) {
 
     function open_upload_trial_dialog() {
         jQuery('#upload_trial_dialog').modal("show");
-        //add a blank line to design method select dropdown that dissappears when dropdown is opened
+        //add a blank line to design method select dropdown that disappears when dropdown is opened
         jQuery("#trial_upload_design_method").prepend("<option value=''></option>").val('');
         jQuery("#trial_upload_design_method").one('mousedown', function () {
             jQuery("option:first", this).remove();
