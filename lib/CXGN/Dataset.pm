@@ -121,7 +121,7 @@ has 'name' =>        ( isa => 'Maybe[Str]',
 
 =head2 description()
 
-accessor for the descrition of this dataset
+accessor for the description of this dataset
 
 =cut
 
@@ -1493,12 +1493,10 @@ sub calculate_tool_compatibility {
         $tool_compatibility->{'Population Structure'}->{'types'} = [keys(%{$tool_compatibility->{'Population Structure'}->{'types'}})];
     }
 
-    foreach my $trait (@{$traits}){ # For each trait, we need to check for number of observations (plus locations for stability)
+    foreach my $trait (@{$traits}){ # For each trait, we need to check for number of observations
         my $total_obs = 0;
-        my @location_counts = ();
         foreach my $location (@{$locations}){
             $total_obs += $obs_by_trait->{$trait->[0]}->{$location->[0]};
-            push @location_counts, $obs_by_trait->{$trait->[0]}->{$location->[0]};
             push @{$tool_compatibility->{"Data Summary"}->{"trait observations per location"}->{$location->[1]}}, $trait->[1]." : ".$obs_by_trait->{$trait->[0]}->{$location->[0]};
         }
         
@@ -1527,19 +1525,6 @@ sub calculate_tool_compatibility {
                 }
                 $tool_compatibility->{'Heritability'}->{'compatible'} = 1;
                 push @{$tool_compatibility->{'Heritability'}->{'traits'}}, $trait->[1];
-            }
-            if (scalar(grep {$_ > 0} @location_counts) > 1 && $num_accessions_phenotyped_for_this_trait > 1) { # More than one location had measurements, and more than one accession was measured
-                if ($num_accessions_phenotyped_for_this_trait < 30) {
-                    $tool_compatibility->{'Stability'}->{'warn'}->{"There may not be enough accessions (n=$num_accessions_phenotyped_for_this_trait) phenotyped for ".$trait->[1]." to get strong results."} = "";
-                }
-                if (scalar(grep {$_ < 30} @location_counts) > 1) {#If any of the locations had too few pheno observations
-                    $tool_compatibility->{'Stability'}->{'warn'}->{"There may not be enough phenotype observations at all trial locations to get strong results."} = "";
-                }
-                if ($total_obs < $num_accessions_phenotyped_for_this_trait) {# If total observations is lower than number of accessions, accessions were probably not replicated
-                    $tool_compatibility->{'Stability'}->{'warn'}->{"There may not be enough replicated measurements of ".$trait->[1]."."} = "";
-                }
-                $tool_compatibility->{'Stability'}->{'compatible'} = 1;
-                push @{$tool_compatibility->{'Stability'}->{'traits'}}, $trait->[1];
             }
             if(scalar(@{$trial_designs}) > 0 && $num_accessions_phenotyped_for_this_trait > 1) {
                 if ($num_accessions_phenotyped_for_this_trait < 30) {
@@ -1571,6 +1556,8 @@ sub calculate_tool_compatibility {
         }
     }
 
+    $tool_compatibility->{'Stability'} = $self->stability_compatibility($phenotypes, $traits);
+
     foreach my $tool (keys(%{$tool_compatibility})) {
         if (exists($tool_compatibility->{$tool}->{"warn"})){
             $tool_compatibility->{$tool}->{"warn"} = join("\n", keys(%{$tool_compatibility->{$tool}->{"warn"}}));
@@ -1581,6 +1568,64 @@ sub calculate_tool_compatibility {
 
     #return JSON::Any->encode($tool_compatibility);
     return $tool_compatibility;
+}
+
+=head2 stability_compatibility
+
+ Usage:        my $stability = $dataset->stability_compatibility($phenotypes, $traits);
+ Desc:         The 'Stability' part of the tool compatibility. An environment is a
+               location in a year, as in R/stability/ammi_script.R: the analysis needs
+               at least 3 environments and 3 accessions with values for a trait.
+ Args:         the phenotypes of retrieve_phenotypes_ref() and a listref of [trait id, trait name]
+ Ret:          hashref with compatible (0 or 1), environments (listref of "trait : number
+               of environments"; a stored result without it was made with the former
+               rule, more than one location), and when compatible traits (listref of
+               names) and warn (hashref with the messages as keys)
+
+=cut
+
+sub stability_compatibility {
+    my $self = shift;
+    my $phenotypes = shift;
+    my $traits = shift;
+
+    # number of values by trait, environment and accession
+    my %counts;
+    foreach my $unit (@{$phenotypes}) {
+        next if lc($unit->{'germplasm_uniquename'} // '') eq 'filler';
+        my $environment = join("\t", $unit->{'trial_location_id'} // '', $unit->{'year'} // '');
+        foreach my $observation (@{$unit->{'observations'} || []}) {
+            next if !defined($observation->{'value'}) || $observation->{'value'} eq '';
+            $counts{$observation->{'trait_id'}}->{$environment}->{$unit->{'germplasm_stock_id'}}++;
+        }
+    }
+
+    my $stability = { 'compatible' => 0, 'environments' => [] };
+    foreach my $trait (@{$traits}) {
+        my ($trait_id, $trait_name) = @{$trait};
+        my @environments = values(%{$counts{$trait_id} || {}});
+        my %accessions = map { $_ => 1 } map { keys(%{$_}) } @environments;
+        my $num_environments = scalar(@environments);
+        my $num_accessions = scalar(keys(%accessions));
+
+        push @{$stability->{'environments'}}, "$trait_name : $num_environments";
+        next if $num_environments < 3 || $num_accessions < 3;
+
+        $stability->{'compatible'} = 1;
+        push @{$stability->{'traits'}}, $trait_name;
+
+        if ($num_accessions < 30) {
+            $stability->{'warn'}->{"There may not be enough accessions (n=$num_accessions) phenotyped for $trait_name to get strong results."} = "";
+        }
+        if (grep { scalar(keys(%{$_})) < $num_accessions } @environments) {
+            $stability->{'warn'}->{"Not all accessions have values for $trait_name in all environments: the analysis needs the phenotype imputation."} = "";
+        }
+        if (!grep { $_ > 1 } map { values(%{$_}) } @environments) {
+            $stability->{'warn'}->{"There are no replicated measurements of $trait_name: GGE is not available."} = "";
+        }
+    }
+
+    return $stability;
 }
 
 =head2 update_tool_compatibility

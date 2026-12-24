@@ -1777,6 +1777,9 @@ sub get_datasets_select :Path('/ajax/html/select/datasets') Args(0) {
 
                     if (!$stored_tool_compatibility && !$analysis_compatibility) {
                         $tool_compatibility = '(not calculated)';
+                    } elsif ($analysis_type eq 'Stability' && $analysis_compatibility && !exists($analysis_compatibility->{'environments'})) {
+                        # calculated when two years of a location were one environment
+                        $tool_compatibility = '<a href="/dataset/'.$dataset_id.'" title="Calculated with an older rule. Use Calculate Tool Compatibility on the dataset page.">(recalculate)</a>';
                     } elsif (!$analysis_compatibility || $analysis_compatibility->{'compatible'} == 0) {
                         $tool_compatibility = '<b><span class="glyphicon glyphicon-remove" style="color:red"></span></b>';
                     } else {
