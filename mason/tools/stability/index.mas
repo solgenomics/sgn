@@ -1,952 +1,829 @@
-
 <%doc>
+
+=head1 NAME
+
+/tools/stability/index.mas - Stability analysis of the accessions of a dataset (AMMI, GGE)
+
+=head1 DESCRIPTION
+
+The standard dataset table, as in the Analysis Pipeline: ticking a dataset loads
+it. For the chosen dataset: 1 the trait, 2 the method,
+3 the missing values. An environment is one location in one year. Tabs:
+Results (ranking and table by environment), Graphic and Concepts.
+Layout: /util/app_layout.mas. Analysis: R/stability/ammi_script.R through
+/ajax/stability/generate_results.
+
+=cut
+
 </%doc>
 
-<%args>
+<& /util/app_layout.mas &>
+<& /util/import_javascript.mas, classes => ['jquery', 'jquery.dataTables', 'CXGN.BreedersToolbox.HTMLSelect', 'd3.d3v5Min'] &>
 
-</%args>
+<style>
+.st-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+@media (max-width: 1100px) { .st-steps { grid-template-columns: 1fr; } }
+.st-step { background: #fff; border: 1px solid var(--bb-border); border-radius: 10px; padding: 12px 14px; }
+.st-step-t { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--bb-muted); font-weight: 600; margin-bottom: 8px; }
+.st-step-t b { display: inline-block; width: 18px; height: 18px; border-radius: 9px; background: var(--bb-accent); color: #fff; text-align: center; line-height: 18px; margin-right: 4px; font-size: 11px; }
+.st-step select.form-control { width: 100%; }
+.st-check { font-weight: normal; margin: 10px 0 0; font-size: 13px; }
+.st-note { font-size: 12px; color: var(--bb-muted); margin: 6px 0 0; }
+.st-run { display: flex; justify-content: flex-end; margin-bottom: 16px; }
+.st-stat-warn .v { color: #b45309 !important; }
+.st-find { position: relative; max-width: 280px; flex: 1 1 200px; }
+.st-find ul { position: absolute; z-index: 5; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px; list-style: none; background: #fff; border: 1px solid var(--bb-border); border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,.12); }
+.st-find li button { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 5px; padding: 4px 8px; font-size: 13px; }
+.st-find li button:hover, .st-find li button:focus { background: var(--bb-accent-soft); }
+.st-pickbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.st-pick { border: 1px solid #eb6834; background: #fff; border-radius: 14px; padding: 2px 9px; font-size: 12.5px; }
+.st-chart { position: relative; }
+.st-chart svg { display: block; max-width: 100%; }
+.st-chart-scroll { max-height: 640px; overflow: auto; }
+.st-tip { position: absolute; display: none; pointer-events: none; z-index: 4; background: #111827; color: #fff; border-radius: 6px; padding: 7px 10px; font-size: 12px; line-height: 1.5; white-space: nowrap; box-shadow: 0 2px 6px rgba(0,0,0,.2); }
+.st-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; font-size: 12.5px; color: #374151; margin: 0 0 8px; }
+.st-legend i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+.st-legend .st-scale { width: 130px; height: 10px; border-radius: 3px; margin: 0 6px; }
+.st-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.st-concepts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.st-concepts .bb-card { margin: 0; }
+.st-concepts p, .st-concepts li { font-size: 13px; line-height: 1.5; color: #374151; }
+.st-concepts ul { padding-left: 18px; }
+</style>
 
-<%perl>
-  use JSON::Any;
+<div id="st-app" class="bb-app st-app">
 
+  <& /util/app_hero.mas, title => 'Stability', icon => 'glyphicon-stats',
+      text => 'Find the accessions that perform well and keep their performance across environments. An environment is one location in one year. AMMI ranks the accessions by their interaction with the environments, GGE by performance and stability together.' &>
 
-</%perl>
+  <div class="bb-card">
+    <h3>Choose a dataset</h3>
+    <p class="bb-help">Tick one dataset: it loads right away. It needs trials in at least 3 environments, with the same accessions and trait.</p>
+    <div id="st_dataset_select" class="table-responsive"></div>
+  </div>
 
-
-<& '/util/import_javascript.mas', classes => ['jquery', 'jqueryui', 'CXGN.Login', 'd3.d3v4Min.js', 'CXGN.BreedersToolbox.HTMLSelect'] &>
-
-
-<script src="https://cdn.jsdelivr.net/npm/vega@3.3.1"></script>
-<script src="https://cdn.jsdelivr.net/npm/vega-lite@2"></script>
-<script src="https://cdn.jsdelivr.net/npm/vega-embed@3"></script>
-<script src="bower_components/radar-chart-d3/src/radar-chart.js"></script>
-<script src="https://d3js.org/d3.v5.min.js"></script>
-
-
-<& /page/page_title.mas, title=>"Stability" &>
-
-
-<&| /page/info_section.mas, id=>"input_dataset_section", title=>"Select Input Data", collapsible=>1, collapsed=>0, subtitle=>'<a class="btn btn-link pull-right" href="/help/stability" target="_blank">Help <span class="glyphicon glyphicon-question-sign"></span></a>' &>
-  <input type="hidden" name="outformat" value="0" />
-  <div class="form-group form-inline">
-    <label for="dataset_select">Available Datasets: </label><div id="dataset_select"></div>
-    <br>
-    <button class="btn btn-primary" id="selectDataset" type="submit" name="selectDataset" value="selectDataset">Select Dataset</button>
-    <br>
-    </div>
-        <div class="form-group form-inline">
-          <label class="blast_select_label" for = pheno_select>Available&nbspTraits:&nbsp; </label>
-          <& /page/html_select.mas, name=>'pheno_select', id=>'pheno_select', params=>"class\=\"form-control input-sm blast_select_box\"", choices=>"" &>
-          <!-- <label class="blast_select_label" for="pheno_select">Available&nbspTraits:&nbsp; </label>
-        <& /page/html_select.mas, name=>'pheno_select', id=>'pheno_select', params=>"class\=\"form-control input-sm blast_select_box\"", choices=>"" &>
-        <button class="btn btn-primary" id="preview_trait_histogram_btn" type="submit" name="preview_trait_histogram_btn" value="preview_trait_histogram_btn">View Trait Histogram</button> -->
-        <br>
-        <br>
-        <br>
-        <center>
-          <div id="pheno_summary_table">
-          </div>
-        </center>
-        <br>
-        <br>
+  <div id="st_workspace" style="display:none">
+    <div class="st-steps">
+      <div class="st-step">
+        <div class="st-step-t"><b>1</b> Trait</div>
+        <select class="form-control input-sm" id="st_trait" aria-label="Trait" disabled></select>
+        <label class="st-check"><input type="checkbox" id="st_outliers"<% $c->get_conf('exclude_phenotype_outliers') ? ' checked' : '' %> /> Exclude dataset outliers</label>
+      </div>
+      <div class="st-step">
+        <div class="st-step-t"><b>2</b> Method</div>
+        <div class="bb-segs" id="st_method" style="margin-top:0">
+          <button type="button" class="bb-seg on" data-value="ammi">AMMI</button>
+          <button type="button" class="bb-seg" data-value="gge">GGE</button>
         </div>
-      <div class = "form-group form-inline">
-       <input type="checkbox" id="dataset_trait_outliers" />
-       <label>Exclude dataset outliers &nbsp; </label>
-       <br>      
-       <label for = select_method>Available Methods: </label>
-       <select class="form-control input-sm" id="select_method">
-        <option selected value="method_empty"></option>
-        <option value="ammi">AMMI</option>
-        <option value="gge">GGE</option>
-       </select>
-       <div id = "select_method">
+        <p class="st-note" id="st_method_note"></p>
+      </div>
+      <div class="st-step">
+        <div class="st-step-t"><b>3</b> Missing values</div>
+        <div class="bb-segs" id="st_imput" style="margin-top:0">
+          <button type="button" class="bb-seg on" data-value="imput_no">Leave out</button>
+          <button type="button" class="bb-seg" data-value="imput_yes">Impute</button>
+        </div>
+        <p class="st-note" id="st_imput_note"></p>
       </div>
     </div>
-      <div class = "form-group form-inline">
-       <label for = select_imput>Phenotype Impute: </label>
-       <select class="form-control input-sm" id="select_imput">
-        <option selected value="imput_empty"></option>
-        <option value="imput_yes">yes</option>
-        <option value="imput_no">no</option>
-       </select>
-       <div id = "select_method">
-      </div>
-      <br>
 
-            <div style="text-align: center">
-              <button class="btn btn-primary" id="runAMMI" type="submit" name="runAMMI" value="runAMMI">Run Stability</button>
+    <div class="bb-stats" id="st_stats" style="display:none"></div>
+    <div id="st_blockers" role="status" aria-live="polite"></div>
+    <div class="st-run"><button type="button" class="btn btn-primary" id="st_run" disabled><span class="glyphicon glyphicon-play"></span> Run stability</button></div>
+    <div id="st_message" role="status" aria-live="polite"></div>
+
+    <div class="bb-tabs">
+      <button type="button" class="bb-tab on" data-tab="results"><span class="glyphicon glyphicon-list"></span> Results</button>
+      <button type="button" class="bb-tab" data-tab="graphic"><span class="glyphicon glyphicon-picture"></span> Graphic</button>
+      <button type="button" class="bb-tab" data-tab="concepts"><span class="glyphicon glyphicon-education"></span> Concepts</button>
+    </div>
+
+    <div data-panel="results">
+      <div class="bb-empty-card st-noresult"><span class="glyphicon glyphicon-list"></span><h4>No result yet</h4><p>Choose a trait and run the analysis.</p></div>
+      <div class="st-result" style="display:none">
+        <div class="bb-card">
+          <div class="bb-card-head"><h4>Ranking of the accessions</h4></div>
+          <p class="bb-help" id="st_ranking_help"></p>
+          <div id="st_ranking"></div>
+        </div>
+        <div class="bb-card">
+          <div class="bb-card-head"><h4>By environment</h4><button type="button" class="btn btn-default btn-sm" id="st_csv"><span class="glyphicon glyphicon-download-alt"></span> Download CSV</button></div>
+          <div id="st_table"></div>
+        </div>
+      </div>
+    </div>
+
+    <div data-panel="graphic" style="display:none">
+      <div class="bb-empty-card st-noresult"><span class="glyphicon glyphicon-picture"></span><h4>No graphic yet</h4><p>Choose a trait and run the analysis.</p></div>
+      <div class="st-result" style="display:none">
+        <div class="bb-card">
+          <div class="st-pickbar">
+            <div class="st-find">
+              <input type="search" class="form-control input-sm" id="st_find" placeholder="Find an accession to highlight" aria-label="Find an accession to highlight" autocomplete="off" />
+              <ul id="st_found" style="display:none"></ul>
             </div>
-            <br />
-    <div id="tempfile" style="display:none" >
-    </div>
-</&>
-<&| /page/info_section.mas, title=>"Instructions", collapsible=>1, collapsed=>1, subtitle=>'<a id="download_table" class="download_tag" target="_blank" href="javascript:download_table();" title="Download results in tabular format">Table&#8675;</a>&nbsp;&nbsp;<a id="download_basic" class="download_tag" target="_blank" href="javascript:download();" title="Download results in basic format">Basic&#8675;</a>' &>
-<center>
-    <div id="sgn_blast_graph" style="display:none">
-        <div id="myCanvas">
-          Your browser does not support the HTML5 canvas
+            <span id="st_picked"></span>
+            <span class="bb-muted" style="font-size:12.5px" id="st_pick_hint">or click it in the graphic</span>
+          </div>
         </div>
+        <div class="bb-card">
+          <div class="bb-card-head"><h4 id="st_main_title"></h4>
+            <span class="st-tools"><button type="button" class="btn btn-default btn-sm" data-image="png" data-chart="st_graphic">PNG</button><button type="button" class="btn btn-default btn-sm" data-image="svg" data-chart="st_graphic">SVG</button></span></div>
+          <p class="bb-help" id="st_main_help"></p>
+          <div class="st-legend" id="st_main_legend"></div>
+          <div class="st-chart" id="st_graphic"></div>
+        </div>
+        <div class="bb-card" id="st_heat_card">
+          <div class="bb-card-head"><h4>Effect of each environment on each accession</h4>
+            <span class="st-tools">
+              <select class="form-control input-sm" id="st_heat_rows" aria-label="Accessions in the heatmap" style="width:auto">
+                <option value="stable">30 most stable</option>
+                <option value="unstable">30 least stable</option>
+                <option value="mean">30 highest means</option>
+                <option value="all">All accessions</option>
+              </select>
+              <button type="button" class="btn btn-default btn-sm" data-image="png" data-chart="st_heat">PNG</button><button type="button" class="btn btn-default btn-sm" data-image="svg" data-chart="st_heat">SVG</button></span></div>
+          <p class="bb-help">Blue: above what the averages of the accession and the environment predict. Red: below. Pale: as predicted, so a stable accession is pale in all environments.</p>
+          <div class="st-legend" id="st_heat_legend"></div>
+          <div class="st-chart"><div class="st-chart-scroll" id="st_heat"></div></div>
+        </div>
+      </div>
     </div>
-  </center>
-  <br>
-  <h5><b>Preparing Dataset:</b></h5> 
-  <h5> 1. Dataset must have at least trials and trait(s).</h5>
-  <h5> 2. Trials must be placed in more than 1 location. </h5>
-  <h5> 3. Accessions must be placed in all locations with replications. Check the trial design to make sure it has replications. </h5>
-  <h5> 4. The same trait must be available in all selected locations. Missing data is acceptable for some replications, however the model wont work if it is missing data in all replications. </h5>
-  <h5><b>Impuation:</b></h5>
-  <h5> Imputation is based on genotypes average using the R package mice. The imputation accuracy is processed by subsetting the data and calculating the correlation between imputed and original data. </h5>
-  <h5><b>Output:</b></h5>
-  <h5>The AMMI graphic shows stable varieties with horizintal lines. The slope is proportional to their stability index.</h5>
-  
-  <center>
-    <div id="stability_summary"></div>
-  </center>
-</&>
-<&| /page/info_section.mas, title=>"Output", collapsible=>1, collapsed=>0, subtitle=>'<a id="download_table" class="download_tag" target="_blank" href="javascript:download_table();" title="Download results in tabular format">Table&#8675;</a>&nbsp;&nbsp;<a id="download_basic" class="download_tag" target="_blank" href="javascript:download();" title="Download results in basic format">Basic&#8675;</a>' &>
-  <br>
-<div id="stability_message_container">
-    <div id="stability_message"></div>
-</div>
-<br>
-    <center>
-    <div id="stability_output"></div>
-      <br>
-    <br>
-    <button class="btn btn-primary" id="download-button">Download CSV</button>
-  </center>
-</&>
-  <&| /page/info_section.mas, title=>"Graphics", collapsible=>1, collapsed=>1, subtitle=>'<a id="download_graphics" class="download_tag" target="_blank" href="javascript:download_table();" title="Download results in tabular format">Table&#8675;</a>&nbsp;&nbsp;<a id="download_basic" class="download_tag" target="_blank" href="javascript:download();" title="Download results in basic format">Basic&#8675;</a>' &>
-  <div style="display: flex;">
-    <div>
-      <p>Press control (or cmd) to select multiple accessions.</p>
-      <select id="accession_select" multiple size="15" style="height: 200px;">
-        <!-- Options for accessions will be added dynamically -->
-      </select>
-    </div>
-    <div style="margin-left: 25px;">
-      <center>
-        <br>
-        <svg id="graphics_output" width="700" height="600"></svg>
-        <div id="tooltip"></div>
-      </center>
+
+    <div data-panel="concepts" style="display:none">
+      <div class="st-concepts">
+        <div class="bb-card"><h4>Dataset</h4>
+          <ul>
+            <li>An environment is one location in one year: two years of a location are two environments.</li>
+            <li>At least 3 environments and 3 accessions with values for the trait.</li>
+            <li>Less than 40% of missing values.</li>
+            <li>The same accessions in all environments, with replicates. With one replicate, AMMI runs without an error term and GGE is not available.</li>
+          </ul></div>
+        <div class="bb-card"><h4>AMMI</h4>
+          <p>The effect is what is left of the mean of an accession in an environment after the accession and the environment averages: its interaction. The AMMI stability value (ASV) summarizes it on the first two components. The lower the ASV, the more stable the accession: rank 1 is the most stable, whatever its mean.</p>
+          <p>The first graphic shows the mean of each accession against its ASV: at the top right are the ones with a high mean and a low ASV, the best when a high value of the trait is good. The heatmap shows the effects behind the ASV, environment by environment.</p></div>
+        <div class="bb-card"><h4>GGE</h4>
+          <p>The means, centered by environment, on their first two components. The biplot shows the accessions (points), the environments (arrows) and the average environment axis (dashed line). Performance is the position of an accession along this axis, instability its distance to it.</p>
+          <p>Rank 1 is the accession closest to an ideal one, with the highest performance and no instability.</p></div>
+        <div class="bb-card"><h4>Missing values</h4>
+          <p>Left out: the mean of an accession in an environment comes from its other plots, so it needs at least one value in every environment.</p>
+          <p>Imputed: a missing value is replaced by the mean of its environment (R package mice). The accuracy is the correlation between known values and their imputation.</p>
+          <p>With 40% or more missing values the analysis does not run.</p></div>
+      </div>
     </div>
   </div>
-</&>
-
+</div>
 
 <script>
+jQuery(document).ready(function($) {
+  'use strict';
 
-var require_login = "<%  $c->get_conf('brapi_require_login') %>";
-if (require_login === '1'){
-    auth_token = "<%  CXGN::Login->new($c->dbc->dbh)->get_login_cookie() %>";
-    if (!auth_token){ alert("Login required to display heritability"); }
-}
+  const METHOD_NOTES = {
+    ammi: 'Ranks the accessions by stability only (AMMI stability value).',
+    gge: 'Ranks the accessions by performance and stability together. Needs replicates.'
+  };
+  const IMPUT_NOTES = {
+    imput_no: 'Every accession needs at least one value in every environment.',
+    imput_yes: 'Missing values are replaced by the mean of the environment.'
+  };
+  // columns of the tables and of the CSV file: [title, key, decimals]
+  const RANKING = {
+    ammi: [['Rank', 'Rank'], ['Accession', 'Accession'], ['Mean', 'average', 3], ['ASV', 'slope', 3]],
+    gge: [['GGE rank', 'genotypeRank'], ['Accession', 'Accession'], ['Mean', 'average', 3], ['Performance', 'performance', 3], ['Instability', 'instability', 3], ['PC1', 'PC1', 3], ['PC2', 'PC2', 3]]
+  };
+  const BY_ENVIRONMENT = {
+    ammi: [['Accession', 'Accession'], ['Environment', 'location'], ['Mean', 'means', 3], ['Effect', 'Effect', 3], ['Stability rank', 'Rank']],
+    gge: [['Accession', 'Accession'], ['Environment', 'location'], ['Mean', 'means', 3], ['Environment rank', 'locationRank'], ['GGE rank', 'genotypeRank']]
+  };
+  const RANKING_HELP = {
+    ammi: 'Rank 1 is the most stable accession, whatever its mean.',
+    gge: 'Rank 1 is the accession closest to the ideal one: high performance, no instability.'
+  };
 
-var check_outliers = "<% $c->get_conf('exclude_phenotype_outliers') || 0 %>";
+  let dataset = null;     // id of the chosen one
+  let phenotypes = null;  // rows of its phenotype file
+  let result = null;      // { method, rows, graph }
+  let picked = [];        // accessions highlighted in the graphics
+  let request = 0;        // answers of an older dataset, trait or option are ignored
 
-if (parseInt(check_outliers) === 1) {
-    document.getElementById('dataset_trait_outliers').checked = true;
-}
+  const escapeHtml = text => $('<i>').text(text === undefined || text === null ? '' : text).html();
+  const spinner = text => `<p class="bb-muted"><span class="glyphicon glyphicon-refresh bb-spin"></span> ${escapeHtml(text)}</p>`;
+  // getdata names the columns without the ontology id
+  const columnOf = trait => (trait || '').replace(/\|CO_.*/, '');
+  const chosen = id => $(`#${id} .bb-seg.on`).data('value');
 
-jQuery(document).ready(function() {
-  if (isLoggedIn()) {
-    get_select_box("datasets", "dataset_select", {"checkbox_name":"dataset_select_checkbox", "analysis_type":"Stability", "show_compatibility":"yes"});
+  function showMessage(text, kind) {
+    $('#st_message').html(text ? $('<div class="alert">').addClass('alert-' + kind).text(text) : '');
   }
-  else {
-    alert('You must be logged in to use Stability');
+
+  function clearResult() {
+    request++;
+    result = null;
+    showMessage('');
+    $('.st-result').hide();
+    $('.st-noresult').show();
+    picked = [];
+    $('#st_ranking, #st_table, #st_graphic, #st_heat, #st_picked, #st_heat_legend, #st_main_legend').empty();
+    $('#st_find').val('');
+    $('#st_found').hide();
+    checkRun();
   }
-  $('#pheno_select').attr("disabled",true).html('');
-  jQuery('#dataset_select').click(function() {
-    $('#pheno_select').attr("disabled",true).html('');
-    $('#pheno_summary_table').html('');
-    $('#stability_output').empty();
-  });
-  jQuery('#selectDataset').click(function() {
-    var dataset_id = get_dataset_id();
-    $.ajax({
-      url: '/ajax/stability/shared_phenotypes',
-      data: {'dataset_id': dataset_id},
-      success: function(response) {
-        if (response.error) {
-          $('#dataset_select').val('ERROR');
-        }
-        else {
-    var option_html = '<option selected="selected" value=""> </option>';
-      for (var i = 0; i < response.options.length; i++) {
-        option_html += '<option value="'+response.options[i][1]+'">'+(response.options[i][1])+'</option>';
-      }
-      $('#pheno_select').attr("disabled",false).html(option_html);
-        jQuery('#tempfile').html(response.tempfile);
-    }
-        },
-        error: function(response) {
-          alert("An error occurred, please check the datase.");
-      }
-    });
-  });
 
-
-$(document).ready(function(){
-    // When the selection changes in the select_imput dropdown
-    $('#pheno_select').change(function(){
-        // Get the selected value
-        var tempfile = jQuery('#tempfile').html();
-        var pheno_select = $(this).val();
-        console.log("Selected value:", pheno_select);
-        console.log(tempfile); // Output the selected value to console
-        if (pheno_select !== '') {
-            $.get('/ajax/stability/getdata', { file: tempfile })
-                .done(function(response) {
-                    if (response && Array.isArray(response.data)) {
-                        var data = response.data;
-
-                        // Process the data based on the selected column
-                        var selectedColumnData = data.map(function(item) {
-                            return item[pheno_select];
-                        });
-
-                        // Now you can further process the selectedColumnData array
-                        // console.log(selectedColumnData);
-                        var min = calculateMinimum(selectedColumnData);
-                        var max = calculateMaximum(selectedColumnData);
-                        var mean = calculateMean(selectedColumnData);
-                        var standardDeviation = calculateStandardDeviation(selectedColumnData);
-                        var missingPercentage = calculateMissingPercentage(selectedColumnData);
-
-                        // Generate and append the table HTML
-                        var tableHtml = '<table id="summaryTable">';
-                        tableHtml += '<thead class="bg-light-blue"><tr><th>Trait</th><th>Mean</th><th>Minimum</th><th>Maximum</th><th>Std Dev</th><th>Percent Missing</th></tr></thead>';
-                        tableHtml += '<tbody>';
-                        tableHtml += '<tr><td>' + pheno_select + '</td><td>' + mean + '</td><td>' + min + '</td><td>' + max + '</td><td>' + standardDeviation + '</td><td>' + missingPercentage + '</td></tr>';
-                        tableHtml += '</tbody>';
-                        tableHtml += '</table>';
-                        $('#pheno_summary_table').html(tableHtml);
-                    } else {
-                        console.error("Invalid response format.");
-                    }
-                })
-                .fail(function(jqXHR, textStatus, errorThrown) {
-                    console.error("Error fetching file:", errorThrown);
-                });
-        } else {
-            // If pheno_select is empty, clear the table
-            $('#pheno_summary_table').html('');
-        }
-    });
-});
-
-function calculateMinimum(data) {
-    // Convert values to numbers and filter out NaN values from the data array
-    var filteredData = data.map(parseFloat).filter(function(value) {
-        return !isNaN(value);
-    });
-
-    // Calculate minimum from filtered data
-    var min = Math.min.apply(null, filteredData).toFixed(3);
-    return min;
-}
-
-
-
-function calculateMaximum(data) {
-    // Filter out NaN values from the data array
-    var filteredData = data.map(parseFloat).filter(function(value) {
-        return !isNaN(value);
-    });
-
-    // Calculate minimum from filtered data
-    var min = Math.max.apply(null, filteredData).toFixed(3);
-    return min;
-}
-
-
-function calculateMean(data) {
-  var filteredData = data.map(parseFloat).filter(function(value) {
-        return !isNaN(value);
-  });
-  var sum = 0;
-  var count = 0; // Initialize count for valid data points
-  for (var i = 0; i < filteredData.length; i++) {
-      // Parse each value to ensure it's treated as a number
-      var value = parseFloat(filteredData[i]);
-      // Check if the parsed value is a valid number
-      if (!isNaN(value)) {
-          sum += value;
-          count++; // Increment count for valid data points
-      }
+  // Run is off while the analysis is not possible, and the reasons are listed
+  function checkRun() {
+    const trait = $('#st_trait').val();
+    const reasons = phenotypes ? stabilityBlockers(phenotypes, columnOf(trait), chosen('st_method'), chosen('st_imput')) : [];
+    $('#st_blockers').html(reasons.length ? $('<div class="alert alert-warning">').append(
+      '<b>The stability analysis is not possible with this selection:</b>',
+      $('<ul style="margin:6px 0 0">').append(reasons.map(reason => $('<li>').text(reason)))) : '');
+    $('#st_run').prop('disabled', !phenotypes || !trait || reasons.length > 0);
   }
-  var final_mean = count > 0 ? (sum / count).toFixed(3) : NaN; // Calculate mean only if count is greater than 0, otherwise set mean to NaN
-  return final_mean;
-}
 
-// Function to calculate standard deviation
-function calculateStandardDeviation(data) {
-    var filteredData = data.map(parseFloat).filter(function(value) {
-          return !isNaN(value);
-    });
-
-    var mean = calculateMean(filteredData);
-    var deviation = filteredData.reduce(function (acc, val) {
-        return acc + Math.pow(val - mean, 2);
-    }, 0);
-    var sdV = Math.sqrt(deviation / filteredData.length)
-    return sdV.toFixed(3);
-}
-
-// Function to calculate percentage of missing data
-function calculateMissingPercentage(data) {
-    // Filter out non-numeric values and convert to numbers
-    var filteredData = data.map(parseFloat).filter(function(value) {
-        return !isNaN(value);
-    });
-
-    // Calculate the number of missing values
-    var missingCount = data.length - filteredData.length;
-
-    // Calculate the missing percentage based on the length of filteredData
-    var missingPercentage = (missingCount / filteredData.length) * 100;
-
-    // Return the missing percentage with one decimal place
-    return missingPercentage.toFixed(1);
-}
-
-
-jQuery('#runAMMI').click( function () {
-    if (!jQuery('#pheno_select').val()) {
-        alert("Please select a dataset and trait.")
-        $('#stability_files').empty();
-    } else if (jQuery('#select_imput').val() == "imput_empty") {
-        alert("Please select if phenotype imputation is required.")
-    } else if (jQuery('#select_method').val() == "method_empty"){
-        alert("Please select the stability method.")
-    } else {
-        $('#stability_files').empty();
-        if ($('#pheno_select').val() != ""){
-            var dataset_id = get_dataset_id();
-            var trait_id = $('#pheno_select').val();
-            var method_id = $('#select_method').val();
-            var imput_id = $('#select_imput').val();
-            var dataset_trait_outliers = $('#dataset_trait_outliers').is(':checked') ? 1 : 0;
-            $.ajax({
-                url: '/ajax/stability/generate_results',
-                data: {
-                    'dataset_id': dataset_id,
-                    'trait_id': trait_id,
-                    'method_id':method_id,
-                    'imput_id':imput_id,
-                    'dataset_trait_outliers': dataset_trait_outliers
-                },
-                beforeSend: function() {
-                    jQuery("#working_modal").modal("show");
-                },
-                timeout: 30000000,
-                success: function(response) {
-                    jQuery("#working_modal").modal("hide");
-                    if (response.error) {
-                        alert(response.error);
-                    } else {
-                        $(document).ready(function(){
-                            var AMMIFile_response = response.AMMITable;
-                            $.get(response.myMessage, function(data) {
-                                if (data.length !== 9) {
-                                    alert(data);
-                                }               
-                            });
-
-                            $.getJSON(response.JSONfile, function(data) {
-                                var parsedData = JSON.parse(data);
-
-                                // printing the result of imputation accuracy
-                                if (imput_id === 'imput_yes') {
-                                    var firstLine = parsedData[0];
-                                    var imputAcc = firstLine.imputAcc;
-                                    imputAcc = imputAcc.toFixed(3);
-                                    var message = "<p>The imputation accuracy (correlation) is " + imputAcc + ".</p>";
-                                    $('#stability_message').html(message);
-                                }else{
-                                    var message = "<p>Analysis processed with no phenotypic imputation.</p>";
-                                    $('#stability_message').html(message);
-                                }
-
-                                var table = '<table id="myTable">';
-                                if (method_id == "ammi") {
-                                  table += '<thead class="bg-light-blue"><tr><th>Accession</th><th>Location</th><th>Effect</th><th>Stability Rank</th><th>Means</th></tr></thead>';
-
-                                } else {
-                                  table += '<thead class="bg-light-blue"><tr><th>Accession</th><th>Location</th><th>Means</th><th>Location Rank</th><th>Genotype Rank</th></tr></thead>';
-                                }
-
-                                if ( method_id == "ammi"){
-                                  // Sort parsedData array by Rank in descending order
-                                  parsedData.sort(function(a, b) {
-                                      return a.Rank - b.Rank;
-                                  });
-                                } else {
-                                  parsedData.sort(function(a, b) {
-                                      return a.locationRank - b.locationRank;
-                                  });
-                                }
-                        
-
-                                table += '<tbody>';
-                                for (var i = 0; i < parsedData.length; i++) {
-                                    var Acc = parsedData[i].Accession;
-                                    var Loc = parsedData[i].location;
-                                    var means = parseFloat(parsedData[i].means);
-                                    var Mean = means.toFixed(3);
-                                    if (method_id == "ammi"){
-                                      var Eff = parsedData[i].Effect.toFixed(3);
-                                      var Rank = parsedData[i].Rank;
-                                    } else {
-                                      var locRank = parsedData[i].locationRank;
-                                      var genRank = parsedData[i].genotypeRank;
-                                    }
-                            
-
-                                    // Create a row for each data point
-                                    table += '<tr>';
-                                    table += '<td>' + Acc + '</td>';
-                                    table += '<td>' + Loc + '</td>';
-                                    
-                                    if (method_id == "ammi") {
-                                        table += '<td>' + Eff + '</td>';
-                                        table += '<td>' + Rank + '</td>';
-                                        table += '<td>' + Mean + '</td>';
-                                    } else {
-                                        table += '<td>' + Mean + '</td>';
-                                        table += '<td>' + locRank + '</td>';
-                                        table += '<td>' + genRank + '</td>';
-                                    }
-                                
-                                    table += '</tr>';
-                                }
-                                table += '</tbody>';
-                                table += '</table>';
-
-                                $('#stability_output').empty().append(table);
-
-                                // Initialize DataTable after the table is appended
-                                $('#myTable').DataTable({
-                                    "paging": true, // Enable pagination
-                                    "searching": true // Enable searching
-                                });
-
-                                $('#download-button').click(function() {
-                                    var csvContent = "data:text/csv;charset=utf-8,";
-                                    // Add table headers to CSV content
-
-                                    if( method_id == "ammi"){
-                                        csvContent += "Accession,Location,Effect,StabilityRank,means\n";
-
-                                        // Add table data to CSV content
-                                        for (var i = 0; i < parsedData.length; i++) {
-                                            var row = parsedData[i];
-                                            csvContent += row.Accession + "," + row.location + "," + row.Effect + "," + row.Rank + "," + row.means + "\n";
-                                        }
-                                    } else {
-                                        csvContent += "Accession,Location,Average,locationRank,genotypeRank\n";
-
-                                      // Add table data to CSV content
-                                        for (var i = 0; i < parsedData.length; i++) {
-                                            var row = parsedData[i];
-                                            csvContent += row.Accession + "," + row.location + "," + row.means + "," + row.locationRank + "," + row.genotypeRank + "\n";
-                                        }
-                                    }
-                                              
-                                    // Create a data URI for the CSV content
-                                    var encodedUri = encodeURI(csvContent);
-
-                                    // Create a download link
-                                    var link = document.createElement("a");
-                                    link.setAttribute("href", encodedUri);
-                                    link.setAttribute("download", "stability_data.csv");
-                                    link.innerHTML = "Download CSV";
-
-                                    // Trigger the click event to download the file
-                                    link.click();
-                                });
-                            });
-
-                            $.getJSON(response.myGraph, function(data) {
-                                var parseData = JSON.parse(data);
-                                // Create a Set to store unique accessions
-                                var uniqueAccessions = new Set();
-
-                                // Iterate through parseData to collect unique accessions
-                                for (var i = 0; i < parseData.length; i++) {
-                                    uniqueAccessions.add(parseData[i].Accession);
-                                }
-
-                                // Convert Set back to an array
-                                var uniqueAccessionsArray = Array.from(uniqueAccessions);
-
-                                // Populate the select box with unique accessions
-                                var select = document.getElementById("accession_select");
-
-                                // Clear existing options
-                                select.innerHTML = "";
-
-                                // Add each unique accession as an option
-                                for (var j = 0; j < uniqueAccessionsArray.length; j++) {
-                                    var option = document.createElement("option");
-                                    option.text = uniqueAccessionsArray[j];
-                                    option.value = uniqueAccessionsArray[j];
-                                    select.add(option);
-                                }
-
-                                // Define function to redraw chart based on selected varieties
-                                function redrawChart() {
-                                    // Get selected varieties from the select box
-                                    const selectedVarieties = Array.from(select.selectedOptions).map(option => option.value);
-
-                                    // Filter the data based on the selected varieties
-                                    const filteredData = parseData.filter(d => selectedVarieties.includes(d.Accession));
-
-                                    // Remove the existing plot
-                                    d3.select("#graphics_output svg").remove();
-
-                                    // Call createChart or deviationLinePlot function with the filtered data
-                                    if (method_id === "ammi") {
-                                        createChart(filteredData); // Pass filtered data
-                                    } else {
-                                        deviationLinePlot(filteredData); // Pass filtered data
-                                    }
-                                }
-
-
-                                // Attach event listener to select box for automatic redraw
-                                select.addEventListener('change', redrawChart);
-
-                                let svgElement;
-                                if ( method_id == "ammi"){
-                                    svgElement = createChart(parseData);
-                                } else {
-                                    svgElement = deviationLinePlot(parseData);
-                                }
-                                $('#graphics_output').append(svgElement);
-                            });
-                        })
-             
-            }
-          },
-          error: function(response) {
-            alert("An error occurred, the service may temporarily be unavailable");
-          }
-        });
-      }
-    };
-});
-
-
-function createChart(data) {
-    // Set up SVG dimensions
-    const margin = { top: 10, right: 120, bottom: 40, left: 50 };
-    const width = 600 - margin.left - margin.right;
-    const height = 400 - margin.top - margin.bottom;
-
-    // Create SVG element
-    const svg = d3.select("#graphics_output")
-        .append("svg")
-        .attr("width", width + margin.left + margin.right)
-        .attr("height", height + margin.top + margin.bottom)
-        .append("g")
-        .attr("transform", `translate(${margin.left},${margin.top})`);
-
-    // Define scales
-    const xScale = d3.scaleLinear()
-        .domain([d3.min(data, d => d.X), d3.max(data, d => d.X)])
-        .range([0, width]);
-
-    // Find the minimum and maximum y-values in your data
-    const minY = d3.min(data, d => d.value);
-    const maxY = d3.max(data, d => d.value);
-
-    // Define a linear scale to map the original y-values to a range between 0 and 1
-    const yScale = d3.scaleLinear()
-        .domain([0, 1]) // Adjusted domain for y-axis
-        .range([height, 0]);
-
-    // Define line function
-    const line = d3.line()
-        .x(d => xScale(d.X))
-        .y(d => yScale(d.value));
-
-    // Define color scale
-    const colorScale = d3.scaleOrdinal(d3.schemeCategory10);
-
-    // Create a tooltip div
-    const tooltip = d3.select("body").append("div")
-        .attr("class", "tooltip")
-        .style("opacity", 0);
-
-    // Append lines to the SVG
-    const lines = svg.selectAll(".line")
-        .data(d3.nest()
-            .key(d => d.Accession)
-            .entries(data))
-        .enter().append("g");
-
-    lines.append("path")
-        .attr("class", "line")
-        .attr("d", d => line(d.values))
-        .attr("fill", "none")
-        .attr("stroke", d => colorScale(d.key))
-        .on("mouseover", function (event, d) {
-            d3.select(this).attr("stroke-width", 4);
-            tooltip.transition()
-                .duration(200)
-                .style("opacity", .9);
-            tooltip.html("Accession: " + d.key) // Display accession name in the tooltip
-                .style("left", (event.pageX + 10) + "px")
-                .style("top", (event.pageY - 20) + "px");
-        })
-        .on("mouseout", function () {
-            d3.select(this).attr("stroke-width", 2);
-            tooltip.transition()
-                .duration(500)
-                .style("opacity", 0);
-        });
-
-    // Append variety names at the end of each line
-    lines.each(function (d) {
-        const endData = d.values[d.values.length - 1];
-        svg.append("text")
-            .attr("class", "variety-name")
-            .attr("x", xScale(endData.X) + 5)
-            .attr("y", yScale(endData.value))
-            .text(endData.Accession) // Using "Accession" property
-            .attr("fill", colorScale(d.key));
-    });
-
-    // Plot points
-    svg.selectAll(".point")
-        .data(data)
-        .enter().append("circle")
-        .attr("class", "point")
-        .attr("cx", d => xScale(d.X))
-        .attr("cy", d => yScale(d.value))
-        .attr("r", 3)
-        .attr("fill", d => colorScale(d.Accession));
-
-    // Add axes
-    svg.append("g")
-        .attr("class", "x-axis")
-        .attr("transform", `translate(0,${height})`)
-        .call(d3.axisBottom(xScale).ticks(5))
-        .selectAll('path')
-        .style('stroke-width', '2px');
-
-    svg.append("g")
-        .attr("class", "y-axis")
-        .call(d3.axisLeft(yScale))
-        .selectAll('path')
-        .style('stroke-width', '2px');
-
-    // Add labels and title
-    svg.append("text")
-        .attr("class", "title")
-        .attr("x", width / 2)
-        .attr("y", -margin.top / 2)
-        .style("text-anchor", "middle")
-        // .text("Means vs. Value X Grouped by Accessions");
-
-    svg.append("text")
-        .attr("class", "x-label")
-        .attr("x", width / 2)
-        .attr("y", height + margin.bottom)
-        .style("text-anchor", "middle")
-        .text("Number of Locations");
-
-    svg.append("text")
-        .attr("class", "y-label")
-        .attr("transform", "rotate(-90)")
-        .attr("x", -height / 2)
-        .attr("y", -margin.left)
-        .attr("dy", "1em")
-        .style("text-anchor", "middle")
-        .text("Scaled Stability");
-
-    return svg; // Return the SVG node
-}
-
-
-function deviationLinePlot(data) {
-    // Set up SVG dimensions
-    const margin = { top: 10, right: 120, bottom: 40, left: 50 };
-    const width = 600 - margin.left - margin.right;
-    const height = 400 - margin.top - margin.bottom;
-
-    // Extract unique accessions and locations
-    const accessions = [...new Set(data.map(d => d.Accession))];
-    const locations = [...new Set(data.map(d => d.location))];
-
-    // Define scales
-    const xScale = d3.scalePoint()
-        .domain(locations)
-        .range([0, width])
-        .padding(0.5);
-
-    const buffer = 20;
-    const yMin = d3.min(data, d => d.mean - d.sd);
-    const yMax = d3.max(data, d => d.mean + d.sd);
-    const yDomainMin = Math.max(yMin*0.9);
-    const yScale = d3.scaleLinear()
-        .domain([yDomainMin, yMax + buffer])
-        .range([height, 0]);
-
-
-    // Define line generator
-    const line = d3.line()
-        .x(d => xScale(d.location))
-        .y(d => yScale(d.mean));
-
-    // Define color scale
-    const colorScale = d3.scaleOrdinal(d3.schemeCategory10);
-
-    // Create SVG element
-    const svg = d3.select("#graphics_output")
-        .append("svg")
-        .attr("width", width + margin.left + margin.right)
-        .attr("height", height + margin.top + margin.bottom)
-        .append("g")
-        .attr("transform", `translate(${margin.left},${margin.top})`);
-
-    // Add lines for each accession
-    accessions.forEach(accession => {
-        const accessionData = data.filter(d => d.Accession === accession);
-        svg.append("path")
-            .datum(accessionData)
-            .attr("class", "line")
-            .attr("d", line)
-            .attr("fill", "none")
-            .attr("stroke", colorScale(accession));
-
-        // Add accession name at the end of the line
-        const lastPoint = accessionData[accessionData.length - 1];
-        svg.append("text")
-            .attr("x", xScale(lastPoint.location) + 5)
-            .attr("y", yScale(lastPoint.mean))
-            .attr("dy", "0.35em")
-            .attr("fill", colorScale(accession))
-            .text(accession);
-    });
-
-    // Add points at each location
-    svg.selectAll(".point")
-        .data(data)
-        .enter().append("circle")
-        .attr("class", "point")
-        .attr("cx", d => xScale(d.location))
-        .attr("cy", d => yScale(d.mean))
-        .attr("r", 3)
-        .attr("fill", d => colorScale(d.Accession)); // Use colorScale to color points
-
-    // Add error bars
-    svg.selectAll(".error-bar")
-        .data(data)
-        .enter().append("line")
-        .attr("class", "error-bar")
-        .attr("x1", d => xScale(d.location))
-        .attr("y1", d => yScale(d.mean + d.sd))
-        .attr("x2", d => xScale(d.location))
-        .attr("y2", d => yScale(d.mean - d.sd))
-        .attr("stroke", d => colorScale(d.Accession)) // Use colorScale to set stroke color
-        .attr("stroke-width", 1);
-
-
-    // Add axes
-    svg.append("g")
-        .attr("class", "x-axis")
-        .attr("transform", `translate(0,${height})`)
-        .call(d3.axisBottom(xScale));
-
-    svg.append("g")
-        .attr("class", "y-axis")
-        .call(d3.axisLeft(yScale));
-
-    // Add labels and title
-    svg.append("text")
-        .attr("class", "title")
-        .attr("x", width / 2)
-        .attr("y", -margin.top / 2)
-        .style("text-anchor", "middle");
-
-    svg.append("text")
-        .attr("class", "x-label")
-        .attr("x", width / 2)
-        .attr("y", height + margin.bottom)
-        .style("text-anchor", "middle")
-        .text("Location");
-
-    svg.append("text")
-        .attr("class", "y-label")
-        .attr("transform", "rotate(-90)")
-        .attr("x", -height / 2)
-        .attr("y", -margin.left)
-        .attr("dy", "1em")
-        .style("text-anchor", "middle")
-        .text("Mean");
-
-    return svg; // Return the SVG node
-}
-
-
-function get_dataset_id() {
-      var selected_datasets = [];
-      jQuery('input[name="dataset_select_checkbox"]:checked').each(function() {
-          selected_datasets.push(jQuery(this).val());
+  // ---- datasets ----
+
+  // ticking a dataset loads it, one dataset at a time (the ticked one may be on another page of the table)
+  let ticked = null;
+  get_select_box('datasets', 'st_dataset_select', { checkbox_name: 'st_dataset', analysis_type: 'Stability', show_compatibility: 'yes' });
+  $('#st_dataset_select').on('change', 'input[name=st_dataset]', function() {
+    if (ticked && ticked !== this) { ticked.checked = false; }
+    ticked = this.checked ? this : null;
+    dataset = this.checked ? this.value : null;
+    $('#st_workspace').toggle(this.checked);
+    if (this.checked) { loadTraits(); } else { clearResult(); }
+  });
+
+  // ---- 1 trait ----
+
+  function loadTraits() {
+    phenotypes = null;
+    $('#st_trait').prop('disabled', true).html('<option value="">Loading the traits...</option>');
+    $('#st_stats').hide();
+    clearResult();
+    const current = request;
+    const loading = dataset;
+    $.ajax({ url: '/ajax/stability/shared_phenotypes', data: { dataset_id: loading } })
+      .then(response => {
+        if (current !== request) { return null; }
+        if (response.error) { return $.Deferred().reject(); }
+        $('#st_trait').html('<option value="">Choose a trait</option>' + response.options.map(o =>
+          `<option value="${escapeHtml(o[1]).replace(/"/g, '&quot;')}">${escapeHtml(o[1])}</option>`).join('')).prop('disabled', false);
+        return $.ajax({ url: '/ajax/stability/getdata', data: { file: response.tempfile } });
+      })
+      .then(response => {
+        if (!response || loading !== dataset) { return null; }
+        if (!Array.isArray(response.data)) { return $.Deferred().reject(); }
+        phenotypes = response.data;
+        previewTrait();
+        checkRun();
+      })
+      .fail(() => {
+        if (loading !== dataset) { return; }
+        $('#st_trait').html('<option value="">No traits</option>');
+        showMessage('The phenotypes of the dataset could not be loaded.', 'danger');
       });
-      if (selected_datasets.length < 1){
-          alert('Please select at least one dataset!');
-          return false;
-      } else if (selected_datasets.length > 1){
-          alert('Please select only one dataset!');
-          return false;
-      } else {
-      var dataset_id=selected_datasets[0];
-      return dataset_id;
+  }
+
+  // the trait before the analysis: distribution, missing values and environments
+  function previewTrait() {
+    const trait = columnOf($('#st_trait').val());
+    if (!trait || !phenotypes) { $('#st_stats').hide(); return; }
+    const observed = phenotypes.filter(row => !isNaN(parseFloat(row[trait])));
+    const values = observed.map(row => parseFloat(row[trait]));
+    const environments = new Set(observed.map(row => `${row.locationName} ${row.studyYear}`)).size;
+    const number = value => value === undefined || isNaN(value) ? '-' : value.toFixed(2);
+    const missing = phenotypes.length ? 100 * (1 - values.length / phenotypes.length) : 0;
+    const tiles = [
+      ['Environments', environments, environments < 3],
+      ['Accessions', new Set(observed.map(row => row.germplasmName)).size],
+      ['Mean', number(d3.mean(values))],
+      ['Minimum', number(d3.min(values))],
+      ['Maximum', number(d3.max(values))],
+      ['Std dev', number(d3.deviation(values))],
+      ['Missing', missing.toFixed(1) + '%', missing >= 40]
+    ];
+    $('#st_stats').html(tiles.map(([label, value, warn]) =>
+      `<div class="bb-stat${warn ? ' st-stat-warn' : ''}"><div class="v">${value}</div><div class="l">${label}</div></div>`).join('')).show();
+  }
+
+  $('#st_trait').on('change', function() { clearResult(); previewTrait(); });
+  $('#st_outliers').on('change', clearResult);
+
+  // ---- 2 method, 3 missing values ----
+
+  function showNotes() {
+    $('#st_method_note').text(METHOD_NOTES[chosen('st_method')]);
+    $('#st_imput_note').text(IMPUT_NOTES[chosen('st_imput')]);
+  }
+  showNotes();
+  $('#st_method, #st_imput').on('click', '.bb-seg', function() {
+    if ($(this).hasClass('on')) { return; }
+    $(this).addClass('on').siblings().removeClass('on');
+    showNotes();
+    clearResult();
+  });
+
+  // ---- run ----
+
+  // the script writes JSON text as a JSON string
+  const getResultFile = url => $.ajax({ url: url, dataType: 'json', cache: false }).then(data => JSON.parse(data));
+
+  $('#st_run').on('click', function() {
+    clearResult();
+    const current = request;
+    const method = chosen('st_method');
+    const imputed = chosen('st_imput') === 'imput_yes';
+    $('#st_run').prop('disabled', true);
+    $('#st_message').html(spinner('Running the analysis...'));
+    $.ajax({
+      url: '/ajax/stability/generate_results',
+      data: {
+        dataset_id: dataset,
+        trait_id: $('#st_trait').val(),
+        method_id: method,
+        imput_id: chosen('st_imput'),
+        dataset_trait_outliers: $('#st_outliers').is(':checked') ? 1 : 0
+      }
+    }).then(response => {
+      if (response.error) { return $.Deferred().reject(); }
+      // there is a message file only when the script has something to say, and no result file when it stopped
+      return $.when(
+        $.ajax({ url: response.myMessage, dataType: 'text', cache: false }).then(text => text.trim(), () => $.Deferred().resolve('')),
+        getResultFile(response.JSONfile).then(rows => rows, () => $.Deferred().resolve(null)),
+        // the biplot; the AMMI graphics are made from the results
+        method === 'gge' ? getResultFile(response.myGraph).then(rows => rows, () => $.Deferred().resolve(null)) : null
+      );
+    }).then((message, rows, graph) => {
+      if (current !== request) { return; }
+      if (!rows || !rows.length) {
+        showMessage(message || 'The analysis ended without a result. Please, check the dataset.', 'danger');
+        return;
+      }
+      const notes = message ? [message] : [];
+      if (imputed && typeof rows[0].imputAcc === 'number') {
+        notes.push(`The imputation accuracy (correlation) is ${rows[0].imputAcc.toFixed(3)}.`);
+      }
+      showMessage(notes.join(' '), message ? 'warning' : 'info');
+      const byAccession = d3.nest().key(row => row.Accession).entries(rows)
+        .map(entry => Object.assign({}, entry.values[0], { average: d3.mean(entry.values, row => row.means) }));
+      result = { method: method, rows: rows, graph: graph || [], byAccession: byAccession };
+      showResult();
+    }).fail(() => {
+      if (current === request) { showMessage('An error occurred, the service may temporarily be unavailable.', 'danger'); }
+    }).always(() => {
+      if (current === request) { checkRun(); }
+    });
+  });
+
+  // ---- results ----
+
+  function drawTable(target, columns, rows, order) {
+    const cell = (row, [, key, decimals]) => escapeHtml(decimals && typeof row[key] === 'number' ? row[key].toFixed(decimals) : row[key]);
+    jQuery(target).html('<table class="table table-hover bb-table" style="width:100%"><thead><tr>' +
+      columns.map(c => `<th>${c[0]}</th>`).join('') + '</tr></thead><tbody>' +
+      rows.map(row => '<tr>' + columns.map(c => `<td>${cell(row, c)}</td>`).join('') + '</tr>').join('') + '</tbody></table>');
+    jQuery(target).find('table').DataTable({ order: order });
+  }
+
+  function showResult() {
+    const { method, rows, byAccession } = result;
+    $('.st-noresult').hide();
+    $('.st-result').show();
+    $('#st_ranking_help').text(RANKING_HELP[method]);
+    drawTable('#st_ranking', RANKING[method], byAccession, [[0, 'asc']]);
+    drawTable('#st_table', BY_ENVIRONMENT[method], rows, [[4, 'asc'], [1, 'asc']]);
+    showPicked();
+    drawGraphics();
+  }
+
+  // ---- graphics ----
+
+  const MAIN = {
+    ammi: { title: 'Mean and stability', help: 'Each point is an accession. At the top right: a mean above the average and a stable performance, the best ones when a high value of the trait is good.', top: 'The 10 most stable with a mean above the average' },
+    gge: { title: 'GGE biplot', help: 'Accessions (points) and environments (arrows). Along the dashed axis, in the direction of the arrows, performance increases; the farther from the axis, the less stable. The circle is the ideal accession.', top: 'The 10 best by GGE rank' }
+  };
+
+  // the graphics are drawn at the width of the page, so only while they are visible
+  function drawGraphics() {
+    if (!result || !$('#st_graphic').is(':visible')) { return; }
+    const ammi = result.method === 'ammi';
+    const text = MAIN[result.method];
+    $('#st_main_title').text(text.title);
+    $('#st_main_help').text(text.help);
+    $('#st_main_legend').html(`<span><i style="background:${CHART.top}"></i>${text.top}</span><span><i style="background:${CHART.picked};box-shadow:0 0 0 1.5px ${CHART.ink}"></i>Highlighted</span><span><i style="background:${CHART.other}"></i>Other accessions</span>`);
+    const options = { picked: picked, onPick: togglePick };
+    $('#st_heat_card').toggle(ammi);
+    if (ammi) {
+      stabilityScatter('#st_graphic', result.byAccession, options);
+      drawHeatmap();
+    } else {
+      $('#st_heat').empty();
+      ggeBiplot('#st_graphic', result.graph, result.byAccession, options);
     }
+  }
+
+  function drawHeatmap() {
+    const order = {
+      stable: (a, b) => a.slope - b.slope,
+      unstable: (a, b) => b.slope - a.slope,
+      mean: (a, b) => b.average - a.average,
+      all: (a, b) => a.slope - b.slope
+    };
+    const shown = $('#st_heat_rows').val();
+    const isPicked = d => picked.includes(d.Accession);
+    const others = result.byAccession.filter(d => !isPicked(d)).sort(order[shown]);
+    const accessions = result.byAccession.filter(isPicked).concat(shown === 'all' ? others : others.slice(0, 30)).map(d => d.Accession);
+    const limit = effectHeatmap('#st_heat', result.rows, accessions, { picked: picked, onPick: togglePick });
+    $('#st_heat_legend').html(`<span>${(-limit).toFixed(2)}<i class="st-scale" style="background:linear-gradient(90deg,${CHART.below},${CHART.neutral},${CHART.above})"></i>+${limit.toFixed(2)}</span><span>${accessions.length} of ${result.byAccession.length} accessions</span>`);
+  }
+  $('#st_heat_rows').on('change', () => { if (result) { drawHeatmap(); } });
+
+  function togglePick(name) {
+    picked = picked.includes(name) ? picked.filter(p => p !== name) : picked.concat(name);
+    showPicked();
+    drawGraphics();
+  }
+
+  function showPicked() {
+    $('#st_picked').html(picked.map(name => $('<button type="button" class="st-pick" title="Remove">').attr('data-name', name).text(name + ' \u00d7')))
+      .children().after(' ');
+    $('#st_pick_hint').toggle(!picked.length);
+  }
+  $('#st_picked').on('click', '.st-pick', function() { togglePick($(this).attr('data-name')); });
+
+  $('#st_find').on('input', function() {
+    const search = this.value.trim().toLowerCase();
+    const found = !search || !result ? [] : result.byAccession.map(d => d.Accession)
+      .filter(name => !picked.includes(name) && name.toLowerCase().includes(search))
+      .sort((a, b) => a.length - b.length || a.localeCompare(b)).slice(0, 8);
+    $('#st_found').html(found.map(name => $('<li>').append($('<button type="button">').attr('data-name', name).text(name))))
+      .toggle(found.length > 0);
+  }).on('keydown', event => {
+    if (event.key === 'Enter') { $('#st_found button').first().trigger('click'); }
+    if (event.key === 'Escape') { $('#st_found').hide(); }
+  });
+  $('#st_found').on('click', 'button', function() {
+    togglePick($(this).attr('data-name'));
+    $('#st_find').val('').trigger('focus');
+    $('#st_found').hide();
+  });
+  $(document).on('click', event => { if (!$(event.target).closest('.st-find').length) { $('#st_found').hide(); } });
+
+  let resizing = null;
+  $(window).on('resize', () => { clearTimeout(resizing); resizing = setTimeout(drawGraphics, 150); });
+
+  $('#st-app').on('click', '[data-image]', function() {
+    const name = $(this).data('chart') === 'st_heat' ? 'stability_ammi_effects' : `stability_${result.method}`;
+    saveImage($(`#${$(this).data('chart')} svg`)[0], $(this).data('image'), name);
+  });
+
+  $('#st_csv').on('click', function() {
+    if (!result) { return; }
+    const columns = BY_ENVIRONMENT[result.method].concat(RANKING[result.method].filter(c =>
+      ['slope', 'performance', 'instability', 'PC1', 'PC2'].includes(c[1])));
+    const quote = value => `"${String(value === undefined || value === null ? '' : value).replace(/"/g, '""')}"`;
+    const lines = [columns.map(c => quote(c[0]))].concat(result.rows.map(row => columns.map(c => quote(row[c[1]]))));
+    saveBlob(new Blob([lines.map(line => line.join(',')).join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), `stability_${result.method}.csv`);
+  });
+
+  $('#st-app').on('click', '.bb-tab', function() {
+    const tab = $(this).data('tab');
+    $(this).addClass('on').siblings().removeClass('on');
+    $('#st-app [data-panel]').each(function() { $(this).toggle($(this).data('panel') === tab); });
+    if (tab === 'graphic') { drawGraphics(); }
+  });
+});
+
+// Why the analysis cannot run, as sentences: the checks of R/stability/ammi_script.R,
+// which has the last word (it also leaves out the outliers). rows: the phenotypes of the
+// dataset; without a trait only the dataset is checked.
+function stabilityBlockers(rows, trait, method, imputation) {
+    const LIMIT = 5;
+    const environmentOf = row => [row.locationName, row.studyYear].filter(Boolean).join(' ');
+    const listed = names => names.slice(0, LIMIT).join('; ') + (names.length > LIMIT ? `; and ${names.length - LIMIT} more` : '');
+    const environmentText = environments => {
+        const locations = new Set(environments.map(e => e.location)).size;
+        return `${environments.length}${environments.length ? ` (${listed(environments.map(e => e.name))})` : ''}` +
+            (locations === 1 ? '. One location is enough only with trials in at least 3 years.' : '.');
+    };
+    const environmentsIn = some => Array.from(new Map(some.map(row => [environmentOf(row), { name: environmentOf(row), location: row.locationName }])).values());
+
+    let plots = rows.filter(row => (row.germplasmName || '').toLowerCase() !== 'filler' && !isNaN(parseInt(row.replicate, 10)));
+    if (!rows.length) { return ['The dataset has no phenotypes.']; }
+    const testReplicates = plots.filter(row => row.entryType === 'test').map(row => parseInt(row.replicate, 10));
+    if (!testReplicates.length) { return ['The dataset has no plots of test accessions with a replicate number.']; }
+    const replicates = d3.max(testReplicates);
+    plots = plots.filter(row => parseInt(row.replicate, 10) <= replicates);
+
+    const reasons = [];
+    if (!trait) {
+        const environments = environmentsIn(plots);
+        if (environments.length < 3) {
+            reasons.push(`At least 3 environments (a location in a year) are needed. This dataset has ${environmentText(environments)}`);
+        }
+        if (new Set(plots.map(row => row.germplasmName)).size < 3) { reasons.push('At least 3 accessions are needed.'); }
+    } else {
+        const observed = plots.filter(row => !isNaN(parseFloat(row[trait])));
+        if (!observed.length) { return ['The trait has no values in this dataset.']; }
+        const environments = environmentsIn(observed);
+        const accessions = new Set(observed.map(row => row.germplasmName));
+        const missing = 1 - observed.length / plots.length;
+        if (environments.length < 3) {
+            reasons.push(`At least 3 environments (a location in a year) with values for the trait are needed. This dataset has ${environmentText(environments)}`);
+        }
+        if (accessions.size < 3) { reasons.push(`At least 3 accessions with values for the trait are needed. This dataset has ${accessions.size}.`); }
+        if (missing >= 0.4) { reasons.push(`Too many missing values: ${(100 * missing).toFixed(1)}% of the plots have no value, the limit is 40%.`); }
+        // the empty cells only matter when the other conditions are met
+        if (!reasons.length && imputation !== 'imput_yes') {
+            const names = new Set(environments.map(e => e.name));
+            const cells = new Set(observed.map(row => `${row.germplasmName}\t${environmentOf(row)}`));
+            const empty = [];
+            new Set(plots.filter(row => names.has(environmentOf(row))).map(row => row.germplasmName)).forEach(accession => {
+                environments.forEach(e => { if (!cells.has(`${accession}\t${e.name}`)) { empty.push(`${accession} in ${e.name}`); } });
+            });
+            if (empty.length) {
+                reasons.push(`Every accession needs at least one value in every environment. No value for: ${listed(empty)}. Choose "Impute", or a dataset with the same accessions in all environments.`);
+            }
+        }
+    }
+    if (method === 'gge' && replicates === 1) { reasons.push('GGE needs more than one replicate. Choose AMMI, or trials with replicates.'); }
+    return reasons;
 }
 
-  }
-);
+// ---- drawing: every function draws in the element target at its width ----
 
+const CHART = {
+    top: '#2b7a4b', picked: '#eb6834', other: '#b3bac4', ink: '#111827', muted: '#6b7280', grid: '#eef0f3', line: '#9ca3af',
+    above: '#1c5cab', neutral: '#efefef', below: '#c0322f',
+    font: 'Helvetica, Arial, sans-serif'
+};
 
+function saveBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// the charts carry their style in attributes, so the file looks like the page
+function saveImage(svg, format, name) {
+    if (!svg) { return; }
+    const width = +svg.getAttribute('width');
+    const height = +svg.getAttribute('height');
+    const copy = svg.cloneNode(true);
+    copy.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    const blob = new Blob([new XMLSerializer().serializeToString(copy)], { type: 'image/svg+xml;charset=utf-8' });
+    if (format === 'svg') { saveBlob(blob, name + '.svg'); return; }
+    const url = URL.createObjectURL(blob);
+    const image = new Image();
+    image.onload = () => {
+        const canvas = document.createElement('canvas');
+        // twice the size of the page, less for a very long heatmap: browsers limit the canvas
+        const zoom = Math.min(2, 16000 / Math.max(width, height));
+        canvas.width = width * zoom;
+        canvas.height = height * zoom;
+        const context = canvas.getContext('2d');
+        context.scale(zoom, zoom);
+        context.drawImage(image, 0, 0, width, height);
+        URL.revokeObjectURL(url);
+        canvas.toBlob(png => saveBlob(png, name + '.png'));
+    };
+    image.src = url;
+}
+
+function newChart(target, width, height, margin) {
+    d3.select(target).selectAll('*').remove();
+    const svg = d3.select(target).append('svg')
+        .attr('width', width).attr('height', height).attr('font-family', CHART.font).attr('font-size', 12);
+    svg.append('rect').attr('width', width).attr('height', height).attr('fill', '#fff');
+    return svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
+}
+
+// lines: [[label, value], ...]; the first line is the title
+function chartTip(target) {
+    const box = jQuery(target).closest('.st-chart');
+    box.children('.st-tip').remove();
+    const tip = jQuery('<div class="st-tip">').appendTo(box);
+    return {
+        show: (event, title, lines) => {
+            tip.empty().append(jQuery('<b>').text(title), lines.map(([label, value]) => jQuery('<div>').text(`${label}: ${value}`))).show();
+            const offset = box[0].getBoundingClientRect();
+            const x = event.clientX - offset.left;
+            const y = event.clientY - offset.top;
+            tip.css({
+                left: x + 14 + tip.outerWidth() > offset.width ? Math.max(0, x - 14 - tip.outerWidth()) : x + 14,
+                top: Math.max(0, y - tip.outerHeight() - 8)
+            });
+        },
+        hide: () => tip.hide()
+    };
+}
+
+function drawAxes(svg, xScale, yScale, width, height, xLabel, yLabel) {
+    const style = axis => {
+        axis.select('.domain').remove();
+        axis.selectAll('.tick line').attr('stroke', CHART.grid);
+        axis.selectAll('.tick text').attr('fill', CHART.muted).attr('font-size', 11).attr('font-family', CHART.font);
+    };
+    svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(xScale).ticks(7).tickSize(-height).tickPadding(8)).call(style);
+    svg.append('g').call(d3.axisLeft(yScale).ticks(6).tickSize(-width).tickPadding(8)).call(style);
+    svg.append('text').attr('x', width / 2).attr('y', height + 42).attr('text-anchor', 'middle').attr('fill', '#374151').text(xLabel);
+    svg.append('text').attr('transform', 'rotate(-90)').attr('x', -height / 2).attr('y', -46).attr('text-anchor', 'middle').attr('fill', '#374151').text(yLabel);
+}
+
+// Names beside their points, where they do not cover another name or a named point; a name
+// without room is left out, unless it is forced (highlighted accessions).
+// labels: { x, y, text, forced, italic }; taken: boxes [x0, y0, x1, y1] already in use
+function placeLabels(svg, labels, taken, width, height) {
+    const boxes = taken.concat(labels.map(d => [d.x - 5, d.y - 5, d.x + 5, d.y + 5]));
+    labels.forEach((d, i) => {
+        const text = svg.append('text').attr('fill', CHART.ink).attr('stroke', '#fff').attr('stroke-width', 3)
+            .attr('paint-order', 'stroke').attr('stroke-linejoin', 'round').attr('font-size', 12)
+            .attr('font-weight', d.forced ? 700 : 400).attr('font-style', d.italic ? 'italic' : null).text(d.text);
+        const w = text.node().getComputedTextLength();
+        const places = [[8, 4], [-8 - w, 4], [-w / 2, -10], [-w / 2, 19], [8, -8], [8, 16], [-8 - w, -8], [-8 - w, 16]];
+        const own = taken.length + i;
+        const boxAt = ([dx, dy]) => [d.x + dx, d.y + dy - 10, d.x + dx + w, d.y + dy + 3];
+        const inside = b => b[0] >= 0 && b[2] <= width && b[1] >= 0 && b[3] <= height;
+        const free = b => boxes.every((o, k) => k === own || b[2] < o[0] || b[0] > o[2] || b[3] < o[1] || b[1] > o[3]);
+        const place = places.find(q => inside(boxAt(q)) && free(boxAt(q))) || (d.forced ? places.find(q => inside(boxAt(q))) || places[0] : null);
+        if (!place) { text.remove(); return; }
+        text.attr('x', d.x + place[0]).attr('y', d.y + place[1]);
+        boxes.push(boxAt(place));
+    });
+}
+
+// Accessions as points, the named ones last, with the nearest one under the mouse in the tooltip.
+// points: { name, x, y, top, lines }
+function drawAccessions(target, svg, points, width, height, options, labels, taken) {
+    const isPicked = d => options.picked.includes(d.name);
+    const level = d => isPicked(d) ? 2 : d.top ? 1 : 0;
+    points.slice().sort((a, b) => level(a) - level(b)).forEach(d => {
+        svg.append('circle').attr('cx', d.x).attr('cy', d.y)
+            .attr('r', [4, 5, 6.5][level(d)])
+            .attr('fill', [CHART.other, CHART.top, CHART.picked][level(d)])
+            .attr('stroke', isPicked(d) ? CHART.ink : '#fff').attr('stroke-width', 1.5);
+    });
+    const named = points.filter(isPicked).concat(points.filter(d => d.top && !isPicked(d)))
+        .map(d => ({ x: d.x, y: d.y, text: d.name, forced: isPicked(d) }));
+    placeLabels(svg, named.filter(d => d.forced).concat(labels, named.filter(d => !d.forced)), taken, width, height);
+
+    const tip = chartTip(target);
+    const ring = svg.append('circle').attr('r', 9).attr('fill', 'none').attr('stroke', CHART.ink).attr('stroke-width', 1.5).attr('visibility', 'hidden');
+    const nearest = node => {
+        const [x, y] = d3.mouse(node);
+        const point = points[d3.scan(points, (a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))];
+        return point && Math.hypot(point.x - x, point.y - y) < 26 ? point : null;
+    };
+    const leave = () => { ring.attr('visibility', 'hidden'); tip.hide(); };
+    svg.append('rect').attr('width', width).attr('height', height).attr('fill', 'transparent')
+        .on('mousemove', function() {
+            const point = nearest(this);
+            d3.select(this).style('cursor', point ? 'pointer' : null);
+            if (!point) { leave(); return; }
+            ring.attr('cx', point.x).attr('cy', point.y).attr('visibility', null);
+            tip.show(d3.event, point.name, point.lines);
+        })
+        .on('mouseleave', leave)
+        .on('click', function() {
+            const point = nearest(this);
+            if (point) { options.onPick(point.name); }
+        });
+}
+
+// AMMI: mean against stability (ASV, the most stable at the top), in four quadrants.
+// accessions: { Accession, average, slope (the ASV), Rank }
+function stabilityScatter(target, accessions, options) {
+    const margin = { top: 14, right: 20, bottom: 54, left: 66 };
+    const width = Math.max(320, jQuery(target).width()) - margin.left - margin.right;
+    const height = Math.min(560, Math.max(360, width * 0.6));
+    const svg = newChart(target, width + margin.left + margin.right, height + margin.top + margin.bottom, margin);
+    const pad = ([low, high]) => { const room = (high - low || 1) * 0.07; return [low - room, high + room]; };
+    const xScale = d3.scaleLinear().domain(pad(d3.extent(accessions, d => d.average))).range([0, width]);
+    const yScale = d3.scaleLinear().domain(pad(d3.extent(accessions, d => d.slope))).range([0, height]);
+    const meanAverage = d3.mean(accessions, d => d.average);
+    const middleAsv = d3.median(accessions, d => d.slope);
+    const x0 = xScale(meanAverage);
+    const y0 = yScale(middleAsv);
+
+    svg.append('rect').attr('x', x0).attr('width', width - x0).attr('height', y0).attr('fill', '#f1f8f3');
+    drawAxes(svg, xScale, yScale, width, height, 'Mean over the environments', 'AMMI stability value, most stable at the top');
+    svg.append('line').attr('x1', x0).attr('x2', x0).attr('y2', height).attr('stroke', CHART.line).attr('stroke-dasharray', '4,4');
+    svg.append('line').attr('x2', width).attr('y1', y0).attr('y2', y0).attr('stroke', CHART.line).attr('stroke-dasharray', '4,4');
+    const taken = [];
+    [['Low mean, stable', 6, 14, 'start'], ['High mean, stable', width - 6, 14, 'end'],
+        ['Low mean, unstable', 6, height - 7, 'start'], ['High mean, unstable', width - 6, height - 7, 'end']].forEach(([text, x, y, anchor]) => {
+        const label = svg.append('text').attr('x', x).attr('y', y).attr('text-anchor', anchor).attr('fill', CHART.muted).attr('font-size', 11.5).attr('font-weight', 600).text(text);
+        const w = label.node().getComputedTextLength();
+        taken.push(anchor === 'start' ? [x, y - 11, x + w, y + 3] : [x - w, y - 11, x, y + 3]);
+    });
+
+    const best = new Set(accessions.filter(d => d.average > meanAverage).sort((a, b) => a.slope - b.slope).slice(0, 10).map(d => d.Accession));
+    drawAccessions(target, svg, accessions.map(d => ({
+        name: d.Accession, x: xScale(d.average), y: yScale(d.slope), top: best.has(d.Accession),
+        lines: [['Mean', d.average.toFixed(2)], ['ASV', d.slope.toFixed(2)], ['Stability rank', d.Rank]]
+    })), width, height, options, [], taken);
+}
+
+// AMMI: effect of each environment on each accession, in the order of accessions.
+// Returns the largest effect of all accessions, the end of the colour scale.
+function effectHeatmap(target, rows, accessions, options) {
+    const environments = Array.from(new Set(rows.map(d => d.location))).sort();
+    const cut = (text, length) => text.length > length ? text.slice(0, length - 1) + '\u2026' : text;
+    const longest = (names, length) => Math.min(length, d3.max(names, name => name.length)) * 6.8 + 14;
+    const cell = 20;
+    const margin = { left: longest(accessions, 24), right: 60, top: longest(environments, 26) * 0.72 + 12, bottom: 8 };
+    const room = Math.max(320, jQuery(target).width() - 18) - margin.left - margin.right;
+    const column = Math.max(26, Math.min(160, room / environments.length));
+    const svg = newChart(target, margin.left + column * environments.length + margin.right, margin.top + cell * accessions.length + margin.bottom, margin);
+    d3.select(target).select('svg').style('max-width', 'none');
+    const limit = d3.max(rows, d => Math.abs(d.Effect)) || 1;
+    const color = d3.scaleLinear().domain([-limit, 0, limit]).range([CHART.below, CHART.neutral, CHART.above]).interpolate(d3.interpolateLab);
+    const line = new Map(accessions.map((name, i) => [name, i]));
+    const tip = chartTip(target);
+
+    environments.forEach((name, i) => {
+        svg.append('text').attr('transform', `translate(${column * (i + 0.5)},-8) rotate(-40)`).attr('fill', '#374151').attr('font-size', 11.5)
+            .text(cut(name, 26)).append('title').text(name);
+    });
+    accessions.forEach((name, i) => {
+        svg.append('text').attr('x', -8).attr('y', cell * (i + 0.5) + 4).attr('text-anchor', 'end').attr('fill', CHART.ink).attr('font-size', 11.5)
+            .attr('font-weight', options.picked.includes(name) ? 700 : 400).style('cursor', 'pointer')
+            .text(cut(name, 24)).on('click', () => options.onPick(name)).append('title').text(name);
+    });
+    svg.selectAll('.effect').data(rows.filter(d => line.has(d.Accession))).enter().append('rect')
+        .attr('x', d => column * environments.indexOf(d.location) + 1)
+        .attr('y', d => cell * line.get(d.Accession) + 1)
+        .attr('width', column - 2).attr('height', cell - 2).attr('rx', 2)
+        .attr('fill', d => color(d.Effect))
+        .on('mousemove', function(d) {
+            d3.select(this).attr('stroke', CHART.ink).attr('stroke-width', 1.5);
+            tip.show(d3.event, `${d.Accession}, ${d.location}`, [['Effect', (d.Effect > 0 ? '+' : '') + d.Effect.toFixed(2)], ['Mean', d.means.toFixed(2)]]);
+        })
+        .on('mouseleave', function() { d3.select(this).attr('stroke', null); tip.hide(); });
+    return limit;
+}
+
+// GGE biplot: accessions as points, environments as arrows from the origin, the average
+// environment axis as a dashed line and the ideal accession as a circle on it.
+// graph: the points of R/stability/ammi_script.R
+function ggeBiplot(target, graph, accessions, options) {
+    d3.select(target).selectAll('*').remove();
+    if (!graph.length) { return; }
+    const margin = { top: 14, right: 20, bottom: 54, left: 66 };
+    const width = Math.max(320, jQuery(target).width()) - margin.left - margin.right;
+    const height = Math.min(620, Math.max(380, width * 0.66));
+    const points = graph.filter(d => d.type === 'accession');
+    const environments = graph.filter(d => d.type === 'environment');
+
+    // the direction of the average environment, and the ideal accession at the longest vector
+    const axis = [d3.mean(environments, d => d.PC1), d3.mean(environments, d => d.PC2)];
+    const norm = Math.hypot(axis[0], axis[1]);
+    const far = d3.max(points, d => Math.hypot(d.PC1, d.PC2));
+    const ideal = { PC1: axis[0] / norm * far, PC2: axis[1] / norm * far };
+
+    // one unit has the same length on both axes: distances and angles are read from the plot
+    const all = graph.concat(ideal, { PC1: 0, PC2: 0 });
+    const [xLow, xHigh] = d3.extent(all, d => d.PC1);
+    const [yLow, yHigh] = d3.extent(all, d => d.PC2);
+    const unit = 1.14 * Math.max((xHigh - xLow) / width, (yHigh - yLow) / height);
+    const around = (low, high, size) => [(low + high - unit * size) / 2, (low + high + unit * size) / 2];
+    const xScale = d3.scaleLinear().domain(around(xLow, xHigh, width)).range([0, width]);
+    const yScale = d3.scaleLinear().domain(around(yLow, yHigh, height)).range([height, 0]);
+    const x0 = xScale(0);
+    const y0 = yScale(0);
+
+    const svg = newChart(target, width + margin.left + margin.right, height + margin.top + margin.bottom, margin);
+    drawAxes(svg, xScale, yScale, width, height, `PC1 (${graph[0].explained1.toFixed(1)}%)`, `PC2 (${graph[0].explained2.toFixed(1)}%)`);
+    const definitions = svg.append('defs');
+    definitions.append('marker').attr('id', 'st_arrow').attr('viewBox', '0 0 10 10').attr('refX', 9).attr('refY', 5)
+        .attr('markerWidth', 7).attr('markerHeight', 7).attr('orient', 'auto')
+        .append('path').attr('d', 'M0,0L10,5L0,10z').attr('fill', CHART.muted);
+    definitions.append('clipPath').attr('id', 'st_area').append('rect').attr('width', width).attr('height', height);
+
+    const reach = 2 * (width + height);
+    svg.append('line').attr('clip-path', 'url(#st_area)').attr('stroke', CHART.line).attr('stroke-dasharray', '5,4')
+        .attr('x1', x0 - axis[0] / norm * reach).attr('y1', y0 + axis[1] / norm * reach)
+        .attr('x2', x0 + axis[0] / norm * reach).attr('y2', y0 - axis[1] / norm * reach);
+    environments.forEach(d => {
+        svg.append('line').attr('x1', x0).attr('y1', y0).attr('x2', xScale(d.PC1)).attr('y2', yScale(d.PC2))
+            .attr('stroke', CHART.muted).attr('stroke-width', 1.5).attr('marker-end', 'url(#st_arrow)');
+    });
+    svg.append('circle').attr('cx', xScale(ideal.PC1)).attr('cy', yScale(ideal.PC2)).attr('r', 7).attr('fill', 'none').attr('stroke', CHART.ink).attr('stroke-width', 1.5);
+
+    const labels = environments.map(d => ({ x: xScale(d.PC1), y: yScale(d.PC2), text: d.Accession, italic: true }));
+    labels.unshift({ x: xScale(ideal.PC1), y: yScale(ideal.PC2), text: 'Ideal', italic: true });
+    const details = new Map(accessions.map(d => [d.Accession, d]));
+    drawAccessions(target, svg, points.map(d => {
+        const row = details.get(d.Accession);
+        return {
+            name: d.Accession, x: xScale(d.PC1), y: yScale(d.PC2), top: row.genotypeRank <= 10,
+            lines: [['GGE rank', row.genotypeRank], ['Mean', row.average.toFixed(2)], ['Performance', row.performance.toFixed(2)], ['Instability', row.instability.toFixed(2)]]
+        };
+    }), width, height, options, labels, []);
+}
 
 </script>
-
-
-<!-- STYLE -->
-<style>
-
-h1 {
-  display:none;
-}
-
-.bg-light-blue {
-    background-color: #EEEEFE;
-}
-
-/* Style the background color of the search input field */
-.dataTables_wrapper .dataTables_filter input[type="search"] {
-    background-color: #add8e6; /* Slightly darker shade of light blue */
-    border-color: #add8e6; /* Match the border color to the background color */
-}
-
-
-.seq_map {
-  color: #777777;
-  width: 700px;
-  position:relative;
-  overflow: auto;
-  align: left;
-}
-
-.blast_select_box {
-  width:300px;
-  margin-right:10px;
-}
-
-.blast_select_label {
-  width:100px;
-  margin-right:10px;
-  line-height: 32px;
-}
-
-.ui-dialog {
-  position:relative;
-}
-
-#region_square {
-  position:absolute;
-  vertical-align:middle;
-}
-.help_dialog {
-  color:blue;
-  cursor:pointer
-}
-#desc_dialog {
-  overflow: auto;
-  position: relative;
-}
-.help_box {
-  background-color:#EEEEFE;
-  border-color:#AAA;
-  border-width:2px;
-  border-style:solid;
-  border-radius:5px;
-  padding-left: 10px;
-  padding-right: 10px;
-}
-
-#sequence {
-  min-height: 80px;
-  max-height: 300px;
-/*  min-width: 700px;*/
-  max-width: 98%;
-}
-
-.download_tag {
-  display:none;
-}
-
-/* BLAST canvas Graph */
-
-.width-1000 {
-  width: 1000px;
-  text-align: center;
-}
-
-#sgn_blast_graph {
-  overflow:hidden;
-}
-
-#myCanvas {
-/*  border-style: solid;*/
-/*  border-width: 1px;*/
-/*  border-color: #ddd;*/
-/*  border-width:0px 1px 1px 1px;*/
-  height:450px;
-  width:1020px;
-  overflow:scroll;
-  overflow-x: hidden;
-}
-
-
-#tooltip {
-  position: absolute;
-  visibility: hidden;
-  background-color: white;
-  border: 1px solid #ccc;
-  padding: 10px;
-  z-index: 1;
-}
-
-#stability_message_container {
-    text-align: left;
-}
-
-
-table {
-    border-collapse: collapse;
-    width: 100%;
-}
-
-table, th, td {
-    border: 1px solid black;
-}
-
-th, td {
-    padding: 8px;
-    text-align: left;
-}
-
-th {
-    background-color: #f2f2f2;
-}
-
-
-
-</style>

@@ -20,7 +20,16 @@ messageFile <- args[7]
 jsonSummary <- args[8]
 
 
+# A dataset without selected traits gives the trait with its ontology id: the columns below have none
+study_trait <- sub("\\|CO_.*","",study_trait)
 study_trait <- gsub("\\."," ",study_trait)
+
+# Writes the message shown to the user and ends the script without a result
+stop_with_message <- function(text){
+  cat(text, "\n")
+  write(text, messageFile)
+  quit(save = "no", status = 0)
+}
 
 #Making names standard
 names <- colnames(pheno)
@@ -32,14 +41,17 @@ colnames(pheno) <- new_names
 pheno_imputation <- function(inData){
   library(mice)
   
+  # mice needs syntactic column names: the environments get their names back below
+  envNames <- as.character(sort(unique(inData$Env)))
+  inData$Env <- factor(paste0("Env", match(as.character(inData$Env), envNames)))
   dat_imput <- spread(inData, Env, Yield)
-  colnames(dat_imput) <- gsub(" ", "", colnames(dat_imput))
   #pmm is is the predictive mean matching
   pre_imputed <- mice(dat_imput,  method = "mean", m = 3, maxit = 10)
   final_imputed <- complete(pre_imputed, 1)
   
   final_imputed <- gather(final_imputed, "Env", "Yield", -c("Gen","Rep"))
-  cat("Imput ok!")
+  final_imputed$Env <- envNames[as.integer(sub("^Env", "", final_imputed$Env))]
+  cat("Imputation ok!\n")
   return(final_imputed)
 }
 
@@ -62,7 +74,7 @@ imputation_accuracy <- function(checkDF, fMissing){
   
   imputed_test <- pheno_imputation(testindDF)
   imputed_test <- imputed_test[order(imputed_test$Gen, imputed_test$Env), ]
-  cat("Imput Acc ok!\n")
+  cat("Imputation accuracy ok!\n")
   corrImput <- cor(realData$Yield,imputed_test$Yield, use = "complete")
   return(corrImput)
   
@@ -71,8 +83,11 @@ imputation_accuracy <- function(checkDF, fMissing){
 
 
 # Setting dataframe to required format
-pheno <- pheno[,colnames(pheno) %in% c("locationName", "germplasmName", "replicate", "entryType", study_trait[1])]
+pheno <- pheno[,colnames(pheno) %in% c("studyYear", "locationName", "germplasmName", "replicate", "entryType", study_trait[1])]
 
+# An environment is one location in one year
+pheno$environment <- ifelse(is.na(pheno$studyYear), as.character(pheno$locationName),
+                            paste(pheno$locationName, pheno$studyYear))
 
 
 ########################################
@@ -81,26 +96,27 @@ pheno <- pheno[,colnames(pheno) %in% c("locationName", "germplasmName", "replica
 #                                      #
 ########################################
 
-# Getting locations, accessions and reps
-accessions_sel <- unique(pheno$germplasmName)
 # Some breeding programs are using accession named Filler
-accessions_sel <- accessions_sel[!accessions_sel == "Filler" | !accessions_sel == "filler"]
+pheno <- pheno[!tolower(pheno$germplasmName) %in% "filler",]
 
-# Taking test accessions 
-dat <- pheno %>% dplyr::select(germplasmName, locationName, replicate, entryType, trait=study_trait[1])
-dat <- dat[dat$entryType == "test",]
-nLoc <- length(unique(dat$locationName))
-nReps <- max(dat$replicate)
+# A plot without a replicate number has no place in the model
+pheno <- pheno[!is.na(pheno$replicate),]
 
-# Number of reps mat be different for checks
+# Taking test accessions
+testReps <- pheno$replicate[pheno$entryType %in% "test"]
+if(length(testReps) == 0){
+  stop_with_message("The dataset has no plots of test accessions with a replicate number.")
+}
+nReps <- max(testReps)
+
+# Number of reps may be different for checks
 # Fixing here
-pheno <- pheno[pheno$replicate <= nReps & pheno$germplasmName %in% accessions_sel,]
+pheno <- pheno[pheno$replicate <= nReps,]
 
 # Preparing dataset for for analysis
-dat1 <- pheno %>% dplyr::select(germplasmName, locationName, replicate, trait=study_trait[1])
+dat1 <- pheno %>% dplyr::select(germplasmName, environment, replicate, trait=study_trait[1])
 
 fMissing <- nrow(dat1[is.na(dat1$trait),])/nrow(dat1)
-message2 <- paste0("The frequency of missing data is too high. Please, check the dataset.")
 
 summaryData <- data.frame(mean = mean(dat1[,4], na.rm=TRUE),
 													min = min(dat1[,4], na.rm=TRUE),
@@ -112,13 +128,20 @@ summaryData <- data.frame(mean = mean(dat1[,4], na.rm=TRUE),
 myJson <- jsonlite::toJSON(summaryData)
 jsonlite::write_json(myJson, jsonSummary)
 
+if(fMissing >= 0.4){
+  stop_with_message("The frequency of missing data is too high. Please, check the dataset.")
+}
+if(nReps == 1 && stability_method == "gge"){
+  stop_with_message("The number of replication must be greater than 1 for gge.")
+}
+
 
 find_duplications <- function(inData){
   # Step 1: Identify duplicate rows based on the combination of four columns
   duplicated_rows <- duplicated(inData[, c("Gen", "Env", "Rep")])
   
   # Step 2: Calculate the average of 'Yield' for each unique combination of the four columns
-  averages <- aggregate(Yield ~ Gen + Env + Rep, data = dat1, FUN = mean)
+  averages <- aggregate(Yield ~ Gen + Env + Rep, data = inData, FUN = mean)
   
   # Step 3: Replace the duplicated rows with the calculated average
   pheno_unique <- inData[!duplicated_rows, ]  # Keep only unique rows
@@ -137,15 +160,24 @@ find_duplications <- function(inData){
 
 
 dat1$germplasmName <- as.factor(dat1$germplasmName)
-dat1$locationName <- as.factor(dat1$locationName)
+dat1$environment <- as.factor(dat1$environment)
 dat1$replicate <- as.factor(dat1$replicate)
 dat1$trait <- as.double(dat1$trait)
 
-# Running model from stability package
-# Assuming dat1 is your data frame
-dat1 <- dat1[order(dat1$germplasmName, dat1$locationName), ]
+dat1 <- dat1[order(dat1$germplasmName, dat1$environment), ]
 colnames(dat1) <- c("Gen", "Env", "Rep", "Yield")
 
+
+# An environment without any value is not an environment of this trait
+dat1 <- droplevels(dat1[dat1$Env %in% dat1$Env[!is.na(dat1$Yield)],])
+
+nEnv <- length(unique(dat1$Env))
+if(nEnv < 3){
+  stop_with_message(paste0("The stability analysis needs at least 3 environments (a location in a year) with values for the trait. This dataset has ", nEnv, "."))
+}
+if(length(unique(dat1$Gen[!is.na(dat1$Yield)])) < 3){
+  stop_with_message("The stability analysis needs at least 3 accessions with values for the trait.")
+}
 
 dat2 <- find_duplications(dat1)
 
@@ -155,47 +187,43 @@ if(imputPheno == "imput_yes"){
   cat("The imputation accuracy is: ", sprintf("%.3f",testCor), "\n")
 }
 
-# testing if all accessions have the same number of reps in all locations
-dat <- na.omit(dat2)
-replicate_df <- data.frame(replicate = tapply(dat$Yield, list(dat$Gen, dat$Env), length))
-replicate_df$germplasmName <- rownames(replicate_df)
-gathered_df <- gather(replicate_df, key = "replicate_locations", value = "value", -germplasmName)
-repAcc <- unique(gathered_df$value)
-message1 <- paste0("Please, check dataset for accessions per locations and reps.")
-
-# Saving error message
-errorMessages <- c()
-if(fMissing >= 0.4){
-	errorMessages <- append(errorMessages, message2)
-}else if(length(repAcc)>1){
-  errorMessages <- append(errorMessages, message1)
+# A missing plot is left out: the mean of the accession in the environment comes from
+# its other plots. Without any plot in an environment there is no mean to analyze.
+dat2 <- droplevels(dat2[!is.na(dat2$Yield),])
+dat2$Gen <- as.factor(dat2$Gen)
+dat2$Env <- as.factor(dat2$Env)
+cellCounts <- table(dat2$Gen, dat2$Env)
+# accessions without any value are no longer levels of dat2
+noValues <- setdiff(as.character(unique(dat1$Gen)), rownames(cellCounts))
+emptyCells <- which(cellCounts == 0, arr.ind = TRUE)
+emptyNames <- c(noValues, paste0(rownames(cellCounts)[emptyCells[,1]], rep(" in ", nrow(emptyCells)),
+                                 colnames(cellCounts)[emptyCells[,2]]))
+if(length(emptyNames) > 0){
+  shown <- paste(head(emptyNames, 5), collapse = "; ")
+  if(length(emptyNames) > 5){
+    shown <- paste0(shown, "; and ", length(emptyNames) - 5, " more")
+  }
+  stop_with_message(paste0("Every accession needs at least one value in every environment (a location in a year). No value for: ",
+                           shown, ". Please, check the dataset or use the phenotype imputation."))
 }
 
-# Setting second rep to compare augmented design with 1 rep per location
-if(nReps == 1 && stability_method == "ammi"){
-  dat2.1 <- dat2
-  dat2.1$Rep <- as.numeric(dat2.1$Rep)
-  dat2.1$Rep <- 2
-  dat2$Rep <- as.numeric(dat2$Rep)
-  dat2 <- rbind(dat2,dat2.1)
-  dat2$Rep <- as.factor(dat2$Rep)
-}else if (nReps == 1 && stability_method == "gge"){
-	errorMessages <- append(errorMessages, "The number of replication must be greater than 1 for gge.")
-}
+# Mean of each accession in each environment
+cellMeans <- tapply(dat2$Yield, list(dat2$Gen, dat2$Env), mean)
 
 
-if(stability_method=="ammi" && length(errorMessages) == 0 ){
-	library("agricolae")
+if(stability_method=="ammi"){
 
-	model <- NULL
   # Running AMMI model
-	tryCatch({
-	  # Attempt to execute the code
-	  model<- with(dat2,AMMI(Env, Gen, Rep, Yield, console=FALSE))
+	model <- tryCatch({
+	  if(nReps == 1){
+	    # One replicate has no error term: the model is fitted to the means, REP is their number of replicates
+	    meansDF <- as.data.frame.table(cellMeans, responseName = "Yield")
+	    with(meansDF, AMMI(Var2, Var1, 1, Yield, console=FALSE))
+	  }else{
+	    with(dat2, AMMI(Env, Gen, Rep, Yield, console=FALSE))
+	  }
 	}, error = function(e) {
-	  # Handle the error by printing a message
-	  cat("An error occurred:", conditionMessage(e), "\n")
-	  append(errorMessages, paste0("An error occurred:", conditionMessage(e)))
+	  stop_with_message(paste0("An error occurred: ", conditionMessage(e)))
 	})
 
 	index<-index.AMMI(model)
@@ -208,147 +236,75 @@ if(stability_method=="ammi" && length(errorMessages) == 0 ){
 	slopes$scaled <-as.vector(scale(slopes$slope, center = T, scale = F))
 	indexDF <- left_join(indexDF, slopes, by="Accession")
 
-	indexDF <- as.data.frame(indexDF)
-	indexDF <- indexDF[order(indexDF[,3]),]
+	# Means and GxE effects of each accession in each environment
+	myMeans <- data.frame(Accession = model$means$GEN, location = model$means$ENV,
+	                      Effect = as.vector(model$means$RESIDUAL), means = model$means$Yield)
 
-	## Preparing table with GxE effects
-	list_data <- list(model$genXenv)
-	dataGraphic <- data.frame(plyr::ldply(list_data))
-	rownames(dataGraphic) <- model$means$GEN[1:(nrow(dataGraphic))]
-	dataGraphic <- tibble::rownames_to_column(dataGraphic, "Accession")
-
-	myMeans <- data.frame(Accession = model$means$GEN, location = model$means$ENV, means = model$means$Yield)
-	myMeans$average <- myMeans$means
-	myMeans$means <- as.vector(scale(myMeans$means, center = T, scale = FALSE))
-	meanDF <- data.frame(tapply(myMeans$means, myMeans$Accession, mean))
-	meanDF$Accession <- rownames(meanDF)
-	colnames(meanDF) <- c("means", "Accession")
-	meanDF <- left_join(meanDF, slopes, by = "Accession") %>% select(Accession, means, slope)
-	meanDF$start <- 0
-	meanDF$end <- length(unique(pheno$locationName)) 
-	minDF <- data.frame(tapply(myMeans$means, myMeans$Accession, min))
-	minDF$Accession <- rownames(minDF)
-	colnames(minDF) <- c("minimum", "Accession")
-
-	meanDFF <- left_join(meanDF, minDF, by = "Accession")
-	meanDFF$value <- meanDFF$minimum*meanDF$slope
-	meanDFF <- gather(meanDFF, key = "T", value = "X",start,end) %>% select(Accession, minimum, value, X) %>% arrange(Accession)
-	meanDFF <- left_join(meanDFF, slopes, by = "Accession")
-
-	for ( i in 1:nrow(meanDFF)){
-	  if(meanDFF$X[i] == 0){
-	    meanDFF$value[i] <- 0 
-	  }else{
-	    meanDFF$value[i] <- (-1)*meanDFF$slope[i]
-	  }
-	}
-
-	scaled_values <- (meanDFF$value - min(meanDFF$value)) / (max(meanDFF$value) - min(meanDFF$value))
-	meanDFF$value <- scaled_values
-
-	myData <- data.frame(pivot_longer(dataGraphic, 2:ncol(dataGraphic), names_to = "location", values_to = "Effect"))
-	myData$location <- gsub("\\."," ", myData$location)
-
-	preFinal <- left_join(myData, myMeans, by = c("Accession", "location"))
-	selLocations <- data.frame(locName = unique(preFinal$location), locNumber = c(1:length(unique(preFinal$location))))
-	preFinal <- left_join(preFinal, selLocations, by = c("location"="locName")) 
-
-	finalDF <- left_join(preFinal, indexDF, by="Accession") %>% dplyr::select(Accession, location, Effect, Rank, means, slope, scaled)
-	finalDF <- finalDF[order(finalDF$Rank, -finalDF$Effect),]
-	finalDF$Effect <- sprintf("%.3f", finalDF$Effect)
-	finalDF$means <- sprintf("%.3f", finalDF$means)
-	finalDF$slope <- sprintf("%.3f", finalDF$slope)
-	finalDF$scaled <- sprintf("%.3f", finalDF$scaled)
-
-	graphicJson <- jsonlite::toJSON(meanDFF)
-	jsonlite::write_json(graphicJson, graphFile)
-
-	# Parsing files to combine Accession, locations, effects, rank, averages, slopes
-	preFinal <- left_join(myData, myMeans, by = c("Accession", "location"))
-	finalDF <- left_join(preFinal, indexDF, by="Accession") %>% dplyr::select(Accession, location, Effect, Rank, average, slope, scaled)
-	colnames(finalDF)[5] <- "means"
+	# Combining accession, environments, effects, rank, averages, slopes
+	finalDF <- left_join(myMeans, indexDF, by="Accession") %>% dplyr::select(Accession, location, Effect, Rank, means, slope, scaled)
 	if(imputPheno == "imput_yes"){finalDF$imputAcc <- testCor}
 	finalDF <- finalDF[order(finalDF$Rank, -finalDF$Effect),]
 
 	myJson <- jsonlite::toJSON(finalDF)
 	jsonlite::write_json(myJson, jsonFile)
 
-	}else if( stability_method=="gge" && length(errorMessages) == 0){
-		library("stability")
-		cat("running gge", "\n")
-		# dat2 <- pheno_imputation(dat2)
-    
-    dat2$Env <- as.character(dat2$Env)
-		effectsDF <- NULL
-		# Use tryCatch to handle potential errors
-		tryCatch({
-		    # Attempt to execute the code
-		    effectsDF <- stability::ge_means(.data = dat2, .y = Yield, .gen = Gen, .env = Env)
-		}, error = function(e) {
-		    # Handle the error by printing a message
-		    cat("An error occurred:", conditionMessage(e), "\n")
-		    append(errorMessages, paste0("An error occurred:", conditionMessage(e)))
-		})
-		
-		effectsDF <-  stability::ge_means(.data=dat2, .y= Yield, .gen=Gen, .env=Env)
-
-		test <- data.frame(effectsDF$ge_ranks)
-		test$location <- rownames(test)
-		gathered_df <- gather(test, key = "rank", value = "genotypes", -location)
-		gathered_df$rank <- gsub("X", "", gathered_df$rank)
-		gathered_df$rank <- as.numeric(gathered_df$rank)
-
-		test1 <- data.frame(effectsDF$ge_means)
-		gathered_mean <- gather(test1, key = "locations", value = "means", -Gen)
-
-
-		gathered_df$track <- paste0(gathered_df$genotypes,"_",gathered_df$location)
-		gathered_mean$track <- paste0(gathered_mean$Gen,"_",gathered_mean$locations)
-
-		gathered_df$track <- gsub(" ","",gathered_df$track)
-		gathered_df$track <- gsub("\\.","",gathered_df$track)
-
-		gathered_mean$track <- gsub(" ","",gathered_mean$track)
-		gathered_mean$track <- gsub("\\.","",gathered_mean$track)
-
-
-		finalDF <- left_join(gathered_df, gathered_mean, by = "track") %>% dplyr::select(
-		  genotypes, locations, means, rank
-		)
-		finalDF$locations <- gsub("\\."," ",finalDF$locations)
-
-		rankDF <- data.frame(sumRank=tapply(finalDF$rank, finalDF$genotypes, sum))
-		rankDF$genotypes <- rownames(rankDF)
-		rankDF$genotypesRank <- rank(rankDF$sumRank, ties.method = "min")
-		finalDF <- left_join(finalDF, rankDF, by = "genotypes") %>% dplyr::select(genotypes, locations, means, rank, genotypesRank) 
-		colnames(finalDF) <- c("genotypes","locations", "means", "locationRank","genotypeRank")
-		finalDF$means <- sprintf("%.2f", finalDF$means)
-
-		colnames(finalDF) <- c("Accession", "location", "means", "locationRank", "genotypeRank")
-		if(imputPheno == "imput_yes"){finalDF$imputAcc <- testCor}
-		# Saving Json
-		myJson <- jsonlite::toJSON(finalDF)
-		jsonlite::write_json(myJson, jsonFile)
-
-
-		## Preparing Graphic dataset
-		prepGraph <- as.data.frame(tapply(dat2$Yield, list(dat2$Gen, dat2$Env), mean))
-		prepGraph <- tibble::rownames_to_column(prepGraph, var="Accession")
-		meanGraph <- gather(prepGraph, key = "location", value = "mean", -Accession)
-		prepGraph2 <- as.data.frame(tapply(dat2$Yield, list(dat2$Gen, dat2$Env), sd))
-		prepGraph2 <- tibble::rownames_to_column(prepGraph2, var="Accession")
-		sdGraph <- gather(prepGraph2, key = "location", value = "sd", -Accession)
-		finalGraph <- left_join(meanGraph, sdGraph, by=c("Accession","location"))
-
-		graphicJson <- jsonlite::toJSON(finalGraph)
-		jsonlite::write_json(graphicJson, graphFile)
-
+	if(nReps == 1){
+	  write("The dataset has one replicate: AMMI was fitted to the single values, without an error term, so the significance of the interaction cannot be tested.", messageFile)
 	}
 
-if ( is.null(errorMessages) == F ) {
-  print(sprintf("Writing Error Messages to file: %s", messageFile))
-  print(errorMessages)
-  write(errorMessages, messageFile)
-}
+}else if(stability_method=="gge"){
 
- 
+	# GGE biplot (Yan and Kang, 2003): singular value decomposition of the means centered by
+	# environment, which keeps the genotype effect (G) and the interaction (GE)
+	centered <- sweep(cellMeans, 2, colMeans(cellMeans))
+	decomposition <- svd(centered)
+	explained <- 100 * decomposition$d^2 / sum(decomposition$d^2)
+
+	# Genotype-focused scaling: the singular values go to the accessions
+	genScores <- decomposition$u[,1:2] %*% diag(decomposition$d[1:2])
+	envScores <- decomposition$v[,1:2]
+	# The sign of a component is arbitrary: the environments point to the positive side
+	signs <- ifelse(colSums(envScores) < 0, -1, 1)
+	genScores <- sweep(genScores, 2, signs, "*")
+	envScores <- sweep(envScores, 2, signs, "*")
+
+	# Average environment axis: the projection on it is the performance of an accession,
+	# the distance to it is the instability
+	axis <- colMeans(envScores)
+	axis <- axis / sqrt(sum(axis^2))
+	performance <- as.vector(genScores %*% axis)
+	instability <- abs(as.vector(genScores %*% c(-axis[2], axis[1])))
+
+	# The ideal accession is on the axis, as far as the longest accession vector.
+	# The closer to it, the better the rank
+	ideal <- max(sqrt(rowSums(genScores^2)))
+	idealDistance <- sqrt((performance - ideal)^2 + instability^2)
+
+	scoresDF <- data.frame(Accession = rownames(cellMeans), PC1 = genScores[,1], PC2 = genScores[,2],
+	                       performance = performance, instability = instability,
+	                       genotypeRank = rank(idealDistance, ties.method = "min"))
+
+	finalDF <- as.data.frame.table(cellMeans, responseName = "means", stringsAsFactors = FALSE)
+	colnames(finalDF)[1:2] <- c("Accession", "location")
+	finalDF$locationRank <- ave(-finalDF$means, finalDF$location, FUN = function(x) rank(x, ties.method = "min"))
+	finalDF <- left_join(finalDF, scoresDF, by = "Accession")
+	if(imputPheno == "imput_yes"){finalDF$imputAcc <- testCor}
+	finalDF <- finalDF[order(finalDF$genotypeRank, finalDF$location),]
+
+	# Saving Json
+	myJson <- jsonlite::toJSON(finalDF, digits = 6)
+	jsonlite::write_json(myJson, jsonFile)
+
+	## Preparing Graphic dataset. The environment vectors are stretched to the size of the
+	## accession scores to be readable in the same plot
+	stretch <- ideal / max(sqrt(rowSums(envScores^2)))
+	finalGraph <- rbind(
+	  data.frame(Accession = scoresDF$Accession, type = "accession", PC1 = scoresDF$PC1, PC2 = scoresDF$PC2),
+	  data.frame(Accession = colnames(cellMeans), type = "environment", PC1 = envScores[,1] * stretch, PC2 = envScores[,2] * stretch)
+	)
+	finalGraph$explained1 <- explained[1]
+	finalGraph$explained2 <- explained[2]
+
+	graphicJson <- jsonlite::toJSON(finalGraph, digits = 6)
+	jsonlite::write_json(graphicJson, graphFile)
+}
