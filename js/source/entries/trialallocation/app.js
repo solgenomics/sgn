@@ -1,5 +1,19 @@
 import { createAccessionTools } from './accessions.js';
 import { createDownloadTools } from './downloads.js';
+import { notify } from './notify.js';
+import { findFreeSpot, planCells } from './placement.js';
+import { createSavedLayouts } from './saved_layouts.js';
+import { createSteps } from './steps.js';
+import { DOT, TIMES } from './symbols.js';
+import {
+  DEFAULT_LABEL,
+  defaultPlotName,
+  describeTemplate,
+  plotNameProblems,
+  plotTemplates,
+  templatePlotName,
+  unavailableAttributes
+} from './plot_names.js';
 
 export function initTrialAllocation() {
   /******** global state ********/
@@ -9,12 +23,15 @@ export function initTrialAllocation() {
   const trialDesignCache = {};
   let availableTrialTypes = [];
   let availableTrialDesigns = [];
+  let plotNameTemplates = new Map();   // of the selected breeding program
+  let plotNameTemplatesRequest = 0;
 
   /******** constants and utils ********/
   const qs  = s => document.querySelector(s);
   const qsa = s => Array.from(document.querySelectorAll(s));
+  const SEARCH_FROM = 10;   // shorter dropdown lists have no search box
   const CELL = 40, GAP = 2, STEP = CELL + GAP;
-  const colours = ['bg-red-400','bg-blue-400','bg-yellow-300','bg-green-400'];
+  const colours = [1, 2, 3, 4, 5, 6, 7, 8].map(n => `ta-colour${n}`);
   const colourFor = n => colours[(n-1)%colours.length];
   const uid = (() => { let i = 0; return () => `u${++i}`; })();
   const key = (r,c) => `${r},${c}`;
@@ -25,6 +42,31 @@ export function initTrialAllocation() {
   } = createAccessionTools({ qs });
   let plantingSettings = () => ({});
   let initDownloadTools = () => {};
+  const { initSteps, showStep, currentStep } = createSteps({
+    qs,
+    qsa,
+    canShow: step => step === 1 || layoutIsDefined(),
+    onShow: step => {
+      closeDrawer();
+      if (step === 2) showFieldGrid();
+      if (step === 3) generateLayoutGraphics();
+      refreshWorkspace();
+    }
+  });
+  const { initSavedLayouts, loadSavedLayouts } = createSavedLayouts({
+    qs,
+    colourFor: n => colourFor(n),
+    onOpen: openSavedLayout,
+    onLoaded: count => {
+      if (count === null) {
+        qs('#saved-layout-count').textContent = 'Could not list the saved layouts';
+        if (!startChosen && !savedLayoutContext) showStartPanel('saved');
+        return;
+      }
+      qs('#saved-layout-count').textContent = count ? `${count.toLocaleString()} saved` : 'No layout has been saved yet';
+      if (count && !startChosen && !savedLayoutContext) showStartPanel('saved');
+    }
+  });
 
   function nextRootId() {
     let root;
@@ -48,6 +90,11 @@ export function initTrialAllocation() {
   let savedLayoutContext = null;
   let applyingSavedLayout = false;
   let existingProjectTrials = new Map();
+  let startChosen = false;      // the user picked saved or new
+  let unsavedChanges = false;
+  let lastSavedAt = null;
+  let dragged = null;           // trial being dragged over the field
+  let metadataReady = null;     // resolved when the dropdowns can take the values of a saved layout
   const userIsCurator = !!window.trialAllocationIsCurator;
 
   const intList = id => {
@@ -164,6 +211,7 @@ export function initTrialAllocation() {
 
     return `
       <div><span class="tooltip-label">Plot number:</span> ${plotNumber || 'Not available'}</div>
+      <div><span class="tooltip-label">Plot name:</span> ${escapeHtml(boxPlotName(box) || 'Not available')}</div>
       <div><span class="tooltip-label">Row:</span> ${rowNumber}</div>
       <div><span class="tooltip-label">Column:</span> ${colNumber}</div>
       <div><span class="tooltip-label">Accession:</span> ${accession}</div>
@@ -211,6 +259,162 @@ export function initTrialAllocation() {
     return '';
   }
 
+  function escapeHtml(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  /******** plot names ********/
+  function selectedBreedingProgram() {
+    const select = qs('#breeding_program_dropdown');
+    const saved = savedLayoutContext?.breeding_program || {};
+    if (select?.value) return { id: select.value, name: select.selectedOptions?.[0]?.textContent || '' };
+    return { id: saved.program_id || '', name: saved.name || '' };
+  }
+
+  function plotNameFor(form, plot) {
+    if (form.existing_project_id && plot.plot_name) return plot.plot_name;
+
+    const trialName = sanitizeTrialName(form.name) || `Trial_${form.trial_index}`;
+    const plotNumber = plot.plot_number || plot.original_plot_number || '';
+    if (!form.plot_name_template) return defaultPlotName(trialName, plotNumber);
+
+    const attributes = plotNameTemplates.get(form.plot_name_template);
+    if (!attributes) return '';
+    return templatePlotName(attributes, {
+      breedingProgram: selectedBreedingProgram().name,
+      trialName,
+      accessionName: plot.filler_accession || plot.accession_name,
+      plotNumber,
+      blockNumber: plot.block || 1,
+      repNumber: plot.rep,
+      rowNumber: plot.row,
+      colNumber: plot.col
+    });
+  }
+
+  function boxPlotName(box) {
+    const trialIndex = +box.closest('.trial-group')?.dataset.trial;
+    return plotNameFor(serializeTrialForm(trialIndex), serializePlot(box));
+  }
+
+  function setPlotNameTemplate(i, name) {
+    const select = qs(`#tplotnametemplate${i}`);
+    if (!select) return;
+    select.dataset.wanted = name || '';
+    populatePlotNameTemplate(i);
+  }
+
+  function populatePlotNameTemplate(i) {
+    const select = qs(`#tplotnametemplate${i}`);
+    if (!select) return;
+
+    const wanted = select.dataset.wanted || '';
+    select.innerHTML = '';
+    select.appendChild(new Option(DEFAULT_LABEL, ''));
+    plotNameTemplates.forEach((attributes, name) => {
+      const missing = unavailableAttributes(attributes);
+      const option = new Option(missing.length ? `${name} (needs ${missing.join(', ')})` : name, name);
+      option.disabled = missing.length > 0;
+      select.appendChild(option);
+    });
+    // a trial in the database keeps its template, even if the program no longer has it
+    if (wanted && lockedTrialForms.has(+i) && !plotNameTemplates.has(wanted)) {
+      select.appendChild(new Option(wanted, wanted));
+    }
+    select.value = wanted;
+    if (select.selectedIndex < 0) select.value = '';
+    // existing trials keep their plot names
+    select.closest('.ta-plot-names').style.display = serializeTrialForm(+i).existing_project_id ? 'none' : '';
+    updatePlotNamePreview(+i);
+  }
+
+  // Plots to preview: the placed ones, else the generated design, else an example
+  function previewPlots(i) {
+    const boxes = qsa(`.trial-group[data-trial="${i}"] .trial-box`);
+    if (boxes.length) {
+      return boxes.map(serializePlot).sort((a, b) => a.design_index - b.design_index);
+    }
+    const settings = trialLayoutSettings(i);
+    const design = designRows(trialDesignCache[i]?.design);
+    const rows = design.length ? design : [{ block: 1, rep: 1, accession_name: 'ACCESSION' }];
+    return assignPlotNumbers(rows, settings).map((plot, index) => Object.assign(plot, { row: index + 1, col: 1 }));
+  }
+
+  function updatePlotNamePreview(i) {
+    const preview = qs(`#tplotnamepreview${i}`);
+    if (!preview) return;
+
+    const form = serializeTrialForm(i);
+    const names = previewPlots(i).map(plot => plotNameFor(form, plot));
+    const attributes = plotNameTemplates.get(form.plot_name_template);
+    preview.innerHTML = '';
+    if (attributes) {
+      const format = document.createElement('div');
+      format.className = 'bb-help';
+      format.textContent = `Format: ${describeTemplate(attributes)}`;
+      preview.appendChild(format);
+    }
+    if (!names[0]) return;
+    const code = document.createElement('code');
+    code.textContent = names[0];
+    preview.append('Example: ', code);
+    plotNameProblems(names).forEach(problem => {
+      const warning = document.createElement('span');
+      warning.className = 'ta-warning';
+      warning.textContent = problem;
+      preview.appendChild(warning);
+    });
+  }
+
+  function refreshPlotNameTemplates(templates) {
+    plotNameTemplates = templates;
+    const n = +qs('#num-trials')?.value || 0;
+    for (let i = 1; i <= n; i++) {
+      const select = qs(`#tplotnametemplate${i}`);
+      // a template belongs to one breeding program: drop it when the program changes
+      if (select && !lockedTrialForms.has(i) && !templates.has(select.dataset.wanted)) select.dataset.wanted = '';
+      populatePlotNameTemplate(i);
+    }
+  }
+
+  function loadPlotNameTemplates() {
+    const programId = selectedBreedingProgram().id;
+    const request = ++plotNameTemplatesRequest;
+    if (!programId) {
+      refreshPlotNameTemplates(new Map());
+      return;
+    }
+    $.ajax({
+      url: `/ajax/breeders/program/${programId}/autogenerated_name_metadata`,
+      method: 'GET',
+      dataType: 'json',
+      success: response => {
+        if (request === plotNameTemplatesRequest) refreshPlotNameTemplates(plotTemplates(response));
+      },
+      error: (_, __, error) => {
+        console.error('Failed to load plot name templates:', error);
+        if (request === plotNameTemplatesRequest) refreshPlotNameTemplates(new Map());
+      }
+    });
+  }
+
+  function openPlotNameTemplateDialog() {
+    const programId = selectedBreedingProgram().id;
+    if (!programId) {
+      notify('Select a breeding program first.');
+      return;
+    }
+    $('#autogenerated_name_metadata_program').val(programId);
+    $('#name_type').val('plot').trigger('change');
+    $('#add_autogenerated_name_metadata_dialog')
+      .data('refresh_callback', loadPlotNameTemplates)
+      .modal({ backdrop: false });
+  }
+
   function sanitizeTrialName(name) {
     return String(name || '')
       .trim()
@@ -239,15 +443,6 @@ export function initTrialAllocation() {
     return numericYear > 1960 && numericYear < 2100;
   }
 
-  function requireValidLayoutYear() {
-    const yearInput = qs('#layout-year');
-    const year = String(yearInput?.value || '').trim();
-    if (isValidLayoutYear(year)) return true;
-    alert('Year must be in YYYY format, greater than 1960 and smaller than 2100.');
-    yearInput?.focus();
-    return false;
-  }
-
   function designIsAugmentedRowColumn(value) {
     return value === 'ARC' || value === 'Augmented Row-Column';
   }
@@ -259,7 +454,7 @@ export function initTrialAllocation() {
   function populateTrialMetadataSelects(scope = document) {
     Array.from(scope.querySelectorAll('select[id^="ttype"]')).forEach(select => {
       const trialIndex = +(select.id.replace('ttype', '') || 0);
-      const selected = select.value || lockedTrialForms.get(trialIndex)?.type || '';
+      const selected = select.value || select.dataset.pendingValue || lockedTrialForms.get(trialIndex)?.type || '';
       select.innerHTML = '<option value="">Select type</option>';
       availableTrialTypes.forEach(type => {
         select.appendChild(new Option(type.name, type.name));
@@ -270,7 +465,7 @@ export function initTrialAllocation() {
 
     Array.from(scope.querySelectorAll('select[id^="tdesign"]')).forEach(select => {
       const trialIndex = +(select.id.replace('tdesign', '') || 0);
-      const selected = select.value || lockedTrialForms.get(trialIndex)?.design || '';
+      const selected = select.value || select.dataset.pendingValue || lockedTrialForms.get(trialIndex)?.design || '';
       select.innerHTML = '<option value="">Select design</option>';
       availableTrialDesigns.forEach(design => {
         select.appendChild(new Option(design.name, design.value));
@@ -294,17 +489,12 @@ export function initTrialAllocation() {
 
   function lockLayoutContext(locked = true) {
     layoutContextLocked = locked;
-    [
-      'farm_dropdown',
-      'breeding_program_dropdown',
-      'layout-year',
-      'layout-season',
-      'farm-rows',
-      'farm-cols',
-      'unused-rows',
-      'unused-cols',
-      'edit-toggle'
-    ].forEach(id => lockControl(id, locked));
+    ['farm_dropdown', 'breeding_program_dropdown', 'layout-year', 'layout-season']
+      .forEach(id => lockControl(id, locked));
+    // the field can change until one of its trials is in the database
+    const fieldLocked = locked && lockedTrialRoots.size > 0;
+    ['farm-rows', 'farm-cols', 'unused-rows', 'unused-cols', 'edit-toggle']
+      .forEach(id => lockControl(id, fieldLocked));
   }
 
   function restoreTrialFormValues(form) {
@@ -332,12 +522,14 @@ export function initTrialAllocation() {
     setInputValue(`tsupercols${i}`, form.super_cols);
     setSelectValue(`ttreatments${i}`, form.treatment_list_id);
     setSelectValue(`tcontrols${i}`, form.control_list_id);
+    setPlotNameTemplate(i, form.plot_name_template);
+    updatePaletteName(i);
   }
 
   function lockTrialForm(trialIndex, locked = true) {
-    const form = qs(`#tname${trialIndex}`)?.closest('.border.rounded');
+    const form = qs(`#tname${trialIndex}`)?.closest('.ta-trial-form');
     if (!form) return;
-    form.classList.toggle('opacity-70', locked);
+    form.classList.toggle('ta-locked', locked);
     form.dataset.locked = locked ? '1' : '0';
     form.querySelectorAll('input, textarea, select, button').forEach(el => {
       el.disabled = locked;
@@ -353,9 +545,9 @@ export function initTrialAllocation() {
   }
 
   function lockExistingProjectForm(trialIndex) {
-    const form = qs(`#tname${trialIndex}`)?.closest('.border.rounded');
+    const form = qs(`#tname${trialIndex}`)?.closest('.ta-trial-form');
     if (!form) return;
-    form.classList.add('opacity-80');
+    form.classList.add('ta-locked');
     form.dataset.existingProject = '1';
     form.querySelectorAll('input, textarea, select, button').forEach(el => {
       el.disabled = true;
@@ -365,7 +557,7 @@ export function initTrialAllocation() {
   }
 
   function updateExistingTrialFormControls(trialIndex) {
-    const form = qs(`#tname${trialIndex}`)?.closest('.border.rounded');
+    const form = qs(`#tname${trialIndex}`)?.closest('.ta-trial-form');
     if (!form) return;
 
     const existingForm = existingProjectTrials.get(+trialIndex) || lockedTrialForms.get(+trialIndex);
@@ -391,21 +583,6 @@ export function initTrialAllocation() {
       }
     }
 
-    const removeContainer = form.querySelector(`[data-existing-trial-remove-container="${trialIndex}"]`);
-    if (!removeContainer) return;
-    removeContainer.innerHTML = '';
-
-    if (!existingProjectTrials.has(+trialIndex)) return;
-
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'px-2 py-1 bg-red-600 text-white rounded hover:bg-red-700 text-xs';
-    remove.textContent = 'Remove';
-    remove.title = 'Remove this existing trial from the layout list';
-    remove.disabled = false;
-    remove.readOnly = false;
-    remove.addEventListener('click', () => removeTrialFromList(+trialIndex));
-    removeContainer.appendChild(remove);
   }
 
   function lockTrialVisuals(root, locked = true) {
@@ -520,10 +697,10 @@ export function initTrialAllocation() {
     }
 
     if (box.dataset.isControl === '1') {
-      box.classList.add('bg-blue-900', 'text-white', 'bg-opacity-100');
+      box.classList.add('ta-control');
     } else {
       const block = parseInt(box.dataset.block, 10) || 1;
-      box.classList.add(block % 2 === 0 ? lighterColor(baseColour) : baseColour, 'bg-opacity-60');
+      box.classList.add(block % 2 === 0 ? `${baseColour}-alt` : baseColour);
     }
     setPlotLabel(box);
   }
@@ -547,8 +724,8 @@ export function initTrialAllocation() {
     cell.removeAttribute('title');
   }
 
-  function disablePal(t){ const p = qs(`#palette${t}`); if(p){ p.style.opacity='0.3'; p.draggable=false; p.classList.add('cursor-not-allowed'); } }
-  function enablePal(t){ const p = qs(`#palette${t}`); if(p){ p.style.opacity='1';  p.draggable=true;  p.classList.remove('cursor-not-allowed'); } }
+  function disablePal(t) { refreshCard(t); }
+  function enablePal(t) { refreshCard(t); }
 
   /******** grid ********/
 
@@ -628,7 +805,7 @@ export function initTrialAllocation() {
     const frag = document.createDocumentFragment();
     for (let i = 0; i < VISIBLE_ROWS * VISIBLE_COLS; i++) {
       const d  = document.createElement('div');
-      d.className = 'grid-cell border';
+      d.className = 'grid-cell';
       d.style.position = 'absolute';
       d.style.width  = `${CELL}px`;
       d.style.height = `${CELL}px`;
@@ -658,11 +835,11 @@ export function initTrialAllocation() {
   colLabelContainer.style.pointerEvents = 'none';
   headerLayer.appendChild(colLabelContainer);
 
-  /* pools the renderer can re-use */
+  /* pools the renderer can reuse */
   const rowLabelPool = [], colLabelPool = [];
   for (let i = 0; i < VISIBLE_ROWS; i++) {
     const d = document.createElement('div');
-    d.className = 'bg-green-200 text-xs text-center leading-[40px]';
+    d.className = 'ta-axis-label';
     d.style.position = 'absolute';
     d.style.width  = `${CELL}px`;
     d.style.height = `${CELL}px`;
@@ -671,7 +848,7 @@ export function initTrialAllocation() {
   }
   for (let i = 0; i < VISIBLE_COLS; i++) {
     const d = document.createElement('div');
-    d.className = 'bg-green-200 text-xs text-center leading-[40px]';
+    d.className = 'ta-axis-label';
     d.style.position = 'absolute';
     d.style.width  = `${CELL}px`;
     d.style.height = `${CELL}px`;
@@ -849,9 +1026,30 @@ export function initTrialAllocation() {
     prevCols = cols;
   }
 
+  /* The grid cannot be measured while its step is hidden: size it when shown */
+  function showFieldGrid() {
+    const hasSize = +qs('#farm-rows')?.value > 0 && +qs('#farm-cols')?.value > 0;
+    qs('#layout-no-size')?.classList.toggle('hidden', hasSize);
+    qs('#farm-scroll')?.classList.toggle('hidden', !hasSize);
+    prevRows = prevCols = -1;
+    drawGrid();
+  }
+
   /* hook UI controls back to the optimised drawGrid() */
-  qs('#farm-rows')?.addEventListener('change', drawGrid);
-  qs('#farm-cols')?.addEventListener('change', drawGrid);
+  ['farm-rows', 'farm-cols'].forEach(id => {
+    const input = qs(`#${id}`);
+    const axis = id === 'farm-rows' ? 'row' : 'col';
+    input.addEventListener('change', () => {
+      const needed = Math.max(0,
+        ...qsa('#farm-grid .trial-box').map(box => +box.dataset[axis] + 1),
+        ...[...manualBorders].map(k => +k.split(',')[axis === 'row' ? 0 : 1] + 1));
+      if (+input.value < needed) {
+        input.value = needed;
+        notify(`The field needs at least ${needed} ${axis === 'row' ? 'rows' : 'columns'} for what is already placed in it.`);
+      }
+      drawGrid();
+    });
+  });
 
   /* first paint on page load */
   window.addEventListener('load', drawGrid);
@@ -860,7 +1058,7 @@ export function initTrialAllocation() {
 
   function createCell(r, c) {
     const cell = document.createElement('div');
-    cell.className = 'grid-cell border';
+    cell.className = 'grid-cell';
     cell.dataset.row = r;
     cell.dataset.col = c;
 
@@ -908,7 +1106,7 @@ export function initTrialAllocation() {
 
     if (tool === 'unused') {
       if (isCellOccupied(r, c) || manualBorders.has(k)) {
-        alert('This plot already contains a trial, filler, or border.');
+        notify('This plot already contains a trial, filler, or border.');
         return;
       }
       if (cellIsUnused(r, c)) {
@@ -922,7 +1120,7 @@ export function initTrialAllocation() {
 
     if (tool === 'border') {
       if (!manualBorders.has(k) && isCellOccupied(r, c)) {
-        alert('Borders cannot be placed on trial or filler plots.');
+        notify('Borders cannot be placed on trial or filler plots.');
         return;
       }
       if (manualBorders.has(k)) {
@@ -935,11 +1133,12 @@ export function initTrialAllocation() {
     }
 
     if (tool === 'filler') {
-      alert('Select a trial plot to place a filler inside the trial.');
+      notify('Select a trial plot to place a filler inside the trial.');
       return;
     }
 
     paintCell(cell);
+    markChanged();
   }
 
   function applyGridBrush(cell, forceOn = null){
@@ -961,6 +1160,7 @@ export function initTrialAllocation() {
         manualAllow.add(k);
       }
       paintCell(cell);
+      markChanged();
       return true;
     }
 
@@ -975,6 +1175,7 @@ export function initTrialAllocation() {
         borderPlots.delete(k);
       }
       paintCell(cell);
+      markChanged();
       return true;
     }
 
@@ -985,103 +1186,106 @@ export function initTrialAllocation() {
   /******** trial forms ********/
   function addTrialForm(i, selectedListId = null) {
     const d = document.createElement('div');
-    d.className = 'border rounded p-4 mb-4 bg-gray-100';
+    d.className = 'ta-trial-form';
+    d.dataset.trial = i;
     const showGenerateDesign = !(existingProjectTrials.has(+i) || lockedTrialForms.has(+i) || databaseSavedTrialIndexes.has(String(i)));
-    const generateDesignHtml = showGenerateDesign ?
-      "<div class='mt-4 text-right' data-generate-design-container='" + i + "'>" +
-        "<button onclick='generateDesign(" + i + ", 0, 0, this)' class='px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700'>" +
-          "Generate Design" +
-        "</button>" +
-      "</div>" : '';
+    const generateDesignHtml = showGenerateDesign ? `
+      <div class='ta-actions' data-generate-design-container='${i}'>
+        <button onclick='generateDesign(${i}, 0, 0, this)' type='button' class='btn btn-primary'>Generate design</button>
+        <button type='button' id='tplace${i}' class='btn btn-success hidden'>Place in field</button>
+      </div>` : '';
     d.innerHTML = `
-      <div class='flex items-center justify-between mb-2'>
-        <h4 class='font-semibold'>Trial ${i}</h4>
-        <span data-existing-trial-remove-container='${i}'></span>
-      </div>
-      <label class='block mb-2'>Name
-        <input id='tname${i}' class='w-full border rounded px-2 py-1' />
-      </label>
-
-      <label class='block mb-4'>Description
-        <textarea id='tdesc${i}' class='w-full border rounded px-2 py-1' rows='2'></textarea>
-      </label>
-
-      <div class='grid grid-cols-2 gap-4 mb-4'>
+      <div class='ta-fields'>
+        <label class='ta-wide'>Name
+          <input id='tname${i}' class='form-control' />
+        </label>
+        <label class='ta-wide'>Description
+          <textarea id='tdesc${i}' class='form-control' rows='2'></textarea>
+        </label>
         <label>Trial Type
-          <select id='ttype${i}' class='w-full border rounded px-2 py-1'>
+          <select id='ttype${i}' class='form-control'>
             <option value="">Loading...</option>
           </select>
         </label>
         <label>Trial Design
-          <select id='tdesign${i}' class='w-full border rounded px-2 py-1'>
+          <select id='tdesign${i}' class='form-control'>
             <option value="">Loading...</option>
           </select>
         </label>
       </div>
 
-      <div class='mb-4'>
-        <label>Layout Type
-          <select id='tlayout${i}' class='w-full border rounded px-2 py-1'>
-            <option value="serpentine">Serpentine</option>
-            <option value="cartesian">Cartesian</option>
+      <h5>Entries and size</h5>
+      <div class='ta-fields'>
+        <label class='ta-wide'>Accessions List
+          <select id='ttreatments${i}' class='form-control'>
+            <option value="">Loading...</option>
+          </select>
+        </label>
+        <label class='ta-wide'>Controls List
+          <select id='tcontrols${i}' class='form-control'>
+            <option value="">-- Select a list --</option>
           </select>
         </label>
       </div>
 
-      <div class='grid grid-cols-2 gap-4 mb-4'>
+      <div id='repsblocks-container${i}' class='ta-fields'>
+        <label>Reps
+          <input id='treps${i}' type='number' min='1' class='form-control' />
+        </label>
+        <label>Blocks
+          <input id='tblocks${i}' type='number' min='1' class='form-control' />
+        </label>
+      </div>
+
+      <div id='rowcol-container${i}' class='ta-fields'>
+        <label>Rows
+          <input id='trows${i}' type='number' value='1' min='1' class='form-control' />
+        </label>
+        <label>Cols
+          <input id='tcols${i}' type='number' value='1' min='1' class='form-control' />
+        </label>
+      </div>
+
+      <div class='ta-fields'>
+        <label>Plot Width
+          <input id='tplotwidth${i}' type='number' min='0' step='0.01' class='form-control' />
+        </label>
+        <label>Plot Length
+          <input id='tplotlength${i}' type='number' min='0' step='0.01' class='form-control' />
+        </label>
+      </div>
+
+      <h5>Plot numbers and names</h5>
+      <div class='ta-fields'>
+        <label>Layout Type
+          <select id='tlayout${i}' class='form-control'>
+            <option value="serpentine">Serpentine</option>
+            <option value="cartesian">Cartesian</option>
+          </select>
+        </label>
         <label>Start Plot Number
-          <select id='tstartplot${i}' class='w-full border rounded px-2 py-1'>
+          <select id='tstartplot${i}' class='form-control'>
             <option value="1">1</option>
             <option value="101">101</option>
             <option value="1001">1001</option>
           </select>
         </label>
-        <label>Plot Numbering
-          <select id='tplotnumbering${i}' class='w-full border rounded px-2 py-1'>
+        <label class='ta-wide'>Plot Numbering
+          <select id='tplotnumbering${i}' class='form-control'>
             <option value="continuous">Continuous across blocks</option>
             <option value="block_prefix">Start with block number</option>
           </select>
         </label>
       </div>
 
-      <div class='grid grid-cols-2 gap-4 mb-4'>
-        <label>Accessions List
-          <select id='ttreatments${i}' class='w-full border rounded px-2 py-1'>
-            <option value="">Loading...</option>
-          </select>
-        </label>
-        <label>Controls List
-          <select id='tcontrols${i}' class='w-full border rounded px-2 py-1'>
-            <option value="">-- Select a list --</option>
-          </select>
-        </label>
-      </div>
-
-      <div id='repsblocks-container${i}' class='grid grid-cols-2 gap-4 mb-4'>
-        <label>Reps
-          <input id='treps${i}' type='number' min='1' class='w-full border rounded px-2 py-1' />
-        </label>
-        <label>Blocks
-          <input id='tblocks${i}' type='number' min='1' class='w-full border rounded px-2 py-1' />
-        </label>
-      </div>
-
-      <div id='rowcol-container${i}' class='grid grid-cols-2 gap-4'>
-        <label>Rows
-          <input id='trows${i}' type='number' value='1' min='1' class='w-full border rounded px-2 py-1' />
-        </label>
-        <label>Cols
-          <input id='tcols${i}' type='number' value='1' min='1' class='w-full border rounded px-2 py-1' />
-        </label>
-      </div>
-
-      <div class='grid grid-cols-2 gap-4 mt-4'>
-        <label>Plot Width
-          <input id='tplotwidth${i}' type='number' min='0' step='0.01' class='w-full border rounded px-2 py-1' />
-        </label>
-        <label>Plot Length
-          <input id='tplotlength${i}' type='number' min='0' step='0.01' class='w-full border rounded px-2 py-1' />
-        </label>
+      <div class='ta-plot-names'>
+        <div class='ta-plot-names-row'>
+          <label>Plot Names
+            <select id='tplotnametemplate${i}' class='form-control'></select>
+          </label>
+          <button type='button' id='tplotnamenew${i}' class='btn btn-default'>New template</button>
+        </div>
+        <div id='tplotnamepreview${i}' class='ta-plot-name-preview'></div>
       </div>
 
       ${generateDesignHtml}
@@ -1090,6 +1294,28 @@ export function initTrialAllocation() {
     qs('#trial-details').appendChild(d);
     populateTrialMetadataSelects(d);
     updateExistingTrialFormControls(i);
+    qs(`#tplace${i}`)?.addEventListener('click', () => {
+      closeDrawer();
+      placeAutomatically(i);
+    });
+
+    // Plot names
+    populatePlotNameTemplate(i);
+    qs(`#tplotnametemplate${i}`).addEventListener('change', e => {
+      e.target.dataset.wanted = e.target.value;
+      updatePlotNamePreview(i);
+    });
+    qs(`#tplotnamenew${i}`).addEventListener('click', openPlotNameTemplateDialog);
+    qs(`#tname${i}`).addEventListener('input', () => {
+      updatePaletteName(i);
+      updatePlotNamePreview(i);
+    });
+    ['tstartplot', 'tplotnumbering', 'tlayout'].forEach(id => {
+      qs(`#${id}${i}`).addEventListener('change', event => {
+        if (event.isTrusted) redrawPlacedTrial(i);
+        updatePlotNamePreview(i);
+      });
+    });
 
     // Design-specific toggles
     const designSelect = d.querySelector(`#tdesign${i}`);
@@ -1106,7 +1332,7 @@ export function initTrialAllocation() {
         repsblocks.innerHTML = `
           <label>Reps / Blocks
             <input id='trepsblocks${i}' type='number' min='1' value='1'
-                   class='w-full border rounded px-2 py-1' />
+                   class='form-control' />
           </label>
           <div></div>`;
       } else if (isAugRC) {
@@ -1117,11 +1343,11 @@ export function initTrialAllocation() {
         repsblocks.innerHTML = `
           <label>Reps
             <input id='treps${i}' type='number' min='1'
-                   class='w-full border rounded px-2 py-1' />
+                   class='form-control' />
           </label>
           <label>Blocks
             <input id='tblocks${i}' type='number' min='1'
-                   class='w-full border rounded px-2 py-1' />
+                   class='form-control' />
           </label>`;
       }
 
@@ -1130,7 +1356,7 @@ export function initTrialAllocation() {
         rowcol.innerHTML = `
           <label>Number of Rows per Block
             <input id='tblockrows${i}' type='number' min='1' value='1'
-                   class='w-full border rounded px-2 py-1' />
+                   class='form-control' />
           </label>
           <div></div>`;
       } else if (isAugRC) {
@@ -1138,30 +1364,30 @@ export function initTrialAllocation() {
         rowcol.innerHTML = `
           <label>Rows per block  
             <input id='tblockrows${i}' type='number' min='1'
-                   class='w-full border rounded px-2 py-1' />
+                   class='form-control' />
           </label>
           <label>Cols per block
             <input id='tblockcols${i}' type='number' min='1'
-                   class='w-full border rounded px-2 py-1' />
+                   class='form-control' />
           </label>
           <label>Total rows in trial
             <input id='tsuperrows${i}' type='number' min='1'
-                   class='w-full border rounded px-2 py-1' />
+                   class='form-control' />
           </label>
           <label>Total cols in trial
             <input id='tsupercols${i}' type='number' min='1'
-                   class='w-full border rounded px-2 py-1' />
+                   class='form-control' />
           </label>`;
       } else {
         // default two-input panel
         rowcol.innerHTML = `
           <label>Rows
             <input id='trows${i}' type='number' min='1'
-                   class='w-full border rounded px-2 py-1' />
+                   class='form-control' />
           </label>
           <label>Cols
             <input id='tcols${i}' type='number' min='1'
-                   class='w-full border rounded px-2 py-1' />
+                   class='form-control' />
           </label>`;
       }
     });
@@ -1180,7 +1406,7 @@ export function initTrialAllocation() {
     // Show loading state
     $select.html('<option value="">Loading...</option>');
 
-    $.ajax({
+    return $.ajax({
       url: '/ajax/trialallocation/farms',
       method: 'GET',
       dataType: 'json',
@@ -1202,7 +1428,8 @@ export function initTrialAllocation() {
 
         // Initialize Select2 *after* data is populated
         $select.select2({
-          placeholder: 'Select or type a location',
+          placeholder: 'Select a location',
+          minimumResultsForSearch: SEARCH_FROM,
           allowClear: true,
           width: '100%',
           dropdownParent: $('#farm_dropdown').closest('div')
@@ -1223,7 +1450,7 @@ export function initTrialAllocation() {
 
     $select.html('<option value="">Loading...</option>');
 
-    $.ajax({
+    return $.ajax({
       url: '/ajax/trialallocation/breeding_programs',
       method: 'GET',
       dataType: 'json',
@@ -1240,6 +1467,7 @@ export function initTrialAllocation() {
 
         $select.select2({
           placeholder: 'Select a breeding program',
+          minimumResultsForSearch: SEARCH_FROM,
           allowClear: true,
           width: '100%',
           dropdownParent: $('#breeding_program_dropdown').closest('div')
@@ -1260,7 +1488,7 @@ export function initTrialAllocation() {
     const selected = select.value;
     select.innerHTML = '<option value="">Loading...</option>';
 
-    $.ajax({
+    return $.ajax({
       url: '/ajax/trialallocation/seasons',
       method: 'GET',
       dataType: 'json',
@@ -1347,8 +1575,11 @@ export function initTrialAllocation() {
         select.innerHTML = '<option value="">Select an existing trial</option>';
         const trials = data.success && Array.isArray(data.trials) ? data.trials : [];
         const placedExistingProjects = placedExistingProjectIds();
+        // trials created from this layout are already in it
+        const createdHere = new Set([...lockedTrialForms.values()].map(form => sanitizeTrialName(form.name)));
         trials
           .filter(trial => !placedExistingProjects.has(String(trial.trial_id)))
+          .filter(trial => !createdHere.has(trial.name))
           .forEach(trial => {
             const option = new Option(trial.name, trial.trial_id);
             option.dataset.name = trial.name || '';
@@ -1365,9 +1596,11 @@ export function initTrialAllocation() {
           if ($select.data('select2')) $select.select2('destroy');
           $select.select2({
             placeholder: 'Select an existing trial',
+            minimumResultsForSearch: SEARCH_FROM,
             allowClear: true,
             width: '100%',
-            dropdownParent: $select.closest('label')
+            // outside the label, which would send clicks in the list back to the field
+            dropdownParent: $select.closest('.ta-existing')
           });
         }
       },
@@ -1407,11 +1640,11 @@ export function initTrialAllocation() {
     const select = qs('#existing-trial-select');
     const projectId = select?.value || '';
     if (!projectId) {
-      alert('Select an existing trial first.');
+      notify('Select an existing trial first.');
       return;
     }
     if (selectedExistingTrialAlreadyAdded(projectId)) {
-      alert('This existing trial is already included in the layout.');
+      notify('This existing trial is already included in the layout.');
       return;
     }
 
@@ -1429,7 +1662,7 @@ export function initTrialAllocation() {
       data: { trial_id: projectId },
       success: function(response) {
         if (!response.success || !response.trial) {
-          alert(response.error || 'Could not load the selected trial design.');
+          notify(response.error || 'Could not load the selected trial design.');
           return;
         }
 
@@ -1474,108 +1707,290 @@ export function initTrialAllocation() {
           existing_project_id: String(projectId)
         };
 
-        setInputValue('num-trials', index);
-        makeTrials();
+        appendTrial(index);
         restoreTrialFormValues(form);
         lockExistingProjectForm(index);
-        enablePal(index);
-        alert(`Existing trial "${form.name}" was added to the trial list.`);
+        refreshCard(index);
+        markChanged();
+        closeDrawer();
+        loadExistingTrialsForContext();
+        notify(`"${form.name}" is in the list. Drag it into the field, or click Place.`, 'success');
       },
       error: function(xhr, __, error) {
         console.error('Failed to add existing trial:', error, xhr?.responseText);
-        alert('Could not add the selected existing trial.');
+        notify('Could not add the selected existing trial.');
       },
       complete: function() {
         if (btn) {
           btn.disabled = false;
-          btn.textContent = 'Add Existing Trial';
+          btn.textContent = 'Add to layout';
         }
       }
     });
   }
 
 
+  /******** trial cards ********/
+  function trialRoot(i) {
+    return qs(`.trial-group[data-trial="${i}"]`)?.dataset.root || null;
+  }
 
+  function trialState(i) {
+    const root = trialRoot(i);
+    if (root && isLockedRoot(root)) return 'database';
+    if (root) return 'placed';
+    return trialDesignCache[i] ? 'ready' : 'design';
+  }
 
+  function addPaletteBox(i) {
+    const card = document.createElement('div');
+    card.className = 'ta-palette';
+    card.dataset.card = i;
+    card.innerHTML = `
+      <div id="palette${i}" class="ta-palette-head" data-trial="${i}">
+        <span class="ta-palette-swatch ${colourFor(i)}">${i}</span>
+        <div class="ta-palette-title">
+          <div id="palettename${i}" class="ta-palette-name"></div>
+          <span class="ta-palette-status"></span>
+          <span class="ta-palette-size bb-help"></span>
+        </div>
+        <button type="button" class="close" title="Remove trial from the layout" aria-label="Remove trial ${i}">&times;</button>
+      </div>
+      <div class="ta-palette-body">
+        <div class="ta-palette-actions">
+          <button type="button" class="btn btn-default btn-xs" data-act="edit"></button>
+          <button type="button" class="btn btn-success btn-xs" data-act="place">Place</button>
+          <button type="button" class="btn btn-default btn-xs" data-act="show">Show in field</button>
+        </div>
+        <div class="ta-palette-controls">
+          <label>Horizontal
+            <select id="grid-direction-horizontal${i}" class="form-control input-sm">
+              <option value="ltr">Left to right</option>
+              <option value="rtl">Right to left</option>
+            </select>
+          </label>
+          <label>Vertical
+            <select id="grid-direction-vertical${i}" class="form-control input-sm">
+              <option value="ttb">Top to bottom</option>
+              <option value="btt">Bottom to top</option>
+            </select>
+          </label>
+          <button type="button" id="rotate-trial-cw${i}" class="btn btn-default btn-xs" title="Rotate clockwise">&#8635; Rotate</button>
+          <button type="button" id="rotate-trial-ccw${i}" class="btn btn-default btn-xs" title="Rotate counter-clockwise">&#8634; Rotate</button>
+        </div>
+      </div>`;
+    qs('#trial-boxes').appendChild(card);
 
+    const head = card.querySelector('.ta-palette-head');
+    head.ondragstart = startDrag;
+    head.ondragend = endDrag;
+    card.querySelector('.close').addEventListener('click', () => {
+      const root = trialRoot(i);
+      if (root && isLockedRoot(root)) handleRemoveTrialRoot(root, i);
+      else removeTrialFromList(i);
+    });
+    card.querySelector('[data-act="edit"]').addEventListener('click', () => openTrial(i));
+    card.querySelector('[data-act="place"]').addEventListener('click', () => placeAutomatically(i));
+    card.querySelector('[data-act="show"]').addEventListener('click', () => showTrialInField(i));
+    qs(`#rotate-trial-cw${i}`).addEventListener('click', () => rotateTrialFromPalette(i, 'cw'));
+    qs(`#rotate-trial-ccw${i}`).addEventListener('click', () => rotateTrialFromPalette(i, 'ccw'));
+    qs(`#grid-direction-horizontal${i}`).addEventListener('change', event => {
+      if (event.isTrusted) redrawPlacedTrial(i);
+    });
+    updatePaletteName(i);
+    refreshCard(i);
+  }
 
-  function addPaletteBox(i){
-    const wrap = document.createElement('div');
-    wrap.className = 'border rounded p-3 bg-white';
+  function refreshCard(i) {
+    const card = qs(`[data-card="${i}"]`);
+    if (!card) return;
+    const state = trialState(i);
+    const [label, pill] = {
+      database: ['In database', 'bb-pill-ok'],
+      placed: ['Placed', 'bb-pill-ok'],
+      ready: ['Ready to place', 'bb-pill-warn'],
+      design: ['Needs a design', 'bb-pill-bad']
+    }[state];
+    const status = card.querySelector('.ta-palette-status');
+    status.className = `ta-palette-status bb-pill ${pill}`;
+    status.textContent = label;
 
-    const box = document.createElement('div');
-    box.id = `palette${i}`;
-    box.className = `trial-box ${colourFor(i)} bg-opacity-60 mb-2`;
-    box.textContent = `Trial ${i}`;
-    box.dataset.trial = i;
-    box.draggable = true;
-    box.ondragstart = startDrag;
+    const plots = qsa(`.trial-group[data-trial="${i}"] .trial-box`).length || designRows(trialDesignCache[i]?.design).length;
+    card.querySelector('.ta-palette-size').textContent = plots ? `${plots} plots` : '';
+    const placed = state === 'placed' || state === 'database';
+    const fixed = state === 'database' || existingProjectTrials.has(i);
+    card.querySelector('.ta-palette-head').draggable = state === 'ready';
+    card.querySelector('[data-act="edit"]').textContent = fixed ? 'Details' : (state === 'design' ? 'Fill in and design' : 'Edit');
+    card.querySelector('[data-act="place"]').classList.toggle('hidden', state !== 'ready');
+    card.querySelector('[data-act="show"]').classList.toggle('hidden', !placed);
+    card.querySelector('.ta-palette-controls').classList.toggle('hidden', state === 'design' || state === 'database');
+    card.querySelector('.close').classList.toggle('hidden', state === 'database' && !userIsCurator);
+    card.classList.toggle('selected', !!selectedRoot && trialRoot(i) === selectedRoot);
+    qs(`#tplace${i}`)?.classList.toggle('hidden', state !== 'ready');
+  }
 
-    const header = document.createElement('div');
-    header.className = 'flex items-start gap-2 mb-2';
-    header.appendChild(box);
+  function updatePaletteName(i) {
+    const label = qs(`#palettename${i}`);
+    if (!label) return;
+    label.textContent = qs(`#tname${i}`)?.value || `Trial ${i}`;
+    label.title = label.textContent;
+    if (qs('#ta-drawer').dataset.trial === String(i)) qs('#ta-drawer-title').textContent = label.textContent;
+  }
 
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'h-5 w-5 flex items-center justify-center bg-red-600 text-white rounded hover:bg-red-700 text-xs leading-none';
-    remove.textContent = 'x';
-    remove.title = 'Remove trial from layout list';
-    remove.setAttribute('aria-label', 'Remove trial ' + i);
-    remove.addEventListener('click', () => removeTrialFromList(i));
-    if (lockedTrialForms.has(i) && !existingProjectTrials.has(i)) {
-      remove.disabled = true;
-      remove.classList.add('opacity-40', 'cursor-not-allowed');
-      remove.title = 'Saved layout trials cannot be removed from the list here';
+  /******** trial editor ********/
+  function drawerIsOpen() {
+    return qs('#ta-drawer').classList.contains('open');
+  }
+
+  function openDrawer(title, trialIndex = '') {
+    const drawer = qs('#ta-drawer');
+    drawer.dataset.trial = trialIndex;
+    qs('#ta-drawer-title').textContent = title;
+    qs('#ta-existing-panel').style.display = trialIndex ? 'none' : '';
+    qsa('.ta-trial-form').forEach(form => form.classList.toggle('active', form.dataset.trial === String(trialIndex)));
+    drawer.classList.add('open');
+    drawer.setAttribute('aria-hidden', 'false');
+    drawer.querySelector('.ta-drawer-body').scrollTop = 0;
+  }
+
+  function closeDrawer() {
+    const drawer = qs('#ta-drawer');
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden', 'true');
+    drawer.dataset.trial = '';
+  }
+
+  function openTrial(i) {
+    openDrawer(qs(`#tname${i}`)?.value || `Trial ${i}`, i);
+    const name = qs(`#tname${i}`);
+    if (name && !name.disabled && !name.value) setTimeout(() => name.focus(), 200);
+  }
+
+  /******** open layout: bar, changes and field use ********/
+  function layoutIsDefined() {
+    const { locationId, year } = currentLayoutContext();
+    const missing = [];
+    if (!locationId) missing.push('the location');
+    if (!isValidLayoutYear(year)) missing.push('a valid year');
+    if (!(+qs('#farm-rows').value > 0) || !(+qs('#farm-cols').value > 0)) missing.push('the field size');
+    if (!missing.length) return true;
+    showStartPanel('new');
+    notify(`Enter ${missing.join(', ')} first, or open a saved layout.`);
+    return false;
+  }
+
+  function showStartPanel(name) {
+    qsa('[data-start]').forEach(button => button.classList.toggle('on', button.dataset.start === name));
+    qsa('[data-start-panel]').forEach(panel => {
+      panel.style.display = panel.dataset.startPanel === name ? '' : 'none';
+    });
+  }
+
+  function markChanged() {
+    if (applyingSavedLayout) return;
+    unsavedChanges = true;
+    refreshWorkspace();
+  }
+
+  function markUnchanged() {
+    unsavedChanges = false;
+    refreshWorkspace();
+  }
+
+  let refreshRequested = false;
+  function refreshWorkspace() {
+    if (refreshRequested) return;
+    refreshRequested = true;
+    requestAnimationFrame(() => {
+      refreshRequested = false;
+      drawWorkspace();
+    });
+  }
+
+  function drawWorkspace() {
+    const n = +qs('#num-trials').value || 0;
+    for (let i = 1; i <= n; i++) refreshCard(i);
+    qs('#ta-no-trials').classList.toggle('hidden', n > 0);
+
+    const { locationId, year, season } = currentLayoutContext();
+    const selectedText = id => {
+      const select = qs(id);
+      return select.value ? select.selectedOptions[0].textContent : '';
+    };
+    const open = !!savedLayoutContext;
+    const location = selectedText('#farm_dropdown') || savedLayoutContext?.farm?.name || '';
+    qs('#ta-bar').classList.toggle('hidden', !locationId || !year || (!open && currentStep() === 1));
+    qs('#ta-bar-name').textContent = [location, year, season].filter(Boolean).join(DOT);
+    qs('#ta-bar-info').textContent = [
+      selectedBreedingProgram().id ? selectedBreedingProgram().name : '',
+      `field ${qs('#farm-rows').value || 0} ${TIMES} ${qs('#farm-cols').value || 0}`,
+      `${n} trial${n === 1 ? '' : 's'}`
+    ].filter(Boolean).join(DOT);
+    const status = qs('#ta-bar-status');
+    status.className = `bb-pill ${unsavedChanges || !open ? 'bb-pill-warn' : 'bb-pill-ok'}`;
+    if (!open) status.textContent = 'Not saved yet';
+    else if (unsavedChanges) status.textContent = 'Unsaved changes';
+    else status.textContent = lastSavedAt ? `Saved ${lastSavedAt.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : 'Saved';
+    qs('#delete-layout-btn').classList.toggle('hidden', !open || !userIsCurator);
+    qs('#ta-start-new').textContent = open ? 'Details of the open layout' : 'Start a new layout';
+    qs('#ta-start-new-text').textContent = open ? 'Location, year, season and field size' : 'Choose the location, year, season and field size';
+
+    const waiting = Array.from({ length: n }, (_, index) => index + 1).filter(i => trialRoot(i) && trialState(i) !== 'database').length;
+    const create = qs('#save-trials-db-btn');
+    if (!create.dataset.saving) {
+      create.disabled = !waiting;
+      create.querySelector('.ta-label').textContent = waiting ? `Create trials in database (${waiting})` : 'Create trials in database';
     }
-    header.appendChild(remove);
+    drawFieldUse();
+    updateHint(n);
+  }
 
-    const controls = document.createElement('div');
-    controls.className = 'grid grid-cols-2 gap-2 text-xs';
-    controls.innerHTML = `
-      <label>Horizontal
-        <select id="grid-direction-horizontal${i}" class="w-full border rounded px-1 py-1">
-          <option value="ltr">Left to right</option>
-          <option value="rtl">Right to left</option>
-        </select>
-      </label>
-      <label>Vertical
-        <select id="grid-direction-vertical${i}" class="w-full border rounded px-1 py-1">
-          <option value="ttb">Top to bottom</option>
-          <option value="btt">Bottom to top</option>
-        </select>
-      </label>
-      <button type="button" id="rotate-trial-cw${i}" class="h-8 px-2 bg-gray-700 text-white rounded hover:bg-gray-800 text-lg leading-none" title="Rotate clockwise" aria-label="Rotate clockwise">
-        &#8635;
-      </button>
-      <button type="button" id="rotate-trial-ccw${i}" class="h-8 px-2 bg-gray-700 text-white rounded hover:bg-gray-800 text-lg leading-none" title="Rotate counter-clockwise" aria-label="Rotate counter-clockwise">
-        &#8634;
-      </button>
-    `;
+  function updateHint(n) {
+    let hint = 'Click a trial to select it, then drag it or use the arrow keys. Shift + arrow moves five plots.';
+    if (qs('#edit-toggle').checked) hint = 'Click or drag over plots to mark them as unused, or to free them again.';
+    else if (qs('#border-toggle').checked) hint = 'Click or drag over free plots to add or remove borders.';
+    else if (n && !qs('.trial-group')) hint = 'Drag a trial from the list into the field, or click Place.';
+    qs('#layout-hint').textContent = hint;
+  }
 
-    wrap.appendChild(header);
-    wrap.appendChild(controls);
-    qs('#trial-boxes').appendChild(wrap);
-    qs(`#rotate-trial-cw${i}`)?.addEventListener('click', () => rotateTrialFromPalette(i, 'cw'));
-    qs(`#rotate-trial-ccw${i}`)?.addEventListener('click', () => rotateTrialFromPalette(i, 'ccw'));
-
-    // if(document.querySelector(`.trial-group[data-trial="${i}"]`)) disablePal(i);
-    if (lockedTrialForms.has(i)) {
-      disablePal(i);
-    } else {
-      disablePal(i);
-    }
+  function drawFieldUse() {
+    const use = fieldUse();
+    const box = qs('#ta-usage');
+    box.innerHTML = '';
+    if (!use.total) return;
+    const parts = [
+      ['Trials', use.treatments + use.checks + use.fillers, '#2b7a4b'],
+      ['Borders', use.borders, '#6ee7b7'],
+      ['Unused', use.unused, '#9ca3af'],
+      ['Free', use.free, '#e5e7eb']
+    ];
+    const bar = document.createElement('div');
+    bar.className = 'ta-usage-bar';
+    const text = document.createElement('div');
+    text.className = 'ta-usage-text';
+    parts.forEach(([name, plots, colour]) => {
+      const share = 100 * plots / use.total;
+      const part = document.createElement('span');
+      part.style.width = `${share}%`;
+      part.style.background = colour;
+      bar.appendChild(part);
+      const item = document.createElement('span');
+      item.innerHTML = `<i class="ta-swatch" style="background:${colour}"></i>${name}: <b>${plots}</b> plots (${share.toFixed(share && share < 10 ? 1 : 0)}%)`;
+      text.appendChild(item);
+    });
+    box.append(bar, text);
   }
 
   function rotateTrialFromPalette(i, direction = 'cw') {
     const roots = [...new Set(qsa(`.trial-group[data-trial="${i}"]`).map(group => group.dataset.root))];
     if (!roots.length) {
-      alert('Place this trial in the grid before rotating it.');
+      notify('Place this trial in the grid before rotating it.');
       return;
     }
 
     const root = roots[0];
     if (isLockedRoot(root)) {
-      alert('This trial is part of a saved layout and cannot be rotated.');
+      notify('This trial is part of a saved layout and cannot be rotated.');
       return;
     }
 
@@ -1587,7 +2002,6 @@ export function initTrialAllocation() {
     const $select = $(`#ttreatments${i}`);
     if ($select.length === 0) return;
 
-    const pendingValue = selectedListId || $select[0].dataset.pendingValue || lockedTrialForms.get(i)?.treatment_list_id || '';
     $select.html(`<option value="">Loading...</option>`);
 
     $.ajax({
@@ -1597,10 +2011,11 @@ export function initTrialAllocation() {
       success: function(data) {
         if (!data.success) {
           $select.html(`<option value="">Failed to load</option>`);
-          alert("Could not load Accessions List");
+          notify("Could not load Accessions List");
           return;
         }
 
+        const pendingValue = selectedListId || $select[0].dataset.pendingValue || lockedTrialForms.get(i)?.treatment_list_id || '';
         $select.empty().append(`<option value="">-- Select a list --</option>`);
 
         data.lists.forEach(function(list) {
@@ -1620,6 +2035,7 @@ export function initTrialAllocation() {
         if ($select.data('select2')) $select.select2('destroy');
         $select.select2({
           placeholder: 'Select an accessions list',
+          minimumResultsForSearch: SEARCH_FROM,
           allowClear: true,
           width: '100%',
           dropdownParent: $select.closest('label')
@@ -1639,7 +2055,7 @@ export function initTrialAllocation() {
       error: function(xhr, status, error) {
         console.error("Error loading Accessions List:", status, error);
         $select.html(`<option value="">Failed to load</option>`);
-        alert("Error loading Accessions List.");
+        notify("Error loading Accessions List.");
       }
     });
   }
@@ -1648,7 +2064,7 @@ export function initTrialAllocation() {
     const $select = $(`#tcontrols${i}`);
     if ($select.length === 0) return;
 
-    const pendingValue = $select[0].dataset.pendingValue || lockedTrialForms.get(i)?.control_list_id || '';
+    const chosen = $select.val();
     $select.html(`<option value="">Loading...</option>`);
 
     $.ajax({
@@ -1658,10 +2074,11 @@ export function initTrialAllocation() {
       success: function(data) {
         if (!data.success) {
           $select.html(`<option value="">Failed to load</option>`);
-          alert("Could not load Controls List");
+          notify("Could not load Controls List");
           return;
         }
 
+        const pendingValue = chosen || $select[0].dataset.pendingValue || lockedTrialForms.get(i)?.control_list_id || '';
         $select.empty().append(`<option value="">-- Select a list --</option>`);
 
         data.lists.forEach(function(list) {
@@ -1675,6 +2092,7 @@ export function initTrialAllocation() {
         if ($select.data('select2')) $select.select2('destroy');
         $select.select2({
           placeholder: 'Select a controls list',
+          minimumResultsForSearch: SEARCH_FROM,
           allowClear: true,
           width: '100%',
           dropdownParent: $select.closest('label')
@@ -1689,17 +2107,24 @@ export function initTrialAllocation() {
       error: function(xhr, status, error) {
         console.error("Error loading Controls List:", status, error);
         $select.html(`<option value="">Failed to load</option>`);
-        alert("Error loading Controls List.");
+        notify("Error loading Controls List.");
       }
     });
   }
 
-  /******** Gereate trial Design *************/
+  /******** Generate trial Design *************/
+  function setGenerateButton(btn, state, text) {
+    if (!btn) return;
+    btn.classList.remove('btn-default', 'btn-primary', 'btn-danger');
+    btn.classList.add(state);
+    btn.textContent = text;
+  }
+
   window.generateDesign = function(i, rowStart = 0, colStart = 0, btn) {
-    const formEl = qs('#tname' + i)?.closest('.border.rounded');
+    const formEl = qs('#tname' + i)?.closest('.ta-trial-form');
     if (existingProjectTrials.has(+i) || lockedTrialForms.has(+i) || databaseSavedTrialIndexes.has(String(i)) || formEl?.dataset.existingProject === '1' || formEl?.dataset.locked === '1') {
       if (btn) btn.disabled = true;
-      alert('Generate Design is not available for existing saved trials.');
+      notify('Generate Design is not available for existing saved trials.');
       return;
     }
     const design  = $(`#tdesign${i}`).val();
@@ -1707,9 +2132,8 @@ export function initTrialAllocation() {
     const isRCBD  = design === 'RCBD';
     const isAugRC = designIsAugmentedRowColumn(design);
 
-    if (btn && btn.textContent.includes('Re-Run')) {
+    if (btn && btn.textContent.includes('again')) {
       delete trialDesignCache[i];
-      console.log(`Cache for trial ${i} cleared`);
     }
 
     const trial = {
@@ -1744,11 +2168,7 @@ export function initTrialAllocation() {
 
 
     // Reset state before AJAX
-    if (btn) {
-      btn.classList.remove('bg-green-600', 'hover:bg-green-700', 'bg-red-600', 'hover:bg-red-700');
-      btn.classList.add('bg-blue-600', 'hover:bg-blue-700');
-      btn.textContent = 'Generating...';
-    }
+    setGenerateButton(btn, 'btn-primary', 'Generating...');
 
     return $.ajax({
       url: '/ajax/trialallocation/generate_design',
@@ -1758,20 +2178,11 @@ export function initTrialAllocation() {
       }
     }).done(function(response) {
       if (!response.success) {
-        if (btn) {
-          btn.classList.remove('bg-blue-600', 'hover:bg-blue-700');
-          btn.classList.add('bg-red-600', 'hover:bg-red-700');
-          btn.textContent = 'Error';
-        }
-        alert(response.error || 'Error generating design.');
+        setGenerateButton(btn, 'btn-danger', 'Try again');
+        notify(response.error || 'Error generating design.', 'error');
         return;
       }
-      if (btn) {
-        btn.classList.remove('bg-blue-600', 'hover:bg-blue-700');
-        btn.classList.add('bg-green-600', 'hover:bg-green-700');
-        btn.textContent = 'Design Ready/Re-Run?';
-        enablePal(i);
-      }
+      setGenerateButton(btn, 'btn-default', 'Generate again');
       trialDesignCache[i] = {
           design_file: response.design_file,
           param_file: response.param_file,
@@ -1779,15 +2190,15 @@ export function initTrialAllocation() {
           n_row: response.n_row,
           n_col: response.n_col
       }
+      if (trialRoot(i)) redrawPlacedTrial(i, trialDesignCache[i]);
+      updatePlotNamePreview(i);
+      markChanged();
+      notify(`Design ready: ${designRows(response.design).length} plots.`, 'success');
     }).fail(function(err) {
-      if (btn) {
-        btn.classList.remove('bg-blue-600', 'hover:bg-blue-700');
-        btn.classList.add('bg-red-600', 'hover:bg-red-700');
-        btn.textContent = 'Error';
-      }
+      setGenerateButton(btn, 'btn-danger', 'Try again');
       console.error('Design generation failed:', err);
       const response = err?.responseJSON || {};
-      alert(response.error || 'Error generating design.');
+      notify(response.error || 'Error generating design.');
     });
   };
 
@@ -1799,123 +2210,246 @@ export function initTrialAllocation() {
     const fromPal = el.id.startsWith('palette');
     if (!fromPal && isLockedRoot(el.dataset.root)) {
       e.preventDefault();
-      alert('This trial is part of a saved layout and cannot be moved.');
+      notify('This trial is part of a saved layout and cannot be moved.');
       return;
     }
-    const rect = el.getBoundingClientRect();
-    e.dataTransfer.setData('src', fromPal ? 'pal' : 'grid');
-    e.dataTransfer.setData('tn', el.dataset.trial);
-    if(!fromPal) {
-      const root = el.dataset.root;
-      const rootPart = qs(`.trial-group[data-root="${root}"]`);
-      const anchorRow = +(rootPart?.dataset.anchorRow || el.dataset.row || 0);
-      const anchorCol = +(rootPart?.dataset.anchorCol || el.dataset.col || 0);
-      const gridRect = farmGridEl.getBoundingClientRect();
-      const anchorLeft = gridRect.left - farmGridEl.scrollLeft + ((anchorCol + 1) * STEP);
-      const anchorTop = gridRect.top - farmGridEl.scrollTop + ((anchorRow + 1) * STEP);
-
-      e.dataTransfer.setData('root', root);
-      e.dataTransfer.setData('offX', e.clientX - anchorLeft);
-      e.dataTransfer.setData('offY', e.clientY - anchorTop);
+    const tn = el.dataset.trial;
+    e.dataTransfer.setData('text/plain', tn);
+    e.dataTransfer.effectAllowed = 'move';
+    if (fromPal) {
+      const design = trialDesignCache[tn];
+      if (!design) {
+        e.preventDefault();
+        return;
+      }
+      dragged = { tn, src: 'pal', root: null, offX: 0, offY: 0, total: design.n_row * design.n_col, colsWanted: design.n_col };
       return;
     }
 
-    e.dataTransfer.setData('offX', e.clientX - rect.left);
-    e.dataTransfer.setData('offY', e.clientY - rect.top);
+    const root = el.dataset.root;
+    const parts = qsa(`.trial-group[data-root="${root}"]`);
+    const point = gridPoint(e);
+    dragged = {
+      tn,
+      src: 'grid',
+      root,
+      // half a cell, so the trial goes to the nearest plot
+      offX: point.x - (+parts[0].dataset.anchorCol + 1) * STEP - STEP / 2,
+      offY: point.y - (+parts[0].dataset.anchorRow + 1) * STEP - STEP / 2,
+      total: qsa(`.trial-group[data-root="${root}"] .trial-box`).length,
+      colsWanted: +parts[0].dataset.colsWanted
+    };
   }
 
-  function handleDrop(e) {
-    e.preventDefault();
+  function endDrag() {
+    dragged = null;
+    clearGhost();
+  }
 
-    if (!gridReady) {
-      alert('Grid is still loading. Please wait.');
+  // Position of the mouse in the field, whatever the zoom and the scroll
+  function gridPoint(e) {
+    const rect = farmGridEl.getBoundingClientRect();
+    const zoom = rect.width / farmGridEl.offsetWidth || 1;
+    return {
+      x: (e.clientX - rect.left) / zoom + farmGridEl.scrollLeft,
+      y: (e.clientY - rect.top) / zoom + farmGridEl.scrollTop
+    };
+  }
+
+  function dropCell(e) {
+    const point = gridPoint(e);
+    return {
+      row: Math.floor((point.y - dragged.offY) / STEP) - 1,
+      col: Math.floor((point.x - dragged.offX) / STEP) - 1
+    };
+  }
+
+  function planTrial({ tn, total, colsWanted, rowStart, colStart, ignoreRoot }) {
+    const occupied = occupiedCells(ignoreRoot);
+    return planCells({
+      total,
+      colsWanted,
+      rowStart,
+      colStart,
+      rowStep: trialLayoutSettings(tn).verticalDir === 'btt' ? -1 : 1,
+      rows: totalRows,
+      cols: totalCols,
+      isBlocked: (r, c) => occupied.has(key(r, c)),
+      isSkipped: cellIsUnusedNow()
+    });
+  }
+
+  // cellIsUnused for many cells: the lists of rows and columns are read once
+  function cellIsUnusedNow() {
+    const rows = new Set(intList('unused-rows'));
+    const cols = new Set(intList('unused-cols'));
+    return (r, c) => {
+      const k = key(r, c);
+      if (manualAllow.has(k)) return false;
+      return manualBlock.has(k) || rows.has(r) || cols.has(c);
+    };
+  }
+
+  function occupiedCells(ignoreRoot = null) {
+    const occupied = new Set([...manualBorders, ...fillerPlots.keys()]);
+    qsa('.trial-group').forEach(group => {
+      if (ignoreRoot && group.dataset.root === ignoreRoot) return;
+      group.querySelectorAll('.trial-box').forEach(box => occupied.add(key(box.dataset.row, box.dataset.col)));
+    });
+    return occupied;
+  }
+
+  function clearGhost() {
+    qsa('.ta-ghost').forEach(el => el.remove());
+  }
+
+  // Shows where the dragged trial would go
+  function drawGhost(e) {
+    if (!dragged) return;
+    const { row, col } = dropCell(e);
+    if (dragged.at === key(row, col)) return;
+    dragged.at = key(row, col);
+    clearGhost();
+    const plan = planTrial({ ...dragged, rowStart: row, colStart: col, ignoreRoot: dragged.root });
+    let cells = plan.coords;
+    if (plan.error) {
+      // the plain footprint, inside the field
+      cells = Array.from({ length: dragged.total }, (_, index) => [
+        row + Math.floor(index / dragged.colsWanted),
+        col + index % dragged.colsWanted
+      ]).filter(([r, c]) => r >= 0 && c >= 0 && r < totalRows && c < totalCols);
+    }
+    const segments = [];
+    cells.forEach(([r, c]) => {
+      const last = segments[segments.length - 1];
+      if (last && last.row === r && last.col + last.length === c) last.length++;
+      else segments.push({ row: r, col: c, length: 1 });
+    });
+    segments.forEach(segment => {
+      const ghost = document.createElement('div');
+      ghost.className = `ta-ghost${plan.error ? ' bad' : ''}`;
+      ghost.style.left = `${(segment.col + 1) * STEP}px`;
+      ghost.style.top = `${(segment.row + 1) * STEP}px`;
+      ghost.style.width = `${segment.length * STEP - GAP}px`;
+      farmGridEl.appendChild(ghost);
+    });
+  }
+
+  function placeAutomatically(i) {
+    const design = trialDesignCache[i];
+    if (!design || trialRoot(i)) return;
+    const occupied = occupiedCells();
+    const unused = cellIsUnusedNow();
+    const spot = findFreeSpot({
+      rows: totalRows,
+      cols: totalCols,
+      height: design.n_row,
+      width: design.n_col,
+      isTaken: (r, c) => occupied.has(key(r, c)) || unused(r, c)
+    });
+    if (!spot) {
+      notify(`There is no free space of ${design.n_row} rows ${TIMES} ${design.n_col} columns. Drag the trial where you want it, or change the field.`);
       return;
     }
+    const fromBottom = trialLayoutSettings(i).verticalDir === 'btt';
+    if (placeNewTrial(i, spot.row + (fromBottom ? design.n_row - 1 : 0), spot.col)) showTrialInField(i);
+  }
 
-    const tn   = e.dataTransfer.getData('tn');
-    const src  = e.dataTransfer.getData('src');
-    const root = e.dataTransfer.getData('root');
-    const offX = +e.dataTransfer.getData('offX');
-    const offY = +e.dataTransfer.getData('offY');
+  function showTrialInField(i) {
+    const root = trialRoot(i);
+    if (!root) return;
+    const boxes = qsa(`.trial-group[data-root="${root}"] .trial-box`);
+    grid.scrollTo({
+      top: Math.max(0, Math.min(...boxes.map(box => +box.dataset.row)) - 1) * STEP,
+      left: Math.max(0, Math.min(...boxes.map(box => +box.dataset.col)) - 1) * STEP
+    });
+    selectTrial(root);
+    qs('#farm-scroll').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
 
-    const rect = qs('#farm-grid').getBoundingClientRect();
+  // Draws a placed trial again in the same position: with the current settings, or with a new design
+  function redrawPlacedTrial(i, newDesign = null) {
+    const root = trialRoot(i);
+    if (!root || isLockedRoot(root)) return;
+    const first = qs(`.trial-group[data-root="${root}"]`);
+    const design = newDesign ? designRows(newDesign.design) : placedDesign(root);
+    placeTrial({
+      tn: i,
+      rowsWanted: newDesign ? newDesign.n_row : +first.dataset.rowsWanted,
+      colsWanted: newDesign ? newDesign.n_col : +first.dataset.colsWanted,
+      total: newDesign ? newDesign.n_row * newDesign.n_col : design.length,
+      rowStart: +first.dataset.anchorRow,
+      colStart: +first.dataset.anchorCol,
+      colour: colourFor(i),
+      rootId: root,
+      ignoreRoot: root,
+      design
+    });
+  }
 
-    let col = Math.floor((e.clientX - rect.left + farmGridEl.scrollLeft - (src === 'grid' ? offX : 0)) / STEP) - 1;
-    let row = Math.floor((e.clientY - rect.top  + farmGridEl.scrollTop  - (src === 'grid' ? offY : 0)) / STEP) - 1;
-
-    if (col < 0 || row < 0) return;
-    if (src === 'grid' && isLockedRoot(root)) {
-      alert('This trial is part of a saved layout and cannot be moved.');
-      return;
-    }
-
-    const name   = qs(`#tname${tn}`)?.value || `Trial ${tn}`;
-    const colour = colourFor(tn);
-
-    /* request design from server */
-    const cached = trialDesignCache[tn];
-    if (!cached) {
-      alert("Please click 'Generate Design' before placing the trial.");
-      return;
-    }
-
-    let rowsWanted = cached.n_row;
-    let colsWanted = cached.n_col;
-    let plotDesign = cached.design;
-    let totalPlots = rowsWanted * colsWanted;
-
-    if (src === 'grid') {
-      const parts = qsa(`.trial-group[data-root="${root}"]`);
-      const firstPart = parts[0];
-      const boxes = parts
-        .flatMap(part => [...part.querySelectorAll('.trial-box')])
-        .sort((a, b) => (+a.dataset.designIndex - +b.dataset.designIndex));
-
-      rowsWanted = +firstPart?.dataset.rowsWanted || rowsWanted;
-      colsWanted = +firstPart?.dataset.colsWanted || colsWanted;
-      totalPlots = boxes.length || totalPlots;
-      plotDesign = boxes.map(box => ({
+  function placedDesign(root) {
+    return qsa(`.trial-group[data-root="${root}"] .trial-box`)
+      .sort((a, b) => +a.dataset.designIndex - +b.dataset.designIndex)
+      .map(box => ({
         plot_id: box.dataset.plotId,
         plot_name: box.dataset.plotName,
         plot_number: box.dataset.plotNumber,
         original_plot_number: box.dataset.originalPlotNumber || box.dataset.plotNumber,
         block: box.dataset.block,
+        rep: box.dataset.rep,
         accession_name: box.dataset.accessionName,
         is_control: box.dataset.isControl
       }));
-    }
+  }
 
-    const loading = qs('#grid-loader');
-    if (loading) {
-      loading.querySelector('span').textContent = 'Placing trial...';
-      loading.classList.remove('hidden');
-    }
+  function handleDrop(e) {
+    e.preventDefault();
+    if (!dragged) return;
+    const { tn, src, root, total, colsWanted } = dragged;
+    const { row, col } = dropCell(e);
+    endDrag();
+    if (!gridReady || row < 0 || col < 0) return;
 
+    if (src === 'pal') {
+      placeNewTrial(tn, row, col);
+      return;
+    }
+    placeTrial({
+      tn,
+      rowsWanted: +qs(`.trial-group[data-root="${root}"]`).dataset.rowsWanted,
+      colsWanted,
+      total,
+      rowStart: row,
+      colStart: col,
+      colour: colourFor(tn),
+      rootId: root,
+      ignoreRoot: root,
+      design: placedDesign(root)
+    });
+  }
+
+  function placeNewTrial(tn, row, col) {
+    const name   = qs(`#tname${tn}`)?.value || `Trial ${tn}`;
+    const colour = colourFor(tn);
+
+    const cached = trialDesignCache[tn];
     const coords = placeTrial({
       tn,
-      name,
-      rowsWanted,
-      colsWanted,
-      total: totalPlots,
+      rowsWanted: cached.n_row,
+      colsWanted: cached.n_col,
+      total: cached.n_row * cached.n_col,
       rowStart: row,
       colStart: col,
       colour,
-      rootId: src === 'grid' ? root : null,
-      ignoreRoot: src === 'grid' ? root : null,
-      design: plotDesign
+      rootId: null,
+      ignoreRoot: null,
+      design: cached.design
     });
+    if (!coords || !coords.length) return false;
+    // existing trials, and designs of a saved layout, have no design file
+    if (!cached.design_file) return true;
 
-    if (!coords || !coords.length) {
-      if (loading) loading.classList.add('hidden');
-      return;
-    }
-
-    if (cached.existing_project_id) {
-      if (loading) loading.classList.add('hidden');
-      return;
-    }
-
-    // save coordinates
+    // write the coordinates in the design file, then read the blocks and checks from it
     $.ajax({
       url: '/ajax/trialallocation/save_coordinates',
       method: 'POST',
@@ -1929,51 +2463,41 @@ export function initTrialAllocation() {
           param_file: cached.param_file,
           r_output: cached.r_output
         })
-      },
-      success: function (saveResponse) {
-        if (loading) loading.classList.add('hidden');
-        if (saveResponse.success) {
-          console.log(`Coordinates for "${name}" saved successfully.`);
-          recolorTrialPlots(tn, cached.design_file, colour);
-        } else {
-          console.warn('Save failed: ' + saveResponse.error);
-        }
-      },
-      error: function (xhr, status, error) {
-        if (loading) loading.classList.add('hidden');
-        console.error('Error saving coordinates:', error);
       }
-    })
-      .fail(function (xhr, status, error) {
-        console.error('AJAX error:', error);
-        alert('Error generating design.');
-      });
-  }
-
-
-  function lighterColor(base) {
-    // drop one Tailwind step (e.g. 400 to 200, 500 to 300, 900 to 700)
-    return base.replace(/-(\d+)$/, (_, num) => {
-      let n = Math.max(+num - 200, 50);
-      return '-' + n;
+    }).done(response => {
+      if (response.success) recolorTrialPlots(tn, cached.design_file, colour);
+      else console.warn('Save failed: ' + response.error);
+    }).fail((xhr, status, error) => {
+      console.error('Error saving coordinates:', error);
     });
+    return true;
   }
-
 
   const farmGridEl = qs('#farm-grid');
-  farmGridEl.addEventListener('dragover', e=>e.preventDefault());
+  farmGridEl.addEventListener('dragover', e => {
+    e.preventDefault();
+    drawGhost(e);
+  });
+  farmGridEl.addEventListener('dragleave', e => {
+    if (farmGridEl.contains(e.relatedTarget)) return;
+    clearGhost();
+    if (dragged) dragged.at = null;
+  });
+  document.addEventListener('dragend', endDrag);
   farmGridEl.addEventListener('drop', handleDrop);
 
   function selectTrial(root){
     if (isLockedRoot(root)) {
       selectedRoot = null;
       qsa('.trial-group').forEach(g => g.classList.remove('selected-trial'));
+      refreshWorkspace();
       return;
     }
     selectedRoot = root;
     qsa('.trial-group').forEach(g => {
       g.classList.toggle('selected-trial', !!root && g.dataset.root === root);
     });
+    refreshWorkspace();
   }
 
   async function handleTrialPlotClick(e){
@@ -1984,7 +2508,7 @@ export function initTrialAllocation() {
     const box = e.currentTarget;
     const root = box.closest('.trial-group')?.dataset.root;
     if (isLockedRoot(root)) {
-      alert('This trial is part of a saved layout and cannot be changed.');
+      notify('This trial is part of a saved layout and cannot be changed.');
       return;
     }
     const useStandard = qs('#standard-filler-toggle')?.checked;
@@ -2006,6 +2530,7 @@ export function initTrialAllocation() {
     }
 
     applyPlotVisual(box, colourFor(box.closest('.trial-group')?.dataset.trial || 1));
+    markChanged();
   }
 
   function rootCells(root){
@@ -2044,42 +2569,25 @@ export function initTrialAllocation() {
 
     const first = parts[0];
     const tn = first.dataset.trial;
-    const name = qs(`#tname${tn}`)?.value || `Trial ${tn}`;
-    const startRow = +(first.dataset.anchorRow || Math.min(...parts.map(g => +g.dataset.row))) + dRow;
-    const startCol = +(first.dataset.anchorCol || Math.min(...parts.map(g => +g.dataset.col))) + dCol;
-    const boxes = parts
-      .flatMap(part => [...part.querySelectorAll('.trial-box')])
-      .sort((a, b) => (+a.dataset.designIndex - +b.dataset.designIndex));
-
-    const plotDesign = boxes.map(box => ({
-      plot_id: box.dataset.plotId,
-      plot_name: box.dataset.plotName,
-      plot_number: box.dataset.plotNumber,
-      block: box.dataset.block,
-      accession_name: box.dataset.accessionName,
-      is_control: box.dataset.isControl,
-      original_plot_number: box.dataset.originalPlotNumber || box.dataset.plotNumber
-    }));
-
+    const design = placedDesign(selectedRoot);
     const coords = placeTrial({
       tn,
-      name,
       rowsWanted: +first.dataset.rowsWanted || Math.max(...parts.map(groupHeight)),
-      colsWanted: +first.dataset.colsWanted || boxes.length,
-      total: boxes.length,
-      rowStart: startRow,
-      colStart: startCol,
+      colsWanted: +first.dataset.colsWanted || design.length,
+      total: design.length,
+      rowStart: +(first.dataset.anchorRow || Math.min(...parts.map(g => +g.dataset.row))) + dRow,
+      colStart: +(first.dataset.anchorCol || Math.min(...parts.map(g => +g.dataset.col))) + dCol,
       colour: colourFor(tn),
       rootId: selectedRoot,
       ignoreRoot: selectedRoot,
-      design: plotDesign
+      design
     });
 
     return !!(coords && coords.length);
   }
 
   document.addEventListener('keydown', e => {
-    if (!selectedRoot || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+    if (currentStep() !== 2 || drawerIsOpen() || !selectedRoot || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
 
     const jump = e.shiftKey ? 5 : 1;
     const delta = {
@@ -2094,86 +2602,16 @@ export function initTrialAllocation() {
     moveSelectedTrial(delta[0], delta[1]);
   });
 
-  /************* grab coodinates from grd ****************/
-
-  function clearTrialCache(i) {
-    delete trialDesignCache[i];
-    alert(`Trial ${i} design cache cleared.`);
-  }
-
-  function getTrialCoordinates(trialName) {
-    const coords = [];
-
-    document.querySelectorAll(`.trial-cell[data-trial="${trialName}"]`).forEach(cell => {
-      const row = parseInt(cell.dataset.row);
-      const col = parseInt(cell.dataset.col);
-      coords.push({ row, col });
-    });
-
-    return coords;
-  }
-
-
-
-  /******** placement helpers (unchanged logic, syntax corrected) ********/
-  function checkBordersInRegion(rowStart,colStart,rowsWanted,colsWanted){
-    for(let r=rowStart;r<rowStart+rowsWanted;r++){
-      for(let c=colStart;c<colStart+colsWanted;c++){
-        if(manualBorders.has(key(r,c))) return true;
-      }
-    }
-    return false;
-  }
-
-  function trialCellExists(r,c){
-    if (fillerPlots.has(key(r, c))) return true;
-    return [...document.querySelectorAll('.trial-group')].some(group=>{
-      const gr = +group.dataset.row;
-      const gc = +group.dataset.col;
-      const cols = groupWidth(group);
-      const rows = groupHeight(group);
-      return (r>=gr && r<gr+rows) && (c>=gc && c<gc+cols);
-    });
-  }
-
-  function willOverlapTrialRegion(rowStart,colStart,rowsWanted,colsWanted){
-    const total = rowsWanted*colsWanted;
-    let r=rowStart,c=colStart,count=0;
-    while(count<total){
-      if(!cellIsUnused(r,c)){
-        const cellLeft = (c+1)*STEP;
-        const cellTop  = (r+1)*STEP;
-        const cellBox  = { left:cellLeft, top:cellTop, right:cellLeft+CELL, bottom:cellTop+CELL };
-        const overlap = [...document.querySelectorAll('.trial-group')].some(group=>{
-          const gLeft = parseFloat(group.style.left);
-          const gTop  = parseFloat(group.style.top);
-          const gRight= gLeft + parseFloat(group.style.width);
-          const gBottom = gTop + parseFloat(group.style.height);
-          return !(cellBox.right<=gLeft || cellBox.left>=gRight || cellBox.bottom<=gTop || cellBox.top>=gBottom);
-        });
-        if(overlap) return true;
-      }
-      count++; c++;
-      if(c-colStart>=colsWanted){ c=colStart; r++; }
-    }
-    return false;
-  }
-
-
   /******** Placing Trial ********/
   function placeTrial({
-    tn, name,
+    tn,
     rowsWanted, colsWanted, total,
     rowStart, colStart,
     colour, rootId,
     ignoreRoot,
-    design,                 // (not changed here)
-    rowsPerBlock, blocks    // (not used here yet)
+    design
   }) {
-    disablePal(tn);
-
     const root   = rootId || nextRootId();
-    const coords = [];
     const settings = trialLayoutSettings(tn);
     let plotDesign = designRows(design);
     const fillerByPlot = new Map();
@@ -2193,53 +2631,9 @@ export function initTrialAllocation() {
       });
     }
 
-    if (rowStart < 0 || colStart < 0 || rowStart >= totalRows || colStart >= totalCols) {
-      alert('Could not place trial: starting plot is outside the field.');
-      return;
-    }
-
-    let rr = rowStart;
-    let cc = colStart;
-    let rowPlots = 0;
-    let guard = 0;
-    let blockingConflict = false;
-    const maxChecks = Math.max(1, totalRows * totalCols);
-    const rowStep = settings.verticalDir === 'btt' ? -1 : 1;
-    const colInBounds = col => col >= 0 && col < totalCols;
-    const rowInBounds = row => row >= 0 && row < totalRows;
-
-    while (coords.length < total && guard < maxChecks && rowInBounds(rr)) {
-      const k = key(rr, cc);
-
-      if (colInBounds(cc)) {
-        if (manualBorders.has(k) || fillerPlots.has(k) || isCellOccupied(rr, cc, ignoreRoot)) {
-          blockingConflict = true;
-          break;
-        }
-
-        if (!cellIsUnused(rr, cc)) {
-          coords.push([rr, cc]);
-          rowPlots++;
-        }
-      }
-
-      cc++;
-      if (rowPlots === colsWanted || !colInBounds(cc)) {
-        rr += rowStep;
-        cc = colStart;
-        rowPlots = 0;
-      }
-
-      guard++;
-    }
-
-    if (blockingConflict) {
-      alert('Could not place trial: the selected path contains another trial, border, or filler plot.');
-      return;
-    }
-
-    if (coords.length < total) {
-      alert('Could not place trial: not enough available plots from this starting position.');
+    const { coords, error } = planTrial({ tn, total, colsWanted, rowStart, colStart, ignoreRoot });
+    if (error) {
+      notify(error);
       return;
     }
 
@@ -2319,6 +2713,7 @@ export function initTrialAllocation() {
         b.dataset.plotNumber = meta.plot_number || (designIndex + 1);
         b.dataset.originalPlotNumber = meta.original_plot_number || meta.plot_number || (designIndex + 1);
         b.dataset.block = meta.block || 1;
+        b.dataset.rep = meta.rep || '';
         b.dataset.isControl = String(meta.is_control || 0);
         b.dataset.accessionName = meta.accession_name || '';
         if (fillerByPlot.has(b.dataset.plotNumber)) {
@@ -2335,7 +2730,7 @@ export function initTrialAllocation() {
 
       /* one remove button per root group */
       if (!qs(`[data-root="${root}"] .remove-btn`)) {
-        appendRemoveButton(g, root, tn);
+        appendRemoveButton(g, root);
 
         /* rotate button (one per root) */
         const tp = document.createElement('div');
@@ -2348,6 +2743,8 @@ export function initTrialAllocation() {
 
       qs('#farm-grid').appendChild(g);
     }
+    updatePlotNamePreview(+tn);
+    markChanged();
     return ordered.map(([row, col], index) => ({
       row: row + 1,
       col: col + 1,
@@ -2399,28 +2796,6 @@ export function initTrialAllocation() {
     });
   }
 
-  /* Helper: is the rectangle free? */
-  function regionHasConflict(r0, c0, h, w, ignoreRoot){
-  for(let r=r0; r<r0+h; r++){
-    for(let c=c0; c<c0+w; c++){
-      const k = key(r,c);
-      if(cellIsUnused(r,c) || manualBorders.has(k) || fillerPlots.has(k)) return true;
-
-      const clash = [...document.querySelectorAll('.trial-group')]
-        .some(g=>{
-          if(g.dataset.root === ignoreRoot) return false;
-          const gr = +g.dataset.row;
-          const gc = +g.dataset.col;
-          const gw = groupWidth(g);
-          const gh = groupHeight(g);
-          return r>=gr && r<gr+gh && c>=gc && c<gc+gw;
-        });
-      if(clash) return true;
-    }
-  }
-  return false;
-  }
-
   function plotBoxMeta(box) {
     const meta = {
       row: Number(box.dataset.row),
@@ -2431,6 +2806,7 @@ export function initTrialAllocation() {
       plotName: box.dataset.plotName || '',
       originalPlotNumber: box.dataset.originalPlotNumber || box.dataset.plotNumber || '',
       block: box.dataset.block || 1,
+      rep: box.dataset.rep || '',
       isControl: box.dataset.isControl || '0',
       accessionName: box.dataset.accessionName || ''
     };
@@ -2560,6 +2936,7 @@ export function initTrialAllocation() {
         b.dataset.plotNumber = cell.plotNumber || (cell.designIndex + 1);
         b.dataset.originalPlotNumber = cell.originalPlotNumber || cell.plotNumber || (cell.designIndex + 1);
         b.dataset.block = cell.block || 1;
+        b.dataset.rep = cell.rep || '';
         b.dataset.isControl = String(cell.isControl || 0);
         b.dataset.accessionName = cell.accessionName || '';
         if (cell.fillerAccession) {
@@ -2575,7 +2952,7 @@ export function initTrialAllocation() {
       });
 
       if (!qs(`[data-root="${root}"] .remove-btn`)) {
-        appendRemoveButton(g, root, tn);
+        appendRemoveButton(g, root);
 
         const tp = document.createElement('div');
         tp.className = 'transpose-btn';
@@ -2592,7 +2969,7 @@ export function initTrialAllocation() {
   /* Rotate 90 degrees in either direction around the current footprint. */
   function transposeTrial(root, direction = 'cw'){
     if (isLockedRoot(root)) {
-      alert('This trial is part of a saved layout and cannot be changed.');
+      notify('This trial is part of a saved layout and cannot be changed.');
       return;
     }
     const parts = [...document.querySelectorAll(`.trial-group[data-root="${root}"]`)];
@@ -2600,7 +2977,7 @@ export function initTrialAllocation() {
 
     const rotation = rotatedTrialCells(root, direction === 'ccw' ? 'ccw' : 'cw');
     if (!rotation || rotationHasConflict(rotation.cells, root)) {
-      alert('Cannot rotate - no free space at current position.');
+      notify('Cannot rotate - no free space at current position.');
       return;
     }
 
@@ -2616,6 +2993,7 @@ export function initTrialAllocation() {
       colour,
       cells: rotation.cells
     });
+    markChanged();
   }
 
 
@@ -2667,7 +3045,8 @@ export function initTrialAllocation() {
 
   /******** boot ********/
   function makeTrials(preferredForms = null){
-    const formSource = preferredForms || serializeTrialForms();
+    // a trial just added has no form yet: it starts with the defaults
+    const formSource = preferredForms || serializeTrialForms().filter(form => qs(`#tname${form.trial_index}`));
     const currentForms = new Map(formSource.map(form => [form.trial_index, form]));
     qs('#trial-details').innerHTML='';
     qs('#trial-boxes').innerHTML='';
@@ -2675,41 +3054,36 @@ export function initTrialAllocation() {
     const existingMax = existingProjectTrials.size ? Math.max(...existingProjectTrials.keys()) : 0;
     const n = Math.max(+qs('#num-trials')?.value || 0, lockedMax, existingMax);
     setInputValue('num-trials', n);
-    const countLabel = qs('#trial-count-label');
-    if (countLabel) countLabel.textContent = n ? `${n} trial${n === 1 ? '' : 's'} added.` : 'No trials added yet.';
+    closeDrawer();
     for(let i=1;i<=n;i++){
       addTrialForm(i);
       addPaletteBox(i);
       if (lockedTrialForms.has(i)) {
         restoreTrialFormValues(lockedTrialForms.get(i));
         lockTrialForm(i, true);
-        disablePal(i);
-        setTimeout(() => {
-          restoreTrialFormValues(lockedTrialForms.get(i));
-          lockTrialForm(i, true);
-          disablePal(i);
-        }, 750);
       }
       if (existingProjectTrials.has(i)) {
         restoreTrialFormValues(existingProjectTrials.get(i));
         lockExistingProjectForm(i);
-        if (trialDesignCache[i]) enablePal(i);
       } else if (!lockedTrialForms.has(i) && currentForms.has(i)) {
         restoreTrialFormValues(currentForms.get(i));
-        if (trialDesignCache[i]) enablePal(i);
-        setTimeout(() => {
-          restoreTrialFormValues(currentForms.get(i));
-          if (trialDesignCache[i]) enablePal(i);
-        }, 300);
       }
+      refreshCard(i);
     }
     if (layoutContextLocked) lockLayoutContext(true);
   }
 
+  function appendTrial(i) {
+    setInputValue('num-trials', i);
+    addTrialForm(i);
+    addPaletteBox(i);
+  }
+
   function addTrialFromButton() {
     const next = (+qs('#num-trials')?.value || 0) + 1;
-    setInputValue('num-trials', next);
-    makeTrials();
+    appendTrial(next);
+    markChanged();
+    openTrial(next);
   }
 
   function updateUnusedRowHighlights(rowList) {
@@ -2767,40 +3141,64 @@ export function initTrialAllocation() {
     });
   }
 
+  function serializeTrialForm(i) {
+    // a trial in the database keeps what was saved, e.g. a list this user cannot see
+    if (lockedTrialForms.has(i)) return Object.assign({}, lockedTrialForms.get(i), { trial_index: i });
+    return {
+      trial_index: i,
+      name: qs(`#tname${i}`)?.value || '',
+      description: qs(`#tdesc${i}`)?.value || '',
+      type: qs(`#ttype${i}`)?.value || '',
+      design: qs(`#tdesign${i}`)?.value || '',
+      layout_type: qs(`#tlayout${i}`)?.value || '',
+      horizontal_direction: qs(`#grid-direction-horizontal${i}`)?.value || 'ltr',
+      vertical_direction: qs(`#grid-direction-vertical${i}`)?.value || 'ttb',
+      start_plot_number: qs(`#tstartplot${i}`)?.value || '',
+      plot_name_template: qs(`#tplotnametemplate${i}`)?.dataset.wanted || '',
+      plot_numbering: qs(`#tplotnumbering${i}`)?.value || '',
+      treatment_list_id: qs(`#ttreatments${i}`)?.value || '',
+      control_list_id: qs(`#tcontrols${i}`)?.value || '',
+      reps: qs(`#treps${i}`)?.value || '',
+      blocks: qs(`#tblocks${i}`)?.value || '',
+      repsblocks: qs(`#trepsblocks${i}`)?.value || '',
+      rows: qs(`#trows${i}`)?.value || '',
+      cols: qs(`#tcols${i}`)?.value || '',
+      plot_width: qs(`#tplotwidth${i}`)?.value || '',
+      plot_length: qs(`#tplotlength${i}`)?.value || '',
+      block_rows: qs(`#tblockrows${i}`)?.value || '',
+      block_cols: qs(`#tblockcols${i}`)?.value || '',
+      super_rows: qs(`#tsuperrows${i}`)?.value || '',
+      super_cols: qs(`#tsupercols${i}`)?.value || '',
+      existing_project_id: existingProjectTrials.get(i)?.project_id || lockedTrialForms.get(i)?.existing_project_id || ''
+    };
+  }
+
   function serializeTrialForms() {
     const n = +qs('#num-trials')?.value || 0;
     const trials = [];
 
     for (let i = 1; i <= n; i++) {
-      trials.push({
-        trial_index: i,
-        name: qs(`#tname${i}`)?.value || '',
-        description: qs(`#tdesc${i}`)?.value || '',
-        type: qs(`#ttype${i}`)?.value || '',
-        design: qs(`#tdesign${i}`)?.value || '',
-        layout_type: qs(`#tlayout${i}`)?.value || '',
-        horizontal_direction: qs(`#grid-direction-horizontal${i}`)?.value || 'ltr',
-        vertical_direction: qs(`#grid-direction-vertical${i}`)?.value || 'ttb',
-        start_plot_number: qs(`#tstartplot${i}`)?.value || '',
-        plot_numbering: qs(`#tplotnumbering${i}`)?.value || '',
-        treatment_list_id: qs(`#ttreatments${i}`)?.value || '',
-        control_list_id: qs(`#tcontrols${i}`)?.value || '',
-        reps: qs(`#treps${i}`)?.value || '',
-        blocks: qs(`#tblocks${i}`)?.value || '',
-        repsblocks: qs(`#trepsblocks${i}`)?.value || '',
-        rows: qs(`#trows${i}`)?.value || '',
-        cols: qs(`#tcols${i}`)?.value || '',
-        plot_width: qs(`#tplotwidth${i}`)?.value || '',
-        plot_length: qs(`#tplotlength${i}`)?.value || '',
-        block_rows: qs(`#tblockrows${i}`)?.value || '',
-        block_cols: qs(`#tblockcols${i}`)?.value || '',
-        super_rows: qs(`#tsuperrows${i}`)?.value || '',
-        super_cols: qs(`#tsupercols${i}`)?.value || '',
-        existing_project_id: existingProjectTrials.get(i)?.project_id || lockedTrialForms.get(i)?.existing_project_id || ''
-      });
+      trials.push(serializeTrialForm(i));
     }
 
     return trials;
+  }
+
+  function serializePlot(box) {
+    return {
+      row: (+box.dataset.row || 0) + 1,
+      col: (+box.dataset.col || 0) + 1,
+      design_index: +box.dataset.designIndex || 0,
+      plot_id: box.dataset.plotId || '',
+      plot_name: box.dataset.plotName || '',
+      plot_number: box.dataset.plotNumber || '',
+      original_plot_number: box.dataset.originalPlotNumber || '',
+      rep: box.dataset.rep || '',
+      block: box.dataset.block || '',
+      is_control: box.dataset.isControl || '0',
+      accession_name: box.dataset.accessionName || '',
+      filler_accession: box.dataset.fillerAccession || ''
+    };
   }
 
   function serializePlacedTrials() {
@@ -2816,6 +3214,7 @@ export function initTrialAllocation() {
           existing_project_id: existingProjectTrials.get(trialIndex)?.project_id || lockedTrialForms.get(trialIndex)?.existing_project_id || '',
           anchor_row: (+group.dataset.anchorRow || 0) + 1,
           anchor_col: (+group.dataset.anchorCol || 0) + 1,
+          in_database: isDatabaseSavedTrialIndex(trialIndex),
           rows_wanted: +group.dataset.rowsWanted || 0,
           cols_wanted: +group.dataset.colsWanted || 0,
           plots: []
@@ -2823,19 +3222,7 @@ export function initTrialAllocation() {
       }
 
       group.querySelectorAll('.trial-box').forEach(box => {
-        roots[root].plots.push({
-          row: (+box.dataset.row || 0) + 1,
-          col: (+box.dataset.col || 0) + 1,
-          design_index: +box.dataset.designIndex || 0,
-          plot_id: box.dataset.plotId || '',
-          plot_name: box.dataset.plotName || '',
-          plot_number: box.dataset.plotNumber || '',
-          original_plot_number: box.dataset.originalPlotNumber || '',
-          block: box.dataset.block || '',
-          is_control: box.dataset.isControl || '0',
-          accession_name: box.dataset.accessionName || '',
-          filler_accession: box.dataset.fillerAccession || ''
-        });
+        roots[root].plots.push(serializePlot(box));
       });
     });
 
@@ -2898,10 +3285,8 @@ export function initTrialAllocation() {
   }
 
   function chartColour(index) {
-    const palette = [
-      '#2563eb', '#dc2626', '#16a34a', '#ca8a04', '#7c3aed',
-      '#0891b2', '#db2777', '#4b5563', '#ea580c', '#059669'
-    ];
+    // the trial colours of trialallocation.css
+    const palette = ['#fba9a9', '#a0c9fc', '#fde58f', '#85e0c2', '#cdb4f6', '#fdc08a', '#8fdcec', '#f5a9d4'];
     return palette[index % palette.length];
   }
 
@@ -2945,13 +3330,31 @@ export function initTrialAllocation() {
     data.forEach(row => {
       const pct = ((Number(row.value) / total) * 100).toFixed(1);
       const item = document.createElement('div');
-      item.className = 'flex items-center gap-2';
+      item.className = 'ta-legend-item';
       item.innerHTML = `
-        <span class="inline-block w-3 h-3 rounded-sm" style="background:${row.color}"></span>
+        <span class="ta-swatch" style="background:${row.color}"></span>
         <span>${row.label}: ${row.value} (${pct}%)</span>
       `;
       legend.appendChild(item);
     });
+  }
+
+  // Number of plots of each kind in the field
+  function fieldUse() {
+    const rows = +qs('#farm-rows').value || 0;
+    const cols = +qs('#farm-cols').value || 0;
+    const use = { total: rows * cols, treatments: 0, checks: 0, fillers: 0, borders: manualBorders.size, unused: 0 };
+    qsa('#farm-grid .trial-box').forEach(box => {
+      if (box.dataset.fillerAccession) use.fillers++;
+      else if (box.dataset.isControl === '1') use.checks++;
+      else use.treatments++;
+    });
+    const unused = cellIsUnusedNow();
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) if (unused(r, c)) use.unused++;
+    }
+    use.free = Math.max(0, use.total - use.treatments - use.checks - use.fillers - use.borders - use.unused);
+    return use;
   }
 
   function generateLayoutGraphics() {
@@ -2959,48 +3362,22 @@ export function initTrialAllocation() {
     const panel = qs('#layout-graphics-panel');
     if (!panel) return;
 
-    const trialRows = (layout.placed_trials || []).map((trial, index) => ({
+    const trialRows = (layout.placed_trials || []).map(trial => ({
       label: trialDisplayName(layout, trial.trial_index),
       value: (trial.plots || []).length,
-      color: chartColour(index)
+      color: chartColour(trial.trial_index - 1)
     })).filter(row => row.value > 0);
 
-    let checks = 0;
-    let treatments = 0;
-    let fillers = 0;
-    const occupied = new Set();
-    (layout.placed_trials || []).forEach(trial => {
-      (trial.plots || []).forEach(plot => {
-        occupied.add(key((+plot.row || 1) - 1, (+plot.col || 1) - 1));
-        if (plot.filler_accession) fillers++;
-        else if (String(plot.is_control) === '1') checks++;
-        else treatments++;
-      });
-    });
-
-    const rows = +layout.field.rows || 0;
-    const cols = +layout.field.cols || 0;
-    let unused = 0;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        if (cellIsUnused(r, c)) unused++;
-      }
-    }
-
-    const borders = layout.manual_borders?.length || 0;
-    const totalCells = rows * cols;
-    const usedCells = occupied.size + borders + unused;
-    const emptyAvailable = Math.max(0, totalCells - usedCells);
+    const use = fieldUse();
     const usageRows = [
-      { label: 'Treatments', value: treatments, color: '#2563eb' },
-      { label: 'Checks', value: checks, color: '#dc2626' },
-      { label: 'Borders', value: borders, color: '#16a34a' },
-      { label: 'Unutilized plots', value: unused, color: '#9ca3af' },
-      { label: 'Available empty', value: emptyAvailable, color: '#e5e7eb' }
+      { label: 'Treatments', value: use.treatments, color: '#2563eb' },
+      { label: 'Checks', value: use.checks, color: '#dc2626' },
+      { label: 'Borders', value: use.borders, color: '#16a34a' },
+      { label: 'Unutilized plots', value: use.unused, color: '#9ca3af' },
+      { label: 'Available empty', value: use.free, color: '#e5e7eb' }
     ];
-    if (fillers) usageRows.splice(2, 0, { label: 'Fillers', value: fillers, color: '#f59e0b' });
+    if (use.fillers) usageRows.splice(2, 0, { label: 'Fillers', value: use.fillers, color: '#f59e0b' });
 
-    panel.classList.remove('hidden');
     drawPieChart(qs('#trial-area-chart'), qs('#trial-area-legend'), trialRows);
     drawPieChart(qs('#field-usage-chart'), qs('#field-usage-legend'), usageRows);
   }
@@ -3011,7 +3388,7 @@ export function initTrialAllocation() {
     if (!rows || !cols) return null;
 
     const exportGrid = document.createElement("div");
-    exportGrid.className = "bg-white";
+    exportGrid.className = "ta-export-grid";
     exportGrid.setAttribute("aria-hidden", "true");
     exportGrid.style.position = "absolute";
     exportGrid.style.left = "0";
@@ -3050,7 +3427,7 @@ export function initTrialAllocation() {
           cells.appendChild(plot);
         } else {
           const cell = document.createElement("div");
-          cell.className = "grid-cell border";
+          cell.className = "grid-cell";
           cell.dataset.row = row;
           cell.dataset.col = col;
           paintCell(cell);
@@ -3066,9 +3443,11 @@ export function initTrialAllocation() {
   ({ initDownloadTools, plantingSettings } = createDownloadTools({
     qs,
     key,
+    notify,
     sanitizeTrialName,
     collectLayoutJson,
-    createFullGridExportElement
+    createFullGridExportElement,
+    plotNameFor
   }));
 
   function restoreSet(items) {
@@ -3089,6 +3468,7 @@ export function initTrialAllocation() {
       enablePal(trialIndex);
     }
     if (selectedRoot === root) selectedRoot = null;
+    markChanged();
   }
 
   function removeTrialFromList(trialIndex) {
@@ -3096,7 +3476,7 @@ export function initTrialAllocation() {
     if (!trialIndex) return;
 
     if (lockedTrialForms.has(trialIndex) && !existingProjectTrials.has(trialIndex)) {
-      alert('This trial is part of a saved layout. Remove it from the saved layout view on the grid instead.');
+      notify('This trial is part of a saved layout. Remove it from the saved layout view on the grid instead.');
       return;
     }
 
@@ -3104,7 +3484,11 @@ export function initTrialAllocation() {
     if (hasPlacedTrial && !window.confirm('Remove this trial from the layout list and field grid? This does not delete an existing trial from the database.')) {
       return;
     }
+    dropTrial(trialIndex);
+    markChanged();
+  }
 
+  function dropTrial(trialIndex) {
     const compactedForms = compactFormsAfterRemoval(serializeTrialForms(), trialIndex);
 
     qsa(`.trial-group[data-trial="${trialIndex}"]`).forEach(group => {
@@ -3122,10 +3506,6 @@ export function initTrialAllocation() {
     setInputValue('num-trials', Math.max(0, currentCount - 1));
     makeTrials(compactedForms);
     loadExistingTrialsForContext();
-  }
-
-  function removeExistingProjectTrial(trialIndex) {
-    removeTrialFromList(trialIndex);
   }
 
   function compactTrialIndexesAfterRemoval(removedIndex) {
@@ -3185,38 +3565,29 @@ export function initTrialAllocation() {
       return;
     }
 
-    const loading = qs('#grid-loader');
-    if (loading) {
-      loading.querySelector('span').textContent = 'Removing trial...';
-      loading.classList.remove('hidden');
-      setTimeout(() => {
-        removeTrialRootFromView(root, trialIndex);
-        loading.classList.add('hidden');
-      }, 50);
-    } else {
-      removeTrialRootFromView(root, trialIndex);
-    }
+    removeTrialRootFromView(root, trialIndex);
   }
 
-  function appendRemoveButton(group, root, trialIndex) {
+  function appendRemoveButton(group, root) {
     if (qs(`[data-root="${root}"] .remove-btn`)) return;
     const rm = document.createElement('div');
     rm.className = 'remove-btn';
     rm.textContent = 'x';
-    rm.title = 'Remove trial from layout view';
-    rm.onclick = () => handleRemoveTrialRoot(root, trialIndex);
+    rm.title = 'Take the trial out of the field';
+    // the number of the trial changes when another one is removed
+    rm.onclick = () => handleRemoveTrialRoot(root, +rm.closest('.trial-group').dataset.trial);
     group.appendChild(rm);
   }
 
   function deleteSavedTrialFromLayout(root, trialIndex) {
     if (!userIsCurator) {
-      alert('Only curators can remove saved trials from a layout.');
+      notify('Only curators can remove saved trials from a layout.');
       return;
     }
 
     const layout = collectLayoutJson();
     if (!layout.farm.location_id || !layout.year) {
-      alert('Select location and year before removing a saved trial.');
+      notify('Select location and year before removing a saved trial.');
       return;
     }
     if (!window.confirm('Remove this trial from the saved layout view? This does not delete the trial from the database.')) {
@@ -3236,29 +3607,32 @@ export function initTrialAllocation() {
       },
       success: function(response) {
         if (response.success) {
+          const changed = unsavedChanges;
           removeTrialRootFromView(root, trialIndex);
-          loadExistingTrialsForContext();
-          alert('Trial removed from the saved layout view.');
+          dropTrial(trialIndex);
+          lockLayoutContext(true);
+          if (!changed) markUnchanged();
+          notify('Trial removed from the saved layout. It is still in the database.', 'success');
         } else {
-          alert(response.error || 'Could not remove trial from the saved layout view.');
+          notify(response.error || 'Could not remove trial from the saved layout view.');
         }
       },
       error: function(_, __, error) {
         console.error('Delete saved trial failed:', error);
-        alert('Could not remove trial from the saved layout view.');
+        notify('Could not remove trial from the saved layout view.');
       }
     });
   }
 
   function deleteCurrentLayoutView() {
     if (!userIsCurator) {
-      alert('Only curators can delete a saved layout view.');
+      notify('Only curators can delete a saved layout view.');
       return;
     }
 
     const layout = collectLayoutJson();
     if (!layout.farm.location_id || !layout.year) {
-      alert('Select location and year before deleting the layout view.');
+      notify('Select location and year before deleting the layout view.');
       return;
     }
     if (!window.confirm('Delete the whole saved layout view for this location, year, and season? This does not delete the trials from the database.')) {
@@ -3276,23 +3650,15 @@ export function initTrialAllocation() {
       },
       success: function(response) {
         if (response.success) {
-          clearPlacedTrials();
-          lockedTrialRoots = new Set();
-          lockedTrialForms = new Map();
-          databaseSavedTrialIndexes = new Set();
-          savedLayoutContext = null;
-          layoutContextLocked = false;
-          lockLayoutContext(false);
-          makeTrials();
-          loadExistingTrialsForContext();
-          alert('Saved layout view deleted.');
+          unsavedChanges = false;
+          window.location.assign(window.location.pathname);
         } else {
-          alert(response.error || 'Could not delete the saved layout view.');
+          notify(response.error || 'Could not delete the saved layout view.');
         }
       },
       error: function(_, __, error) {
         console.error('Delete layout failed:', error);
-        alert('Could not delete the saved layout view.');
+        notify('Could not delete the saved layout view.');
       }
     });
   }
@@ -3362,6 +3728,7 @@ export function initTrialAllocation() {
         b.dataset.plotNumber = plot.plot_number || '';
         b.dataset.originalPlotNumber = plot.original_plot_number || plot.plot_number || '';
         b.dataset.block = plot.block || 1;
+        b.dataset.rep = plot.rep || '';
         b.dataset.isControl = String(plot.is_control || 0);
         b.dataset.accessionName = plot.accession_name || '';
         if (plot.filler_accession) b.dataset.fillerAccession = plot.filler_accession;
@@ -3373,7 +3740,7 @@ export function initTrialAllocation() {
         g.appendChild(b);
       });
 
-      appendRemoveButton(g, root, tn);
+      appendRemoveButton(g, root);
       qs('#farm-grid').appendChild(g);
       if (lockLoadedTrial) {
         lockedTrialRoots.add(root);
@@ -3388,6 +3755,7 @@ export function initTrialAllocation() {
     if (!layout) return;
 
     applyingSavedLayout = true;
+    qs('#saved-layout-note').classList.add('hidden');
     try {
     savedLayoutContext = {
       year: layout.year || '',
@@ -3399,15 +3767,30 @@ export function initTrialAllocation() {
     const placedExistingProjectByTrial = new Map((layout.placed_trials || [])
       .filter(trial => trial.existing_project_id)
       .map(trial => [trial.trial_index, trial.existing_project_id]));
-    lockedTrialForms = new Map((layout.trial_forms || []).map(form => {
-      const existingProjectId = form.existing_project_id || placedExistingProjectByTrial.get(form.trial_index) || '';
-      return [form.trial_index, Object.assign({}, form, { existing_project_id: existingProjectId })];
-    }));
-    databaseSavedTrialIndexes = new Set((layout.placed_trials || []).map(trial => String(trial.trial_index)));
+    // trials in the database are locked; the others can still be edited and moved.
+    // Layouts saved before in_database existed do not tell: all their trials are locked.
+    const inDatabase = trial => !!trial.existing_project_id || (trial.in_database ?? true);
+    const savedTrials = (layout.placed_trials || []).filter(inDatabase);
+    const savedIndexes = new Set(savedTrials.map(trial => String(trial.trial_index)));
+    lockedTrialForms = new Map((layout.trial_forms || [])
+      .filter(form => savedIndexes.has(String(form.trial_index)))
+      .map(form => {
+        const existingProjectId = form.existing_project_id || placedExistingProjectByTrial.get(form.trial_index) || '';
+        return [form.trial_index, Object.assign({}, form, { existing_project_id: existingProjectId })];
+      }));
+    databaseSavedTrialIndexes = savedIndexes;
+    Object.keys(trialDesignCache).forEach(index => delete trialDesignCache[index]);
+    (layout.placed_trials || []).filter(trial => !inDatabase(trial)).forEach(trial => {
+      trialDesignCache[trial.trial_index] = {
+        design: trial.plots,
+        n_row: trial.rows_wanted,
+        n_col: trial.cols_wanted
+      };
+    });
     existingProjectTrials = new Map();
     lockLayoutContext(true);
     setInputValue('num-trials', (layout.trial_forms || []).length);
-    makeTrials();
+    clearPlacedTrials();
 
     setSelectValue('farm_dropdown', layout.farm?.location_id);
     setInputValue('layout-year', layout.year);
@@ -3421,14 +3804,8 @@ export function initTrialAllocation() {
     (layout.trial_forms || []).forEach(form => {
       if (!form.plot_width && layout.field?.plot_width) form.plot_width = layout.field.plot_width;
       if (!form.plot_length && layout.field?.plot_length) form.plot_length = layout.field.plot_length;
-      const i = form.trial_index;
-      restoreTrialFormValues(form);
-      lockTrialForm(i, true);
-      setTimeout(() => {
-        restoreTrialFormValues(form);
-        lockTrialForm(i, true);
-      }, 750);
     });
+    makeTrials(layout.trial_forms || []);
 
     manualBlock = restoreSet(layout.manual_block);
     manualAllow = restoreSet(layout.manual_allow);
@@ -3449,40 +3826,52 @@ export function initTrialAllocation() {
     setSelectValue('planting-direction', layout.planting_settings?.planting_direction);
     setInputValue('planting-notes', layout.planting_settings?.notes);
 
+    lastUnusedRows = layout.unused_rows || '';
+    lastUnusedCols = layout.unused_cols || '';
+
     drawGrid();
-    clearPlacedTrials();
-    (layout.placed_trials || []).forEach(trial => drawSavedTrial(trial, true));
-    lockPlacedTrials(true);
+    (layout.placed_trials || []).forEach(trial => drawSavedTrial(trial, inDatabase(trial)));
     lockLayoutContext(true);
-    (layout.trial_forms || []).forEach(form => lockTrialForm(form.trial_index, true));
     loadExistingTrialsForContext();
+    selectedRoot = null;
     renderVisibleCells(lastRow, lastCol);
+    lastSavedAt = layout.saved_at ? new Date(layout.saved_at) : null;
+    unsavedChanges = false;
     } finally {
       applyingSavedLayout = false;
     }
   }
 
-  function saveCurrentLayout() {
-    const layout = collectLayoutJson();
-    if (!layout.farm.location_id || !layout.year) {
-      alert('Select location and year before saving the layout.');
-      return;
-    }
-    if (!requireValidLayoutYear()) return;
+  // A layout that was not opened here is not replaced without asking
+  function confirmReplace() {
+    if (savedLayoutContext) return $.Deferred().resolve(true).promise();
+    return findSavedLayout().then(found => !found ||
+      window.confirm('Another layout is already saved for this location, year and season. Replace it with this one?'));
+  }
 
-    saveLayoutView(layout)
-      .done(function(response) {
-        if (!response.success) {
-          alert(response.error || 'Could not save layout.');
-          return;
-        }
-        markLayoutViewSaved(layout);
-        alert('Layout saved.');
+  function saveCurrentLayout() {
+    if (!layoutIsDefined()) return;
+    const buttons = qsa('[data-save-layout]');
+    buttons.forEach(button => { button.disabled = true; });
+
+    confirmReplace()
+      .then(confirmed => {
+        if (!confirmed) return null;
+        const layout = collectLayoutJson();
+        return saveLayoutView(layout).then(response => {
+          if (!response.success) {
+            notify(response.error || 'Could not save layout.', 'error');
+            return;
+          }
+          markLayoutViewSaved(layout);
+          notify('Layout saved.', 'success');
+        });
       })
-      .fail(function(_, __, error) {
+      .fail((xhr, status, error) => {
         console.error('Save layout failed:', error);
-        alert('Could not save layout.');
-      });
+        notify('Could not save layout.', 'error');
+      })
+      .always(() => buttons.forEach(button => { button.disabled = false; }));
   }
 
   function saveLayoutView(layout) {
@@ -3501,15 +3890,35 @@ export function initTrialAllocation() {
       farm: Object.assign({}, layout.farm || {}),
       breeding_program: Object.assign({}, layout.breeding_program || {})
     };
+    qs('#saved-layout-note').classList.add('hidden');
+    // saving also stores the coordinates of the existing trials
+    lockPlacedTrials(true, layout.placed_trials.filter(trial => trial.in_database).map(trial => trial.root));
     lockLayoutContext(true);
-    lockPlacedTrials(true);
+    lastSavedAt = new Date(layout.saved_at);
+    showLayoutInUrl();
+    markUnchanged();
+    loadSavedLayouts();
+    loadExistingTrialsForContext();
   }
 
-  function restoreSaveTrialsButton(saveButton) {
-    if (saveButton) {
-      saveButton.disabled = false;
-      saveButton.textContent = 'Save Layout Trials in Database';
-      saveButton.classList.remove('opacity-70', 'cursor-wait');
+  function showLayoutInUrl() {
+    const query = new URLSearchParams({
+      location_id: savedLayoutContext.farm.location_id,
+      year: savedLayoutContext.year,
+      season: savedLayoutContext.season
+    });
+    window.history.replaceState(null, '', `${window.location.pathname}?${query}`);
+  }
+
+  function setSavingTrials(saving) {
+    const button = qs('#save-trials-db-btn');
+    button.disabled = saving;
+    if (saving) {
+      button.dataset.saving = '1';
+      button.querySelector('.ta-label').textContent = 'Creating trials...';
+    } else {
+      delete button.dataset.saving;
+      refreshWorkspace();
     }
   }
 
@@ -3522,53 +3931,44 @@ export function initTrialAllocation() {
     return 'Trials saved in the database.';
   }
 
-  function finishTrialsDatabaseSave(layout, newTrialLayout, response, saveButton) {
-    lockLayoutContext(true);
-    const savedIndexes = new Set((newTrialLayout.placed_trials || []).map(trial => String(trial.trial_index)));
+  function finishTrialsDatabaseSave(layout, newTrialLayout, response) {
+    const savedIndexes = new Set(newTrialLayout.placed_trials.map(trial => String(trial.trial_index)));
     savedIndexes.forEach(index => databaseSavedTrialIndexes.add(index));
-    const savedRoots = (layout.placed_trials || [])
-      .filter(trial => savedIndexes.has(String(trial.trial_index)))
-      .map(trial => trial.root);
-    lockPlacedTrials(true, savedRoots);
+    layout.placed_trials.forEach(trial => {
+      if (savedIndexes.has(String(trial.trial_index))) trial.in_database = true;
+    });
+    lockPlacedTrials(true, layout.placed_trials.filter(trial => trial.in_database).map(trial => trial.root));
 
     const message = trialSaveSuccessMessage(response);
-    if (saveButton) saveButton.textContent = 'Saving Layout...';
-
     saveLayoutView(layout)
-      .done(function(layoutResponse) {
+      .done(layoutResponse => {
         if (layoutResponse.success) {
           markLayoutViewSaved(layout);
-          alert(`${message}\n\nLayout view saved.`);
+          notify(`${message}\n\nLayout saved.`, 'success');
         } else {
-          alert(`${message}\n\nCould not save layout view: ${layoutResponse.error || 'Unknown error'}`);
+          markChanged();
+          notify(`${message}\n\nThe trials were created, but the layout was not saved: ${layoutResponse.error || 'unknown error'}. Click Save layout.`, 'error');
         }
       })
-      .fail(function(xhr, __, error) {
+      .fail((xhr, status, error) => {
         console.error('Save layout after trial database save failed:', error, xhr?.responseText);
-        alert(`${message}\n\nCould not save layout view.`);
+        markChanged();
+        notify(`${message}\n\nThe trials were created, but the layout was not saved. Click Save layout.`, 'error');
       })
-      .always(function() {
-        restoreSaveTrialsButton(saveButton);
-      });
+      .always(() => setSavingTrials(false));
   }
 
   function saveTrialsInDatabase() {
+    if (!layoutIsDefined()) return;
     const layout = collectLayoutJson();
     const newTrialLayout = filterLayoutToUnsavedDatabaseTrials(layout);
-    const saveButton = qs('#save-trials-db-btn');
-
-    if (!layout.farm.location_id || !layout.year) {
-      alert('Select location and year before saving the trials.');
-      return;
-    }
-    if (!requireValidLayoutYear()) return;
-    const hasNewTrialToCreate = (newTrialLayout.placed_trials || []).some(trial => !trial.existing_project_id);
-    if (hasNewTrialToCreate && !layout.breeding_program.program_id) {
-      alert('Select a breeding program before saving the trials.');
+    const newTrials = newTrialLayout.placed_trials.filter(trial => !trial.existing_project_id);
+    if (newTrials.length && !layout.breeding_program.program_id) {
+      notify('Select a breeding program in the Layout step before creating the trials.');
       return;
     }
     if (!newTrialLayout.placed_trials.length) {
-      alert('There are no new trials or existing-trial coordinate updates to save in the database.');
+      notify('There are no new trials or existing-trial coordinate updates to save in the database.');
       return;
     }
     const placedTrialIndexes = new Set(newTrialLayout.placed_trials.map(trial => String(trial.trial_index)));
@@ -3578,98 +3978,129 @@ export function initTrialAllocation() {
       .filter(form => !placedTrialIndexes.has(String(form.trial_index)));
     if (missingTrials.length) {
       const names = missingTrials.map(form => sanitizeTrialName(form.name) || `Trial ${form.trial_index}`).join(', ');
-      alert(`These trials are not placed in the grid yet: ${names}. Place all trials before saving them in the database.`);
+      notify(`These trials are not placed in the field yet: ${names}. Place or remove them before creating the trials.`);
       return;
     }
-    if (!window.confirm('Save new trial(s) and update coordinates for placed existing trial(s) in the database?')) {
-      return;
-    }
+    const names = newTrials.map(trial => trialDisplayName(layout, trial.trial_index));
+    const question = names.length
+      ? `Create ${names.length === 1 ? 'this trial' : 'these trials'} in the database?\n\n${names.join('\n')}\n\nTheir position in the field cannot be changed here afterwards. The coordinates of placed existing trials are updated too.`
+      : 'Update the coordinates of the placed existing trials in the database?';
+    if (!window.confirm(question)) return;
 
-    if (saveButton) {
-      saveButton.disabled = true;
-      saveButton.textContent = 'Saving Trials...';
-      saveButton.classList.add('opacity-70', 'cursor-wait');
-    }
-
-    $.ajax({
-      url: '/ajax/trialallocation/save_trials_database',
-      method: 'POST',
-      dataType: 'json',
-      data: { layout: JSON.stringify(newTrialLayout) },
-      success: function(response) {
-        if (response.success) {
-          finishTrialsDatabaseSave(layout, newTrialLayout, response, saveButton);
-        } else {
-          alert(response.error || 'Could not save trials in the database.');
-          restoreSaveTrialsButton(saveButton);
+    setSavingTrials(true);
+    confirmReplace()
+      .then(confirmed => {
+        if (!confirmed) {
+          setSavingTrials(false);
+          return null;
         }
-      },
-      error: function(xhr, __, error) {
+        return $.ajax({
+          url: '/ajax/trialallocation/save_trials_database',
+          method: 'POST',
+          dataType: 'json',
+          data: { layout: JSON.stringify(newTrialLayout) }
+        }).then(response => {
+          if (response.success) {
+            finishTrialsDatabaseSave(layout, newTrialLayout, response);
+          } else {
+            // messages of the upload parser are HTML
+            notify($('<div>').html(response.error || 'Could not save trials in the database.').text(), 'error');
+            setSavingTrials(false);
+          }
+        });
+      })
+      .fail((xhr, status, error) => {
         console.error('Save trials failed:', error, xhr?.responseText);
-        alert('Could not save trials in the database.');
-        restoreSaveTrialsButton(saveButton);
-      }
-    });
+        notify('Could not save trials in the database.', 'error');
+        setSavingTrials(false);
+      });
   }
 
-  function loadExistingLayoutForSelection() {
-    if (applyingSavedLayout) return;
-
-    const locationId = qs('#farm_dropdown')?.value;
-    const year = qs('#layout-year')?.value;
-    const season = qs('#layout-season')?.value;
-
-    if (!locationId || !year) return;
-    if (!isValidLayoutYear(year)) return;
-
-    $.ajax({
+  // The saved layout of a location, year and season (default: the selected ones), or null
+  function findSavedLayout(layoutKey = null) {
+    const { locationId, year, season } = currentLayoutContext();
+    return $.ajax({
       url: '/ajax/trialallocation/get_layout',
       method: 'GET',
       dataType: 'json',
-      data: { location_id: locationId, year, season },
-      success: function(response) {
-        if (!response.success) {
-          console.warn(response.error || 'Could not load saved layout.');
-          return;
-        }
-        if (!response.found) {
-          savedLayoutContext = null;
-          return;
-        }
-
-        const hasCurrentLayout = qsa('.trial-group').length > 0;
-        if (hasCurrentLayout && !window.confirm('A layout is already saved for this location, year, and season. Load it and replace the current grid view?')) {
-          return;
-        }
-        applySavedLayout(response.layout);
-      },
-      error: function(_, __, error) {
-        console.error('Load layout failed:', error);
+      data: layoutKey || { location_id: locationId, year, season }
+    }).then(response => {
+      if (!response.success) {
+        notify(response.error || 'Could not load the saved layout.', 'error');
+        return $.Deferred().reject();
       }
+      return response.found ? response.layout : null;
     });
   }
 
+  function openSavedLayout({ location_id, year, season }) {
+    if (unsavedChanges && !window.confirm('Open the saved layout? The changes you have not saved will be lost.')) return;
+    metadataReady
+      .then(() => findSavedLayout({ location_id, year, season: season || '' }))
+      .then(layout => {
+        if (!layout) {
+          notify('No layout is saved for this location, year and season.');
+          return;
+        }
+        applySavedLayout(layout);
+        startChosen = true;
+        showStartPanel('new');
+        showLayoutInUrl();
+        showStep(2);
+        window.scrollTo(0, 0);
+      })
+      .fail(() => notify('Could not open the saved layout.', 'error'));
+  }
+
+  // Tells that a layout exists for the selected location, year and season; the user decides to open it
+  function checkSavedLayout() {
+    if (applyingSavedLayout || savedLayoutContext) return;
+    const note = qs('#saved-layout-note');
+    note.classList.add('hidden');
+    const { locationId, year, season } = currentLayoutContext();
+    if (!locationId || !isValidLayoutYear(year)) return;
+    findSavedLayout().then(found => {
+      const now = currentLayoutContext();
+      const same = now.locationId === locationId && now.year === year && now.season === season;
+      if (same && !savedLayoutContext) note.classList.toggle('hidden', !found);
+    });
+  }
 
   window.onload = ()=>{
-    loadBreedingProgramDropdown();
-    loadGlobalFarmDropdown();
-    loadSeasonDropdown();
-    loadTrialTypes();
-    loadTrialDesigns();
+    initSteps();
+    // the dropdowns are inside labels: without this a click moves the focus to the hidden select
+    qs('#trial-allocation-page').addEventListener('click', e => {
+      if (e.target.closest('.select2-container')) e.preventDefault();
+    });
+    $(document).on('select2:open', e => {
+      const search = $(e.target).data('select2')?.dropdown.$search?.[0];
+      search?.setAttribute('placeholder', 'Type to search');
+      // select2 does not manage it with jQuery 3.6; wait for the click to finish
+      setTimeout(() => search?.focus(), 0);
+    });
+    metadataReady = $.when(
+      loadBreedingProgramDropdown(),
+      loadGlobalFarmDropdown(),
+      loadSeasonDropdown(),
+      loadTrialTypes(),
+      loadTrialDesigns()
+    );
+    initSavedLayouts();
     initDownloadTools();
-    initAccessionAutocomplete('#border-accession', 'Search border accession');
+    initAccessionAutocomplete('#border-accession', 'Search border accession', $('.ta-tools'));
     initAccessionAutocomplete('#filler-accession', 'Search filler accession');
     loadExistingTrialsForContext();
     makeTrials();
     drawGrid();
-    qs('#farm-rows').addEventListener('change',drawGrid);
-    qs('#farm-cols').addEventListener('change',drawGrid);
     qs('#edit-toggle').addEventListener('change',()=>{
       if(qs('#edit-toggle').checked) {
         qs('#border-toggle').checked=false;
         if (qs('#filler-toggle')) qs('#filler-toggle').checked=false;
       }
     });
+    ['edit-toggle', 'border-toggle'].forEach(id => qs(`#${id}`).addEventListener('change', () => {
+      setTimeout(() => qs('#border-accession-label').classList.toggle('hidden', !qs('#border-toggle').checked), 0);
+    }));
     qs('#border-toggle').addEventListener('change',()=>{
       if(qs('#border-toggle').checked) {
         qs('#edit-toggle').checked=false;
@@ -3699,7 +4130,7 @@ export function initTrialAllocation() {
       });
 
       if (conflict) {
-        alert("It is not possible to turn entire row or column unutilized because there is a trial or border already placed.");
+        notify("It is not possible to turn entire row or column unutilized because there is a trial or border already placed.");
         e.target.value = lastUnusedRows;
         return;
       }
@@ -3724,7 +4155,7 @@ export function initTrialAllocation() {
       });
 
       if (conflict) {
-        alert("It is not possible to turn entire row or column unutilized because there is a trial or border already placed.");
+        notify("It is not possible to turn entire row or column unutilized because there is a trial or border already placed.");
         e.target.value = lastUnusedCols;
         return;
       }
@@ -3736,19 +4167,52 @@ export function initTrialAllocation() {
 
 
     qs('#add-trial-btn')?.addEventListener('click', addTrialFromButton);
-    qs('#num-trials')?.addEventListener('change',makeTrials);
-    qs('#add-existing-trial-btn')?.addEventListener('click', addExistingTrialToPalette);
-    qs('#delete-layout-btn')?.addEventListener('click', deleteCurrentLayoutView);
-    qs('#save-layout-btn')?.addEventListener('click', saveCurrentLayout);
-    qs('#save-trials-db-btn')?.addEventListener('click', saveTrialsInDatabase);
-    qs('#generate-layout-graphics-btn')?.addEventListener('click', generateLayoutGraphics);
-    qs('#layout-year')?.addEventListener('change', () => {
-      loadExistingLayoutForSelection();
+    qs('#open-existing-btn').addEventListener('click', () => openDrawer('Include an existing trial'));
+    qs('#add-existing-trial-btn').addEventListener('click', addExistingTrialToPalette);
+    qs('#ta-drawer-close').addEventListener('click', closeDrawer);
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !qs('.select2-container--open') && !qs('.modal.in')) closeDrawer();
+    });
+    qs('#delete-layout-btn').addEventListener('click', deleteCurrentLayoutView);
+    qsa('[data-save-layout]').forEach(button => button.addEventListener('click', saveCurrentLayout));
+    qs('#save-trials-db-btn').addEventListener('click', saveTrialsInDatabase);
+    qsa('[data-start]').forEach(button => button.addEventListener('click', () => {
+      startChosen = true;
+      showStartPanel(button.dataset.start);
+    }));
+    qs('#open-found-layout-btn').addEventListener('click', () => {
+      const { locationId, year, season } = currentLayoutContext();
+      openSavedLayout({ location_id: locationId, year, season });
+    });
+    ['export-full-jpg-btn', 'export-jpg-btn'].forEach(id => {
+      qs(`#${id}`).addEventListener('click', e => e.preventDefault());
+    });
+    qs('#layout-year').addEventListener('change', () => {
+      checkSavedLayout();
       loadExistingTrialsForContext();
     });
-    qs('#layout-season')?.addEventListener('change', loadExistingLayoutForSelection);
+    qs('#layout-season').addEventListener('change', checkSavedLayout);
+
+    // what the user types or selects is a change to save, except the controls of the view
+    const isView = target => ['zoom-slider', 'edit-toggle', 'border-toggle', 'border-accession', 'existing-trial-select'].includes(target.id) || target.id.startsWith('saved-layout-');
+    ['input', 'change'].forEach(type => qs('#trial-allocation-page').addEventListener(type, e => {
+      if (e.isTrusted && !isView(e.target) && !e.target.classList.contains('select2-search__field')) markChanged();
+      else refreshWorkspace();
+    }));
+    $('#trial-allocation-page').on('select2:select select2:clear', e => {
+      if (!isView(e.target)) markChanged();
+    });
+    window.addEventListener('beforeunload', e => {
+      if (unsavedChanges && (+qs('#num-trials').value || savedLayoutContext)) e.preventDefault();
+    });
+
+    const query = new URLSearchParams(window.location.search);
+    if (query.get('location_id') && query.get('year')) {
+      openSavedLayout({ location_id: query.get('location_id'), year: query.get('year'), season: query.get('season') || '' });
+    }
+    $('#breeding_program_dropdown').on('change', loadPlotNameTemplates);
     $('#farm_dropdown').on('change', () => {
-      loadExistingLayoutForSelection();
+      checkSavedLayout();
       loadExistingTrialsForContext();
     });
   };

@@ -25,6 +25,7 @@ use CXGN::TrialStatus;
 use CXGN::Calendar;
 use CXGN::List;
 use List::MoreUtils qw(any);
+use List::Util qw(min max);
 
 
 BEGIN { extends 'Catalyst::Controller::REST' };
@@ -171,7 +172,7 @@ sub generate_design :Path('/ajax/trialallocation/generate_design') :Args(0) {
     my $n_trt = scalar(@$treatment_names);
     my $n_ctl = scalar(@$control_names);
 
-    # Send paramenter to a temp file
+    # Send parameter to a temp file
     $c->tempfiles_subdir("trial_allocation");
 
     # Create base temp file (no extension yet)
@@ -203,7 +204,7 @@ sub generate_design :Path('/ajax/trialallocation/generate_design') :Args(0) {
     print $F "cols_per_block <- " . $cols_per_block . "\n";
     print $F "cols_in_field <- " . $cols_in_field . "\n";
     print $F "n_blocks <- nBlocks <- " . $blocks . "\n";
-    print $F "serie <- " . ($trial->{serie} // 1) . "\n";  # optional
+    print $F "serie <- " . ($trial->{serie} // 1) . "\n";  # optional # codespell:ignore serie
     print $F "plot_type <- layout <- \"$layout_type\"\n";  # optional
     print $F "engine <- \"$engine\"\n";  # optional
     close($F);
@@ -1095,6 +1096,142 @@ sub get_layout :Path('/ajax/trialallocation/get_layout') Args(0) {
     };
 }
 
+# One page of the saved layouts, newest first, with the outline of each trial for a small map of the field.
+# Params: page, page_size, search (all words must be found), location_id, year, season
+sub list_layouts :Path('/ajax/trialallocation/list_layouts') Args(0) {
+    my ($self, $c) = @_;
+
+    if (!$c->user()) {
+        $c->stash->{rest} = { success => 0, error => 'You must be logged in to list the saved layouts.' };
+        return;
+    }
+
+    my $schema = $c->dbic_schema('Bio::Chado::Schema');
+    my $type_id = eval { $self->_multi_trial_layout_type_id($c) };
+    if ($@) {
+        $c->stash->{rest} = { success => 0, error => "$@" };
+        return;
+    }
+
+    my %filter = map { $_ => _clean_optional_value(scalar $c->req->param($_)) } qw(location_id year season);
+    my @words = split ' ', lc(_clean_optional_value(scalar $c->req->param('search')));
+    my $page = _positive_integer(scalar $c->req->param('page'), 1);
+    my $page_size = min(_positive_integer(scalar $c->req->param('page_size'), 24), 100);
+
+    my @props = $schema->resultset('NaturalDiversity::NdGeolocationprop')->search(
+        { 'me.type_id' => $type_id },
+        {
+            join => 'nd_geolocation',
+            select => [ 'me.nd_geolocationprop_id', 'me.nd_geolocation_id', 'nd_geolocation.description' ],
+            as => [ 'prop_id', 'location_id', 'location_name' ],
+            order_by => 'nd_geolocation.description'
+        }
+    );
+    my @locations = map { { location_id => $_->get_column('location_id'), name => $_->get_column('location_name') } } @props;
+
+    my (@found, %years, %seasons);
+    foreach my $location_prop (@props) {
+        my $location_id = $location_prop->get_column('location_id');
+        next if $filter{location_id} ne '' && $filter{location_id} ne $location_id;
+
+        # one location at a time: the layouts have all their plots
+        my $prop = $schema->resultset('NaturalDiversity::NdGeolocationprop')->find($location_prop->get_column('prop_id'));
+        my $stored = eval { decode_json($prop->value() || '{}') };
+        next unless $stored && ref($stored) eq 'HASH';
+
+        foreach my $layout (@{$stored->{layouts} || []}) {
+            my $year = $layout->{year} // '';
+            my $season = $layout->{season} // '';
+            $years{$year} = 1 if $year ne '';
+            $seasons{$season} = 1 if $season ne '';
+            next if $filter{year} ne '' && $filter{year} ne $year;
+            next if $filter{season} ne '' && $filter{season} ne $season;
+
+            my $summary = {
+                location_id => $location_id,
+                location_name => $location_prop->get_column('location_name'),
+                year => $year,
+                season => $season,
+                breeding_program => $layout->{breeding_program}->{name} // '',
+                saved_at => $layout->{saved_at} // '',
+                rows => ($layout->{field}->{rows} || 0) + 0,
+                cols => ($layout->{field}->{cols} || 0) + 0,
+                trials => _layout_trial_summaries($layout)
+            };
+            my $text = lc(join(' ', @$summary{qw(location_name year season breeding_program)}, map { $_->{name} } @{$summary->{trials}}));
+            next if any { index($text, $_) < 0 } @words;
+            push @found, $summary;
+        }
+    }
+
+    @found = sort {
+        $b->{saved_at} cmp $a->{saved_at}
+            || $a->{location_name} cmp $b->{location_name}
+            || $b->{year} cmp $a->{year}
+            || $a->{season} cmp $b->{season}
+    } @found;
+    my $total = scalar @found;
+    my $pages = max(1, int(($total + $page_size - 1) / $page_size));
+    $page = min($page, $pages);
+    my $first = ($page - 1) * $page_size;
+    my @shown = @found[ $first .. min($first + $page_size, $total) - 1 ];
+
+    $c->stash->{rest} = {
+        success => 1,
+        layouts => \@shown,
+        total => $total,
+        page => $page,
+        pages => $pages,
+        page_size => $page_size,
+        filters => {
+            locations => \@locations,
+            years => [ reverse sort keys %years ],
+            seasons => [ sort keys %seasons ]
+        }
+    };
+}
+
+sub _positive_integer {
+    my ($value, $default) = @_;
+    return defined $value && $value =~ /^[1-9]\d{0,8}$/ ? $value + 0 : $default;
+}
+
+sub _layout_trial_summaries {
+    my $layout = shift;
+
+    my %forms = map { ($_->{trial_index} // '') => $_ } @{$layout->{trial_forms} || []};
+    return [ map { {
+        name => $forms{ $_->{trial_index} // '' }->{name} || '',
+        plot_count => scalar @{$_->{plots} || []},
+        in_database => _placed_trial_in_database($_) ? 1 : 0,
+        segments => _plot_segments($_->{plots})
+    } } @{$layout->{placed_trials} || []} ];
+}
+
+# Layouts saved before the in_database flag existed do not tell: their trials count as created
+sub _placed_trial_in_database {
+    my $placed_trial = shift;
+    return 1 if _clean_optional_value($placed_trial->{existing_project_id}) ne '';
+    return defined $placed_trial->{in_database} ? $placed_trial->{in_database} : 1;
+}
+
+# Runs of adjacent plots in a row: [ row, first column, number of plots ]
+sub _plot_segments {
+    my $plots = shift || [];
+
+    my @segments;
+    foreach my $plot (sort { $a->{row} <=> $b->{row} || $a->{col} <=> $b->{col} } grep { $_->{row} && $_->{col} } @$plots) {
+        my $last = $segments[-1];
+        if ($last && $last->[0] == $plot->{row} && $last->[1] + $last->[2] == $plot->{col}) {
+            $last->[2]++;
+        }
+        else {
+            push @segments, [ $plot->{row} + 0, $plot->{col} + 0, 1 ];
+        }
+    }
+    return \@segments;
+}
+
 sub delete_layout :Path('/ajax/trialallocation/delete_layout') Args(0) {
     my ($self, $c) = @_;
 
@@ -1276,6 +1413,41 @@ sub _plot_name_from_trial_and_number {
     return $plot_name;
 }
 
+# Plot name templates of a breeding program: { format name => [ name attributes ] }
+sub _plot_name_templates {
+    my ($schema, $program_id) = @_;
+
+    my $projects = CXGN::BreedersToolbox::Projects->new({ schema => $schema });
+    my %templates;
+    foreach my $entry (@{$projects->get_autogenerated_name_metadata_by_breeding_program($program_id, 'plot')}) {
+        $templates{$_} = $entry->{$_}->{name_attributes} || [] foreach keys %$entry;
+    }
+    return \%templates;
+}
+
+# Dies unless every attribute used by the template has a value for this plot, as
+# a missing one would leave a hole in the name (the parser joins empty strings).
+sub _check_plot_name_template_values {
+    my ($trial_name, $template_name, $name_attributes, $row) = @_;
+
+    my %column = (
+        breedingProgram => 'breeding_program',
+        trialName => 'trial_name',
+        accessionName => 'accession_name',
+        plotNumber => 'plot_number',
+        blockNumber => 'block_number',
+        repNumber => 'rep_number',
+        rowNumber => 'row_number',
+        colNumber => 'col_number'
+    );
+    foreach my $attribute (grep { !ref $_ } @$name_attributes) {
+        my $value = $column{$attribute} ? $row->{$column{$attribute}} : '';
+        next if defined $value && $value ne '';
+        die "Trial $trial_name: plot name template $template_name uses $attribute, which is not available for plot $row->{plot_number}. Generate the design again or choose another template.\n";
+    }
+    return;
+}
+
 sub _layout_to_multiple_trial_rows {
     my ($layout, $schema) = @_;
 
@@ -1302,6 +1474,7 @@ sub _layout_to_multiple_trial_rows {
     die "Breeding program $program_id was not found.\n" unless $program;
 
     my %forms_by_index = map { $_->{trial_index} => $_ } @{$layout->{trial_forms} || []};
+    my $plot_name_templates;
     my @rows;
 
     foreach my $placed_trial (sort { ($a->{trial_index} || 0) <=> ($b->{trial_index} || 0) } @{$layout->{placed_trials} || []}) {
@@ -1313,6 +1486,15 @@ sub _layout_to_multiple_trial_rows {
         die "Trial " . ($trial_index + 1) . " is missing a trial name.\n" unless $trial_name;
         die "Trial $trial_name is missing a valid design type.\n" unless $design_type;
 
+        my $template_name = _clean_optional_value($form->{plot_name_template});
+        my $name_attributes;
+        if ($template_name ne '') {
+            $plot_name_templates ||= _plot_name_templates($schema, $program_id);
+            $name_attributes = $plot_name_templates->{$template_name};
+            die "Trial $trial_name: plot name template $template_name does not belong to breeding program " . $program->name . ".\n"
+                unless $name_attributes;
+        }
+
         foreach my $plot (sort { ($a->{design_index} || 0) <=> ($b->{design_index} || 0) } @{$placed_trial->{plots} || []}) {
             my $plot_number = _clean_optional_value($plot->{plot_number}) || _clean_optional_value($plot->{original_plot_number});
             my $accession_name = _clean_optional_value($plot->{filler_accession}) || _clean_optional_value($plot->{accession_name});
@@ -1321,7 +1503,7 @@ sub _layout_to_multiple_trial_rows {
             die "Trial $trial_name has a plot without a plot number.\n" unless $plot_number;
             die "Trial $trial_name plot $plot_number has no accession name.\n" unless $accession_name;
 
-            push @rows, {
+            my $row = {
                 trial_name => $trial_name,
                 breeding_program => $program->name,
                 location => $location->description,
@@ -1331,7 +1513,7 @@ sub _layout_to_multiple_trial_rows {
                 accession_name => $accession_name,
                 plot_number => $plot_number,
                 block_number => $block_number,
-                plot_name => _plot_name_from_trial_and_number($trial_name, $plot_number),
+                plot_name => $name_attributes ? '' : _plot_name_from_trial_and_number($trial_name, $plot_number),
                 trial_type => _clean_optional_value($form->{type}),
                 trial_stock_type => 'accession',
                 plot_width => _clean_optional_value($form->{plot_width}) || _clean_optional_value($field->{plot_width}),
@@ -1340,6 +1522,13 @@ sub _layout_to_multiple_trial_rows {
                 row_number => _clean_optional_value($plot->{row}),
                 col_number => _clean_optional_value($plot->{col})
             };
+            if ($name_attributes) {
+                # The upload parser builds the plot names from the template
+                $row->{plot_name_template} = $template_name;
+                $row->{rep_number} = _clean_optional_value($plot->{rep});
+                _check_plot_name_template_values($trial_name, $template_name, $name_attributes, $row);
+            }
+            push @rows, $row;
         }
     }
 
@@ -1351,7 +1540,7 @@ sub _layout_to_multiple_trial_rows {
 sub _write_multiple_trial_upload_file {
     my ($self, $c, $rows) = @_;
 
-    my @columns = qw|trial_name breeding_program location year design_type description accession_name plot_number block_number plot_name trial_type trial_stock_type plot_width plot_length is_a_control row_number col_number|;
+    my @columns = qw|trial_name breeding_program location year design_type description accession_name plot_number block_number plot_name trial_type trial_stock_type plot_width plot_length is_a_control row_number col_number rep_number plot_name_template|;
 
     $c->tempfiles_subdir("trial_allocation");
     my ($fh, $tempfile) = $c->tempfile(TEMPLATE => "trial_allocation/multi_trial_XXXXX");
@@ -1452,6 +1641,7 @@ sub save_trials_database :Path('/ajax/trialallocation/save_trials_database') Arg
                 );
 
                 $trial_info_hash{trial_type} = $trial_design->{trial_type} if $trial_design->{trial_type};
+                $trial_info_hash{plot_name_template} = $trial_design->{plot_name_template} if $trial_design->{plot_name_template};
                 $trial_info_hash{plot_width} = $trial_design->{plot_width} if $trial_design->{plot_width};
                 $trial_info_hash{plot_length} = $trial_design->{plot_length} if $trial_design->{plot_length};
                 $trial_info_hash{field_size} = $trial_design->{field_size} if $trial_design->{field_size};

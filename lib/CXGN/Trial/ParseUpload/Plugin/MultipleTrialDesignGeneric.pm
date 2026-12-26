@@ -151,7 +151,8 @@ sub _validate_with_plugin {
         my %available_template_lookup;
         foreach my $entry (@$available_templates) {
             foreach my $fmt (keys %$entry) {
-                $available_template_lookup{$fmt} = $entry;
+                # an entry holds all the templates of the program: keep only this one
+                $available_template_lookup{$fmt} = { $fmt => $entry->{$fmt} };
             }
         }
 
