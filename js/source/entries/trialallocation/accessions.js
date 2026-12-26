@@ -41,18 +41,17 @@ export function createAccessionTools({ qs }) {
   function chooseFillerAccession(currentValue = '') {
     return new Promise(resolve => {
       const overlay = document.createElement('div');
-      overlay.className = 'fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center';
-      overlay.style.zIndex = 10050;
+      overlay.className = 'ta-overlay';
       overlay.innerHTML = `
-        <div class="bg-white rounded shadow-lg p-4 w-full max-w-md">
-          <h3 class="text-lg font-semibold mb-3">Select filler accession</h3>
-          <select id="plot-filler-accession-dialog" class="w-full border rounded px-2 py-1">
+        <div class="ta-dialog">
+          <h3>Select filler accession</h3>
+          <select id="plot-filler-accession-dialog">
             <option value=""></option>
           </select>
-          <div class="mt-4 flex justify-end gap-2">
-            <button type="button" id="plot-filler-clear" class="px-3 py-1 border rounded">Clear</button>
-            <button type="button" id="plot-filler-cancel" class="px-3 py-1 border rounded">Cancel</button>
-            <button type="button" id="plot-filler-apply" class="px-3 py-1 bg-blue-600 text-white rounded">Apply</button>
+          <div class="ta-dialog-buttons">
+            <button type="button" id="plot-filler-clear" class="btn btn-default">Clear</button>
+            <button type="button" id="plot-filler-cancel" class="btn btn-default">Cancel</button>
+            <button type="button" id="plot-filler-apply" class="btn btn-primary">Apply</button>
           </div>
         </div>
       `;
@@ -60,7 +59,7 @@ export function createAccessionTools({ qs }) {
 
       const select = qs('#plot-filler-accession-dialog');
       setAccessionSelectValue(select, currentValue);
-      initAccessionAutocomplete('#plot-filler-accession-dialog', 'Search accession', $(overlay).find('.bg-white'), '100%');
+      initAccessionAutocomplete('#plot-filler-accession-dialog', 'Search accession', $(overlay).find('.ta-dialog'), '100%');
 
       const close = value => {
         if (window.jQuery && $('#plot-filler-accession-dialog').data('select2')) {

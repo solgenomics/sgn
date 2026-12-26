@@ -1,4 +1,4 @@
-export function createDownloadTools({ qs, key, sanitizeTrialName, collectLayoutJson, createFullGridExportElement }) {
+export function createDownloadTools({ qs, key, notify, sanitizeTrialName, collectLayoutJson, createFullGridExportElement, plotNameFor }) {
   function xmlEscape(value) {
     return String(value ?? '')
       .replace(/&/g, '&amp;')
@@ -44,7 +44,7 @@ export function createDownloadTools({ qs, key, sanitizeTrialName, collectLayoutJ
 
   function downloadExcelWorkbook(filename, sheets) {
     if (!window.JSZip) {
-      alert('The XLSX export library is not available on this page.');
+      notify('The XLSX export library is not available on this page.');
       return;
     }
 
@@ -208,7 +208,7 @@ ${worksheetEntries.map(sheet => `  <Relationship Id="rId${sheet.id}" Type="http:
           plot_type: plot.filler_accession ? 'filler' : (String(plot.is_control) === '1' ? 'check' : 'test'),
           trial_name: trialName,
           plot_number: plot.plot_number || plot.original_plot_number || '',
-          plot_name: `${trialName}_PLOT_${plot.plot_number || plot.original_plot_number || ''}`,
+          plot_name: plotNameFor(Object.assign({ trial_index: trial.trial_index, existing_project_id: trial.existing_project_id }, form), plot),
           accession_name: plot.filler_accession || plot.accession_name || '',
           block_number: plot.block || '',
           is_check: plot.filler_accession ? 0 : (String(plot.is_control) === '1' ? 1 : 0),
@@ -235,7 +235,7 @@ ${worksheetEntries.map(sheet => `  <Relationship Id="rId${sheet.id}" Type="http:
     const rows = collectPlantingMapRows(layout, settings);
 
     if (!rows.length) {
-      alert('Place trials, borders, or fillers before downloading the planting map.');
+      notify('Place trials, borders, or fillers before downloading the planting map.');
       return;
     }
 
@@ -297,7 +297,7 @@ ${worksheetEntries.map(sheet => `  <Relationship Id="rId${sheet.id}" Type="http:
     qs("#export-full-jpg-btn")?.addEventListener("click", function () {
       const exportGrid = createFullGridExportElement();
       if (!exportGrid) {
-        alert("Set the field rows and columns before exporting the full grid.");
+        notify("Set the field rows and columns before exporting the full grid.");
         return;
       }
 
@@ -316,7 +316,7 @@ ${worksheetEntries.map(sheet => `  <Relationship Id="rId${sheet.id}" Type="http:
         link.click();
       }).catch(error => {
         console.error("Full grid export failed:", error);
-        alert("Could not export the full field grid.");
+        notify("Could not export the full field grid.");
       }).finally(() => {
         exportGrid.remove();
       });
