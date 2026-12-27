@@ -176,7 +176,7 @@ sub verify_session {
             if ( $user_must_be_type ne $user_type )
             {            #if they are not the required type, send them away
 
-                return;;
+                return;
             }
         }
     }
@@ -268,7 +268,14 @@ sub query_from_cookie {
     #if TWO rows are found with the SAME cookie_string, scream!
     if ( scalar(@result) && $sth->fetchrow_array() ) {
         die
-"Duplicate cookie_string entries found for cookie string '$cookie_string'";
+    "Duplicate cookie_string entries found for cookie string '$cookie_string'";
+    }
+
+    # A token past the idle timeout is not a session. The row carries an
+    # "expired" flag (the 4th column); most callers read only the person id
+    # and never test it, so an expired token must not resolve to a user here.
+    if ( $result[3] ) {
+        return;
     }
 
 #Return info, or just the person_id, depending on array/scalar context of function
@@ -447,6 +454,32 @@ sub update_timestamp {
 sub get_login_cookie {
     my $self = shift;
     return CXGN::Cookie::get_cookie($LOGIN_COOKIE_NAME);
+}
+
+=head2 local_redirect_path
+
+ Usage:        my $path = CXGN::Login->local_redirect_path($goto_url);
+ Desc:         returns $goto_url when it is a path on this site ("/..."),
+               otherwise "/". Absolute URLs, scheme-relative "//host" and
+               "/\host" forms, other schemes such as "javascript:" and
+               values with control characters all give "/". Used for the
+               goto_url parameter of the login and captcha pages, so they
+               only send users back to a page of this site.
+ Ret:          a path that starts with "/"
+ Args:         the requested URL (may be undef)
+ Side Effects: none
+ Example:      CXGN::Login->local_redirect_path('/breeders/trials') # '/breeders/trials'
+               CXGN::Login->local_redirect_path('https://example.org/') # '/'
+
+=cut
+
+sub local_redirect_path {
+    my $class = shift;
+    my $url   = shift;
+    return '/' if !defined($url);
+    return '/' if $url =~ m{[\x00-\x1f\x7f]};
+    return '/' if $url !~ m{^/(?![/\\])};
+    return $url;
 }
 
 =head2 login_page_and_exit

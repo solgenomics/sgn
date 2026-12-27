@@ -267,7 +267,7 @@ my $coderef= sub  {
 #        call it something like "2015 phenotyping trials in location ABC..."
 #        and link that project with the project_id for the breeding program using project_relationship
 #        if you don't have a project_id for the breeding program you create a new one in the project table
-#        and add to it a projectprop woth type_id of the "breeding_program" cvterm
+#        and add to it a projectprop with type_id of the "breeding_program" cvterm
 # select * from stock join nd_experiment_stock ON nd_experiment_stock.nd_experiment_stock_id = stock.stock_id join nd_experiment on nd_experiment.nd_experiment_id = nd_experiment_stock.nd_experiment_id join nd_experiment_project on nd_experiment_project.nd_experiment_id = nd_experiment_stock.nd_experiment_id ;
         my $banana_project = $schema->resultset("Project::Project")->find_or_create(
         {
@@ -354,7 +354,7 @@ my $coderef= sub  {
 try {
     $schema->txn_do($coderef);
     if (!$opt_t) {
-        print "Transaction succeeded! Commiting stocks and their properties! \n\n";
+        print "Transaction succeeded! Committing stocks and their properties! \n\n";
         $schema->txn_commit();
     }
     else {
@@ -368,5 +368,5 @@ try {
     #     if ($maxval) { $dbh->do("SELECT setval ('$value', $maxval, true)") ;  }
     #     else {  $dbh->do("SELECT setval ('$value', 1, false)");  }
     # }
-    die "An error occured! Rolling back  and reseting database sequences!" . $_ . "\n";
+    die "An error occurred! Rolling back  and resetting database sequences!" . $_ . "\n";
 };

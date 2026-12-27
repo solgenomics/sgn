@@ -179,9 +179,7 @@ sub save_ona_cross_info {
     my $form_id = $self->odk_crossing_data_service_form_id;
     print STDERR "SELECTED FORM ID =".Dumper($form_id)."\n";
 
-    my $ua = LWP::UserAgent->new(
-        ssl_opts => { verify_hostname => 0 }
-    );
+    my $ua = LWP::UserAgent->new();   # verify the TLS certificate (default)
     $ua->credentials( 'api.ona.io:443', 'DJANGO', $self->odk_crossing_data_service_username, $self->odk_crossing_data_service_password );
     my $login_resp = $ua->get("https://api.ona.io/api/v1/user.json");
     my $server_endpoint = "https://api.ona.io/api/v1/data/$form_id";

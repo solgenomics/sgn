@@ -924,7 +924,7 @@ sub update {
 
     my $type_id = SGN::Model::Cvterm->get_cvterm_row($schema, 'accession', 'stock_type')->cvterm_id();
 
-    #sub rutine to save data
+    #sub routine to save data
     my @added_stocks;
     my $coderef_bcs = sub {
         foreach my $params (@$data){
@@ -967,6 +967,9 @@ sub update {
             my $pedigree_array = _process_pedigree_string($pedigree);
             my $mother = defined $pedigree_array && scalar(@$pedigree_array) > 0 ? @$pedigree_array[0] : undef;
             my $father = defined $pedigree_array && scalar(@$pedigree_array) > 1 ? @$pedigree_array[1] : undef;
+            # GET returns "NA" for a missing parent; a client that sends it back means no parent.
+            $mother = undef if defined $mother && ($mother eq '' || $mother eq 'NA');
+            $father = undef if defined $father && ($father eq '' || $father eq 'NA');
             my $synonyms = $params->{synonyms} || [];
             my @synonymNames;
             foreach(@$synonyms) {
@@ -1062,7 +1065,9 @@ sub update {
     };
 
     if ($transaction_error){
-        return CXGN::BrAPI::JSONResponse->return_error($self->status, sprintf('There was an error storing germplasm %s', $transaction_error));
+        my $parent_error = ref($transaction_error) eq 'HASH' && $transaction_error->{parent_error};
+        print STDERR "$transaction_error\n" unless $parent_error;
+        return CXGN::BrAPI::JSONResponse->return_error($self->status, $parent_error || 'There was an error storing germplasm');
     }
 
     #update matviews

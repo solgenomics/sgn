@@ -36,7 +36,7 @@ $purpose
                         <tr><td><b>Source Name</b></td><td><%$source_link%></td></tr>
                         <tr><td><b>Date</b></td><td><%$date%></td></tr>
                         <tr><td><b>Sub-Location</b></td><td><%$sub_location%></td></tr>
-                        <tr><td><b>Purpose</b></td><td><%$purpose%></td></tr>                        
+                        <tr><td><b>Purpose</b></td><td><%$purpose%></td></tr>
                         <tr><td><b>Description</b></td><td><%$description%></td></tr>
                         <tr><td><b>Operator</b></td><td><%$operator_name%></td></tr>
                     </table>
@@ -61,7 +61,7 @@ jQuery(document).ready(function(){
 jQuery('#add_new_propagation_id_link').click(function() {
 
     jQuery("#propagation_rootstock_name").autocomplete({
-        source: '/ajax/stock/only_accession_autocomplete',
+        source: '/ajax/stock/accession_autocomplete',
         appendTo : propagation_id_dialog
     });
 

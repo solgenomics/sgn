@@ -115,6 +115,15 @@ for my $format (@formats) {
                     [$value, $with_timestamp ? $timestamp : ''],
                     "$label survives parsing (timestamps=$with_timestamp)");
             }
+            if ($image_zip) {
+                $image_mocks[-1]->mock(new => sub { die 'Verify must not create an image' });
+                my $verified = $class->new->parse($file, $with_timestamp, 'plots', $schema);
+                is_deeply($verified->{units}, $result->{units}, 'Verify parses the same units without uploading images');
+                is_deeply($verified->{variables}, $result->{variables}, 'Verify retains the observation variables');
+                my $row = $verified->{data}{synthetic_zero}{$trait};
+                is_deeply($row, ['0', $with_timestamp ? $timestamp : '', 'synthetic_operator', '', undef],
+                    'Verify retains the measurement and collector without assigning an image ID');
+            }
         }
     };
 }
@@ -125,8 +134,11 @@ for my $format (@formats) {
 # No database, image decoding, conversion, or upload is tested by this suite.
 sub image_lookup_stubs {
     my $statement = Test::MockObject->new;
-    my @lookup_rows = map { ["synthetic_$markers[$_][0]", $_ + 1, 1] } 0 .. $#markers;
-    $statement->mock(execute => sub { return 1 });
+    my @lookup_rows;
+    $statement->mock(execute => sub {
+        @lookup_rows = map { ["synthetic_$markers[$_][0]", $_ + 1, 1] } 0 .. $#markers;
+        return 1;
+    });
     $statement->mock(fetchrow_array => sub { return @{shift @lookup_rows || []} });
     my $schema = Test::MockObject->new;
     $schema->mock(storage => sub { $schema });

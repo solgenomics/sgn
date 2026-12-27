@@ -26,7 +26,8 @@ my $job_config = {
     dbhost => $f->config->{dbhost},
     dbname => $f->config->{dbname},
     dbuser => $f->config->{dbuser},
-    dbpass => $f->config->{dbpass}
+    dbpass => $f->config->{dbpass},
+    basepath => $f->config->{basepath}
 };
 
 print STDERR "Using tempfile $tempfile\n";
@@ -85,11 +86,12 @@ foreach my $engine ("lme4", "sommer") {
     }
     
     print STDERR "RUNNING MODEL\n";
+    my $run_error;
     eval {
-    $mm->run_model($f->config->{backend}, $f->config->{cluster_host}, dirname($pheno_tempfile), $job_config );
+    $run_error = $mm->run_model($f->config->{backend}, $f->config->{cluster_host}, dirname($pheno_tempfile), $job_config );
     };
-    if ($@) {
-        print STDERR "ERROR RUNNING MODEL: $@\n";
+    if ($@ || $run_error) {
+        print STDERR "ERROR RUNNING MODEL: ".($@ || $run_error)."\n";
     }
 
 
@@ -135,7 +137,8 @@ print STDERR "MODEL STRING = $model_string\n";
 
 is($model_string, "germplasmName + (1|replicate)", "model string test for BLUEs");
 
-$mm->run_model($f->config->{backend}, $f->config->{cluster_host}, dirname($pheno_tempfile), $job_config);
+my $run_error = $mm->run_model($f->config->{backend}, $f->config->{cluster_host}, dirname($pheno_tempfile), $job_config);
+print STDERR "ERROR RUNNING MODEL: $run_error\n" if $run_error;
 
 sleep(2);
 

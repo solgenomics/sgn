@@ -163,7 +163,7 @@ jQuery(document).ready(function ($) {
         },
         error: function(response) {
           enable_ui();
-          alert('An error occured retrieving population data.');
+          alert('An error occurred retrieving population data.');
         }
       });
     });

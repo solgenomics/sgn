@@ -252,7 +252,7 @@ jQuery(document).ready(function () {
                 }
             }).fail(function (res) {
                 jQuery(`${canvas} .multi-spinner-container`).hide();
-                jQuery(corrMsgDiv).html("Error occured running the correlation analysis.").fadeOut(8400);
+                jQuery(corrMsgDiv).html("Error occurred running the correlation analysis.").fadeOut(8400);
             });
         }
     });

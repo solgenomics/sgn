@@ -231,8 +231,10 @@ sub parse {
         $image_observation_unit_hash{$image_name} = $observationunit_lookup{$uniquename};
     }
 
-    my $image = SGN::Image->new( $schema->storage->dbh, undef, $c );
-    my $zipfile_return = $image->upload_phenotypes_associated_images_zipfile($image_zipfile, $user_id, \%image_observation_unit_hash, "phenotype_spreadsheet_associated_images");
+    my $zipfile_return = $image_zipfile
+        ? SGN::Image->new($schema->storage->dbh, undef, $c)->upload_phenotypes_associated_images_zipfile(
+            $image_zipfile, $user_id, \%image_observation_unit_hash, "phenotype_spreadsheet_associated_images")
+        : {return => {}};
     if ($zipfile_return->{error}) {
         $parse_result{'error'} = $zipfile_return->{error};
         return \%parse_result;

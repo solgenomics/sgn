@@ -96,7 +96,7 @@ sub genetic_correlation_analysis :Path('/genetic/correlation/analysis') Args() {
 
     my $json = JSON->new();
     if ( !-s $combined_gebvs_file ) {
-        $ret->{status} = "There is no GEBVs input. Error occured combining the GEBVs of the traits.";
+        $ret->{status} = "There is no GEBVs input. Error occurred combining the GEBVs of the traits.";
     } else {   
         $self->run_correlation_analysis($c);
     }

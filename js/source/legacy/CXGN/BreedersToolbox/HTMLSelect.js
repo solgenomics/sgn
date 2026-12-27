@@ -2,7 +2,7 @@
 function get_select_box(type, div_id, options = {}) {
 
     //alert(JSON.stringify(options));
-    jQuery.ajax( {
+    return jQuery.ajax( {
 	url: '/ajax/html/select/'+type,
 	data: options ,
     beforeSend: function(){
@@ -35,8 +35,8 @@ function get_select_box(type, div_id, options = {}) {
             options.after_load();
         }
 	},
-	error: function(response) {
-	    alert("An error occurred");
+	error: function(response, status) {
+	    if (status !== 'abort') alert("An error occurred");
 	}
     });
 }

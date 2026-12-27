@@ -66,13 +66,13 @@ try {
 	
         # identify accessions to be removed from names supplied in a file                                                                                                                                   
 	
-	open (FILE, "<", $opt_i) || die "Can't open infile $opt_i \n";
+	open (my $fh, "<", $opt_i) || die "Can't open infile $opt_i \n";
 	
 	my $l_query = "select stock.stock_id, nd_experiment.nd_experiment_id, genotype.genotype_id from stock left join nd_experiment_stock on (stock.stock_id = nd_experiment_stock.stock_id) left join nd_experiment on (nd_experiment_stock.nd_experiment_id = nd_experiment.nd_experiment_id) left join nd_experiment_genotype on (nd_experiment.nd_experiment_id = nd_experiment_genotype.nd_experiment_id) left join genotype on (nd_experiment_genotype.genotype_id = genotype.genotype_id) left join genotypeprop on (genotype.genotype_id = genotypeprop.genotype_id) where stock.name = ?;";
 	
 	my $l=$dbh->prepare($l_query);
 	
-	while (<FILE>) {
+	while (<$fh>) {
 	    chomp (my $accession = $_ );
 	    $l->execute($accession);
 	    
@@ -102,14 +102,14 @@ try {
    # Rollback if transaction failed
 
 	$dbh->rollback();
-	die "An error occured! Transaction rolled back!" . $_ . "\n";
+	die "An error occurred! Transaction rolled back!" . $_ . "\n";
 };
     
 if (!$opt_t) { 
     # commit if this is not a test run
 
     $dbh->commit();
-    print "Deletion succeeded! Commiting deletion of accessions! \n\n"; 
+    print "Deletion succeeded! Committing deletion of accessions! \n\n"; 
 } else { 
     # Rolling back because test run
 

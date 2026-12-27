@@ -17,18 +17,20 @@ $refering_page => undef
         <p> Supported file formats include .jpg. .jpeg, .gif, .png, .pdf, .ps,
 	.eps <br></p>
 	<form name="upload_image_form" action="/image/confirm" method="post" enctype="multipart/form-data" >
-	    Upload an image, and associated with object <b><% $type %></b> id <% $type_id %><br /><br />
+	    Upload an image, and associated with object <b><% $type | h %></b> id <% $type_id | h %><br /><br />
 	    <input type="file" name="file" value="Choose image file" />
 	    <input type="hidden" name="action" value="confirm" /><br /><br />
-	    <input type="hidden" name="type" value="<% $type %>" />
-	    <input type="hidden" name="type_id" value="<% $type_id %>" />
-	    <input type="hidden" name="refering_page" value="<% $refering_page %>" />
+	    <input type="hidden" name="type" value="<% $type | h %>" />
+	    <input type="hidden" name="type_id" value="<% $type_id | h %>" />
+	    <input type="hidden" name="refering_page" value="<% $refering_page | h %>" />
 	    <input id="upload_image_submit" class="btn btn-primary" type="submit" value="Upload" />
 	 </form>
 	 <br/>
 
 
-%   if ($refering_page) { print "<a class=\"footer\" href=\"$refering_page\"><button class=\"btn btn-default\">Go Back</button></a>"; }
+%   if ($refering_page && $refering_page =~ m{\A(?:https?://|/)}) {
+     <a class="footer" href="<% $refering_page | h %>"><button class="btn btn-default">Go Back</button></a>
+%   }
 
 
 

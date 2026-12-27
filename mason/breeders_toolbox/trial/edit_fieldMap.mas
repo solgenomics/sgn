@@ -413,6 +413,12 @@ jQuery("#correct_spatial").click(function() {
     genotype_as_random = 1;
   }
   let nseg_degree = (100 - jQuery('#nseg_ratio_select').val()) / 100;
+  jQuery('#confirm_store_spatial_correction').prop('disabled', true);
+  ['#spatial_correction_blue_results_table', '#spatial_correction_new_moran_table'].forEach(function(table) {
+    if (jQuery.fn.DataTable.isDataTable(table)) {
+      jQuery(table).DataTable().clear().draw();
+    }
+  });
   jQuery('#working_modal').modal('show');
   jQuery.ajax({
     type: 'POST',

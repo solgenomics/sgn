@@ -118,7 +118,7 @@ sub download : Path('/tools/bulk/download') Args(0) {
   Args: array; example: get_parameters($ARGV[0]);
   Ret : modified parameter array
 
-  Retrives parameters from CXGN::Page object (passed from the user).
+  Retrieves parameters from CXGN::Page object (passed from the user).
 
 =cut
 
@@ -226,7 +226,7 @@ sub _invalid_params {
     my $c = shift;
 
     $c->throw(
-        title    => "An Error has occured",
+        title    => "An Error has occurred",
         message  => "ID Type must be provided",
         notify   => 0,
         is_error => 0,

@@ -23,7 +23,7 @@
 <meta name="author" content="Breedbase team" />
 
 
-<meta name="date" content="2026-07-16" />
+<meta name="date" content="2026-12-07" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -423,6 +423,10 @@
 <p><img src="assets/images/trait_design_page.png" width="95%" style="display: block; margin: auto;" /></p>
 <p>The final input box allows you to choose the parent term for the new term. The trait format dropdown allows you to specify numeric traits, categorical traits, or a new ontology. New ontologies allow you to organize your traits into hierarchies. For example, an ‘Agronomic trait’ sub-ontology could be made to include all agronomic trait measurements in the same group. Note that once a new term has been designated as numeric or categorical, it cannot have more child terms - it is the end of the hierarchy.</p>
 <p>Once a new trait has been submitted, the page will refresh and the trait will be available for use in the composition tool.</p>
+<p>In an editable ontology, curators can remove a parent from the <strong>Relationships</strong>
+section of a term’s detail page. The term must keep at least one parent. After
+removing a parent, rebuild the ontology’s cvterm paths in the trait or treatment
+designer so searches that use those paths reflect the change.</p>
 
 </div>
 </div>

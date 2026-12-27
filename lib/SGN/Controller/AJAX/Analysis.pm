@@ -40,6 +40,7 @@ sub store_analysis_json_POST {
 
     my $sp_person_id = $c->user() ? $c->user->get_object()->get_sp_person_id() : undef;
     my $schema = $c->dbic_schema("Bio::Chado::Schema", undef, $sp_person_id);
+    my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema", undef, $sp_person_id);
     print STDERR Dumper $c->req->params();
     my $analysis_to_save_boolean = $c->req->param("analysis_to_save_boolean");
     my $analysis_name = $c->req->param("analysis_name");
@@ -185,6 +186,8 @@ sub store_analysis_spreadsheet_POST {
     my $timestamp = $time->ymd()."_".$time->hms();
     my $subdirectory = 'upload_analysis_generic';
 
+    my $metadata_schema = $c->dbic_schema("CXGN::Metadata::Schema");
+
     my $analysis_model_auxiliary_files;
     if ($analysis_model_auxiliary_file_1 && $analysis_model_auxiliary_file_type_1) {
         my $upload_original_name = $analysis_model_auxiliary_file_1->filename();
@@ -197,16 +200,17 @@ sub store_analysis_spreadsheet_POST {
             archive_filename => $upload_original_name,
             timestamp => $timestamp,
             user_id => $user_id,
-            user_role => $user_role
+            user_role => $user_role,
+            metadata_schema => $metadata_schema
         });
-        my $archived_filename_with_path = $uploader->archive();
+        my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
         my $md5 = $uploader->get_md5($archived_filename_with_path);
         if (!$archived_filename_with_path) {
             $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive."};
             $c->detach();
         }
         unlink $upload_tempfile;
-        
+
         push @$analysis_model_auxiliary_files, {
             auxiliary_model_file_archive_type => $analysis_model_auxiliary_file_type_1,
             auxiliary_model_file => $archived_filename_with_path
@@ -223,9 +227,10 @@ sub store_analysis_spreadsheet_POST {
             archive_filename => $upload_original_name,
             timestamp => $timestamp,
             user_id => $user_id,
-            user_role => $user_role
+            user_role => $user_role,
+            metadata_schema => $metadata_schema
         });
-        my $archived_filename_with_path = $uploader->archive();
+        my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
         my $md5 = $uploader->get_md5($archived_filename_with_path);
         if (!$archived_filename_with_path) {
             $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive."};
@@ -249,9 +254,10 @@ sub store_analysis_spreadsheet_POST {
             archive_filename => $upload_original_name,
             timestamp => $timestamp,
             user_id => $user_id,
-            user_role => $user_role
+            user_role => $user_role,
+            metadata_schema => $metadata_schema
         });
-        my $archived_filename_with_path = $uploader->archive();
+        my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
         my $md5 = $uploader->get_md5($archived_filename_with_path);
         if (!$archived_filename_with_path) {
             $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive."};
@@ -277,9 +283,10 @@ sub store_analysis_spreadsheet_POST {
             archive_filename => $upload_original_name,
             timestamp => $timestamp,
             user_id => $user_id,
-            user_role => $user_role
+            user_role => $user_role,
+            metadata_schema => $metadata_schema
         });
-        my $archived_filename_with_path = $uploader->archive();
+        my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
         my $md5 = $uploader->get_md5($archived_filename_with_path);
         if (!$archived_filename_with_path) {
             $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive."};
@@ -302,9 +309,10 @@ sub store_analysis_spreadsheet_POST {
             archive_filename => $upload_original_name,
             timestamp => $timestamp,
             user_id => $user_id,
-            user_role => $user_role
+            user_role => $user_role,
+            metadata_schema => $metadata_schema
         });
-        my $archived_filename_with_path = $uploader->archive();
+        my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
         my $md5 = $uploader->get_md5($archived_filename_with_path);
         if (!$archived_filename_with_path) {
             $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive."};
@@ -358,9 +366,10 @@ sub store_analysis_spreadsheet_POST {
         archive_filename => $upload_original_name,
         timestamp => $timestamp,
         user_id => $user_id,
-        user_role => $user_role
+        user_role => $user_role,
+        metadata_schema => $metadata_schema
     });
-    my $archived_filename_with_path = $uploader->archive();
+    my ($archived_file_id, $archived_filename_with_path) = $uploader->archive();
     my $md5 = $uploader->get_md5($archived_filename_with_path);
     if (!$archived_filename_with_path) {
         $c->stash->{rest} = {error => "Could not save file $upload_original_name in archive."};
@@ -723,7 +732,8 @@ sub retrieve_analysis_data :Chained("ajax_analysis") PathPart('retrieve') :Args(
             people_schema => $people_schema,
             metadata_schema => $metadata_schema,
             phenome_schema => $phenome_schema,
-            trial_id => $c->stash->{analysis_id}
+            trial_id => $c->stash->{analysis_id},
+            archive_path => $c->config->{archive_path}
     });
 
     my $dataset_id = "";
@@ -800,7 +810,8 @@ sub analysis_model_delete :Path('/ajax/analysis_model/delete') Args(0) {
         bcs_schema=>$schema,
         metadata_schema=>$metadata_schema,
         phenome_schema=>$phenome_schema,
-        nd_protocol_id=>$model_id
+        nd_protocol_id=>$model_id,
+        archive_path=>$c->config->{archive_path}
     });
     my $saved_model_object = $m->get_model();
     my $nd_experiment_id = $saved_model_object->{model_experiment_id};

@@ -45,12 +45,12 @@ $dataset_name
         <button class="btn btn-sm btn-danger btn-dataset" id="reset_trait">Reset outliers for current trait</button>
         <button class="btn btn-sm btn-danger btn-dataset" id="reset_outliers">Reset all outliers</button>
         <button class="btn btn-sm btn-primary btn-dataset" id="outliers_phenotype_download">Download Phenotype Table without outliers</button>
-        <button class="btn btn-sm btn-primary btn-dataset" id="rosner_test">Make Rosner outlier test</button>
+        <button class="btn btn-sm btn-primary btn-dataset" id="rosner_test">Run Rosner outlier test</button>
     </div>
 </div>
 
-<div class="row well" style="margin: 5px 10px;">
-    Rosner's test is calculated by the R function rosnerTest{EnvStats} from package EnvStats.<br>
+<div id="rosner_note" class="row well" style="margin: 5px 10px; display: none;">
+    Rosner's test is performed using rosnerTest() function from the R package EnvStats.<br>
     <a href="https://cran.r-project.org/web/packages/EnvStats/index.html">https://cran.r-project.org/web/packages/EnvStats/index.html</a>
 </div>
 

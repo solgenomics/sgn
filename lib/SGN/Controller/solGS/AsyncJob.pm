@@ -942,9 +942,9 @@ sub submit_job_cluster {
 
         print STDERR "Error submitting a job or job record:\n $@\n";
         $c->stash->{Error} =
-          'Error occured submitting the job ' . $@ . "\nJob: " . $args->{cmd};
+          'Error occurred submitting the job ' . $@ . "\nJob: " . $args->{cmd};
         $c->stash->{status} =
-          'Error occured submitting the job ' . $@ . "\nJob: " . $args->{cmd};
+          'Error occurred submitting the job ' . $@ . "\nJob: " . $args->{cmd};
     }
 
     return $job;

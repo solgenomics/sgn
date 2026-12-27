@@ -63,7 +63,7 @@ sub search {
         @data = $phenotypes_search->get_phenotype_matrix();
     }
     catch {
-        return CXGN::BrAPI::JSONResponse->return_error($status, 'An Error Occured During Phenotype Search Table');
+        return CXGN::BrAPI::JSONResponse->return_error($status, 'An Error Occurred During Phenotype Search Table');
     }
 
     my @data_files;

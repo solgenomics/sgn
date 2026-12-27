@@ -201,7 +201,7 @@ solGS.combinedTrials = {
 
 		},
 		error: function(res) {
-    		    alert('Error occured getting combined trials unique id');
+    		    alert('Error occurred getting combined trials unique id');
 		}
 
 	    });
@@ -303,7 +303,7 @@ solGS.combinedTrials = {
             },
             error: function(res) {
 		jQuery.unblockUI();
-		alert('An error occured retrieving phenotype' +
+		alert('An error occurred retrieving phenotype' +
                       'and genotype data for trials..');
             }
 	});
