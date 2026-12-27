@@ -180,7 +180,7 @@ image urls); or { error => '...' } when no satellite could be searched.
 Each scene: { id, source (sentinel2 / landsat), date, datetime, platform,
 tile (MGRS tile or Landsat path/row), tile_cloud, epsg, covers, res (metres),
 red, nir, red_scale, red_offset } plus visual (true-colour image), scl
-(scene classification), green, blue, rededge1 and swir16 for Sentinel-2,
+(scene classification), green, blue, rededge1-3, nir08, swir16 and swir22 for Sentinel-2,
 green, blue and qa (QA_PIXEL) for Landsat. CBERS-4A: { id, source, date,
 datetime, platform, tile, epsg (UTM zone of the area), covers, res => 2,
 kind (fused / l4), items => [ ids of that date, the most central first ],
@@ -275,7 +275,7 @@ sub _sentinel2 {
             'properties.proj:epsg', 'properties.proj:code', 'properties.grid:code', 'properties.s2:processing_baseline',
             'properties.updated', 'properties.earthsearch:boa_offset_applied', 'assets.visual.href', 'assets.red',
             'assets.nir.href', 'assets.scl.href', 'assets.green.href', 'assets.blue.href', 'assets.rededge1.href',
-            'assets.swir16.href' ] },
+            'assets.swir16.href', 'assets.rededge2.href', 'assets.rededge3.href', 'assets.nir08.href', 'assets.swir22.href' ] },
     });
     return $res if $res->{error};
     my @list;
@@ -302,8 +302,9 @@ sub _sentinel2 {
             red => ($a->{red} || {})->{href},
             nir => ($a->{nir} || {})->{href},
             scl => $a->{scl}{href},
-            # for the models (R/satellite/satellite_models.R): 10 m green / blue, 20 m red edge 1 / SWIR 1.6
-            (map { $a->{$_} && $a->{$_}{href} ? ($_ => $a->{$_}{href}) : () } qw(green blue rededge1 swir16)),
+            # for the models (R/satellite/satellite_models.R): 10 m green / blue, 20 m red edge 1 / SWIR 1.6;
+            # the field crop check (field_crop.R) also needs the other 20 m bands
+            (map { $a->{$_} && $a->{$_}{href} ? ($_ => $a->{$_}{href}) : () } qw(green blue rededge1 swir16 rededge2 rededge3 nir08 swir22)),
             red_scale => $rb->{scale} // 0.0001,
             # Earth Search already removed the -0.1 offset of processing baseline 04.00+ from the pixel values
             # (boa_offset_applied) but still lists it in raster:bands: applying it again makes red negative

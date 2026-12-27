@@ -117,7 +117,14 @@ sub _get_cached {
         return scalar <$fh>;
     }
     my $res = $self->ua->get($url);
-    die "Could not reach $url: " . $res->status_line . "\n" if !$res->is_success;
+    # the source is down: an older copy is better than nothing (published yields of past years rarely change)
+    if (!$res->is_success && -s $f) {
+        open my $fh, '<', $f or die "Cannot read $f: $!\n";
+        local $/;
+        return scalar <$fh>;
+    }
+    # the site only: the whole address is long, says nothing to the reader and can carry a key
+    die 'Could not reach ' . URI->new($url)->host . ': ' . $res->status_line . "\n" if !$res->is_success;
     my $body = $res->decoded_content;
     open my $out, '>', "$f.tmp" or die "Cannot write $f: $!\n";
     print $out $body;
@@ -359,7 +366,8 @@ sub _pick {
 
 The site chooses its sources (sgn.conf satellite_regional_statistics, a
 comma separated list in order of preference). Only the sources listed are
-used; FAOSTAT (national) only when it is listed or when the list is empty:
+used; FAOSTAT (national) only when it is listed, when the list is empty, or for
+the average of a place (lookup) whose own source cannot be reached:
 
   ibge         Brazil, IBGE PAM, municipalities (maize: summer / safrinha)
   nass         USA, USDA NASS Quick Stats, counties (needs satellite_nass_api_key)
@@ -829,17 +837,23 @@ sub lookup {
     my ($self, $q) = @_;
     my $crop = $self->crop($q->{species}) or return { error => 'No public yield statistics are known for this crop.' };
     return { error => 'No coordinates.' } if !defined $q->{lon} || !defined $q->{lat};
-    my @tried;
-    foreach my $p (map { $_->{id} } grep { $_->{available} } @{ $self->provider_list }) {
+    my (@tried, $down);
+    my @ids = map { $_->{id} } grep { $_->{available} } @{ $self->provider_list };
+    foreach my $p (@ids) {
         my $r = try {
             $p eq 'ibge' ? $self->_ibge_lookup($crop, $q)
           : $p eq 'nass' ? $self->_nass_lookup($crop, $q)
           : $p eq 'eurostat' ? $self->_eurostat_lookup($crop, $q)
           : $p eq 'harveststat' ? ($q->{no_download} && !-e $self->_cache('hvstat_africa.json') ? undef : $self->_hvstat_lookup($crop, $q))
           : $p eq 'fao' ? $self->_fao_lookup($crop, $q) : undef;
-        } catch { +{ error => "$PROVIDER{$p}{label}: $_" } };
+        } catch { $down = 1; +{ error => "$PROVIDER{$p}{label}: $_" } };
         return $r if $r && !$r->{error};
-        push @tried, $r->{error} if $r && $r->{error};
+        push @tried, $r->{error} =~ s/\s+$//r if $r && $r->{error};
+    }
+    # a source of the site could not be reached: the national average instead of nothing
+    if ($down && !grep { $_ eq 'fao' } @ids) {
+        my $r = try { $self->_fao_lookup($crop, $q) } catch { undef };
+        return $r if $r && !$r->{error};
     }
     return { error => join(' ', @tried) || 'No regional statistics for this place.' };
 }
@@ -927,6 +941,7 @@ sub _fao_lookup {
     my ($self, $crop, $q) = @_;
     my $country = lc($q->{country} // '');
     return { error => 'The country of this location is not known (set it in Manage > Locations).' } if !$country;
+    $country = 'united states of america' if $US_COUNTRY{$country};
     my $file = $self->_cache('faostat_yield.json');
     if (!-e $file) {
         return { pending => 1, source => 'FAOSTAT', level => 'country', crop => $crop->{name} } if $q->{no_download};

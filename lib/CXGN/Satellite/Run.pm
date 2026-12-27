@@ -34,6 +34,8 @@ use JSON;
 use Try::Tiny;
 use SGN::Model::Cvterm;
 use CXGN::Satellite::Fields;
+use File::Basename qw(dirname);
+use File::Spec;
 
 has 'schema' => (isa => 'Bio::Chado::Schema', is => 'rw', required => 1);
 
@@ -311,6 +313,70 @@ sub validated_traits {
     return [ grep { !$seen{$_}++ } map { (split /\|/, $_ // '')[0] } @{ $vals || [] } ];
 }
 
+=head2 yield_trials
+
+Species, options { kg_ha => 1 (only traits in kg/ha, to combine with regional
+statistics) }. The trials a yield model can learn from without anybody making a
+dataset: trials of the species with a yield trait, a planting date in the
+Sentinel-2 years and a field of their own (plot GPS or drawn); when those are
+fewer than 8, also trials that are alone on their location's point (the run
+checks that a crop grew there). { trait => { id, name }, unit, per_ha, found
+(trials with that trait), trials => [ { id, name } ], fields (field_sources of
+those) } for the yield trait with most usable trials; trait undef when none.
+
+=cut
+
+sub yield_trials {
+    my ($self, $species, $opt) = @_;
+    my $rows = $self->_dbh->selectall_arrayref("SELECT nep.project_id, c.cvterm_id, c.name || '|' || db.name || ':' || x.accession, count(DISTINCT ph.phenotype_id)
+        FROM cvterm c
+        JOIN public.dbxref x ON (x.dbxref_id = c.dbxref_id)
+        JOIN public.db ON (db.db_id = x.db_id)
+        JOIN phenotype ph ON (ph.cvalue_id = c.cvterm_id)
+        JOIN nd_experiment_phenotype nph ON (nph.phenotype_id = ph.phenotype_id)
+        JOIN nd_experiment_project nep ON (nep.nd_experiment_id = nph.nd_experiment_id)
+        JOIN nd_experiment_stock nes ON (nes.nd_experiment_id = nph.nd_experiment_id)
+        JOIN stock s ON (s.stock_id = nes.stock_id)
+        JOIN public.organism o ON (o.organism_id = s.organism_id)
+        WHERE c.name ~* '(yield|produtividade|rendimento)' AND c.name !~* '(index|loss|score|rank|component|ratio|percent)'
+          AND (o.species = ? OR o.species LIKE ? || ' %') AND ph.value ~ '^[0-9]+([.][0-9]+)?\$'
+        GROUP BY 1, 2, 3 HAVING count(DISTINCT ph.phenotype_id) >= 5 ORDER BY 4 DESC", undef, $species, $species);
+    my (%by, %name);
+    foreach my $r (@$rows) {
+        next if $opt->{kg_ha} && _yield_unit($r->[2]) ne 'kg/ha';
+        push @{ $by{ $r->[1] } }, $r->[0];
+        $name{ $r->[1] } = $r->[2];
+    }
+    my %ids = map { $_ => 1 } map { @$_ } values %by;
+    my $limit = _add_days(_today(), -60);
+    my %field = map { $_->{trial_id} => $_ } @{ $self->field_sources([ sort { $a <=> $b } keys %ids ]) };
+    my $best;
+    foreach my $tid (sort { @{ $by{$b} } <=> @{ $by{$a} } || $a <=> $b } keys %by) {
+        my @f = grep { $_ && ($_->{planting} // '') ge '2017-02-01' && $_->{planting} le $limit } map { $field{$_} } @{ $by{$tid} };
+        my @own = grep { $_->{field} =~ /^(plots|drawn)$/ } @f;
+        if (@own < 8) {
+            my %n;
+            $n{ $_->{location}{id} }++ for grep { $_->{field} eq 'location' } @f;
+            push @own, grep { $_->{field} eq 'location' && $n{ $_->{location}{id} } == 1 } @f;
+        }
+        next if $best && @own <= @{ $best->{fields} };
+        @own = @own[0 .. $LIMITS{calibration} - $LIMITS{regions} - 1] if @own > $LIMITS{calibration} - $LIMITS{regions};
+        my $unit = _yield_unit($name{$tid});
+        $best = { trait => { id => $tid + 0, name => $name{$tid} }, unit => $unit, per_ha => ($unit =~ m{/ha$} ? 1 : 0), found => scalar @{ $by{$tid} }, fields => \@own };
+    }
+    $best ||= { trait => undef, found => 0, fields => [] };
+    $best->{trials} = [ map { { id => $_->{trial_id}, name => $_->{name} } } @{ $best->{fields} } ];
+    return $best;
+}
+
+# the unit written in a trait name ('' when there is none)
+sub _yield_unit {
+    my $n = (split /\|/, $_[0] // '')[0];
+    return 'kg/ha' if $n =~ m{\bkg\s*(/|\.|per)?\s*(ha\b|hectare)}i;
+    return 't/ha' if $n =~ m{\b(t|ton|tons|tonnes?|mt)\s*(/|\.|per)?\s*(ha\b|hectare)}i;
+    return '';
+}
+
 =head2 trait_values
 
 Args: trial id, trait cvterm id. [ { id (phenotype_id), value, outlier (marked
@@ -425,9 +491,22 @@ sub build_request {
     my ($self, $in) = @_;
     return (undef, 'The request is not valid.') if ref $in ne 'HASH';
     my $settings = $self->settings($in->{settings});
-    my %models = map { $_ => ($in->{models} || {})->{$_} ? JSON::true : JSON::false } qw(crop_map yield indices);
+    my %models = map { $_ => ($in->{models} || {})->{$_} ? JSON::true : JSON::false } qw(crop_map yield indices field_crop);
     return (undef, 'Choose at least one model.') if !grep { $models{$_} } keys %models;
     my ($start, $end) = map { _date(($in->{dates} || {})->{$_}) } qw(start end);
+    # field crop check: a model trained beforehand, on the images of its own season
+    my $field_crop;
+    if ($models{field_crop}) {
+        my $f = ref $in->{field_crop} eq 'HASH' ? $in->{field_crop} : {};
+        my ($m) = grep { $_->{id} eq ($f->{model} // '') } @{ $self->pretrained_models };
+        return (undef, 'Choose the model of the field crop check.') if !$m;
+        my ($year) = grep { $_ eq ($f->{year} // '') } @{ $m->{years} };
+        return (undef, "Choose a season of the field crop check that is over ($m->{season}{text}).") if !$year;
+        my ($fs, $fe) = _pretrained_season($m, $year);
+        $field_crop = { model => $m->{id}, year => $year + 0, start => $fs, end => $fe };
+        # nothing else asked: the dates of the page do not matter
+        ($start, $end) = ($fs, $fe) if !grep { $models{$_} } qw(crop_map yield indices);
+    }
     return (undef, 'The dates are not valid.') if !$start || !$end || $start gt $end;
 
     my @classes;
@@ -494,7 +573,7 @@ sub build_request {
                 $n_labels++;
             }
         }
-        if ($models{yield}) {
+        if ($models{yield} || $models{field_crop}) {
             my $k = 0;
             foreach my $t (@{ $s->{targets} || [] }) {
                 $k++;
@@ -514,6 +593,7 @@ sub build_request {
     }
     return (undef, "At most $LIMITS{labels} examples.") if $n_labels > $LIMITS{labels};
     return (undef, "At most $LIMITS{targets} fields to estimate.") if $n_targets > $LIMITS{targets};
+    return (undef, 'The field crop check needs at least one delimited field (step 2, or draw one in step 5).') if $field_crop && !$n_targets;
     if ($models{crop_map} && $method ne 'standard') {
         my @missing = map { $_->{name} } grep { !$label_classes{ $_->{id} } } @classes;
         return (undef, 'Draw examples of every class on the map (missing: ' . join(', ', @missing) . ').') if @missing;
@@ -584,8 +664,46 @@ sub build_request {
         dates => { start => $start, end => $end }, crop => substr($in->{crop} // '', 0, 100), crop_class => ($method eq 'standard' && $models{crop_map} ? 'crop' : $crop_class),
         crop_map_method => $method, ($method eq 'standard' ? (standard => 'maize') : ()),
         models => \%models, settings => $settings, classes => \@classes, sites => \@sites,
-        calibration => \@calib, calibration_skipped => \@skipped, yield => $yield,
+        calibration => \@calib, calibration_skipped => \@skipped, yield => $yield, ($field_crop ? (field_crop => $field_crop) : ()),
     }, undef);
+}
+
+=head2 pretrained_models
+
+Models trained outside Breedbase and shipped with the code
+(R/satellite/pretrained/<id>.json and its weights): [ { id, label, crop,
+species, classes, season, years (that can be asked today), accuracy, training,
+note } ].
+
+=cut
+
+sub pretrained_dir { return File::Spec->catdir(dirname(__FILE__), ('..') x 3, 'R', 'satellite', 'pretrained') }
+
+sub pretrained_models {
+    my $self = shift;
+    my @out;
+    foreach my $f (sort glob('"' . pretrained_dir() . '"/*.json')) {
+        my $m = try { decode_json(do { local $/; open my $fh, '<:raw', $f or die $!; <$fh> }) } or next;
+        next if ($m->{id} // '') !~ /^[a-z0-9_]{1,60}$/ || !-e File::Spec->catfile(pretrained_dir(), $m->{weights} // '');
+        my %d = map { $_ => $m->{$_} } qw(id label crop species classes season accuracy note);
+        $d{training} = { map { $_ => $m->{training}{$_} } qw(harvest_years states source) };
+        # seasons that are over (or end within a month) and have Sentinel-2 Level-2A images from their start
+        my $limit = _add_days(_today(), 30);
+        $d{years} = [ grep { my ($a, $b) = _pretrained_season($m, $_); $a ge '2018-01-01' && $b le $limit } reverse 2018 .. substr($limit, 0, 4) + 1 ];
+        push @out, \%d;
+    }
+    return \@out;
+}
+
+sub _today { my @t = gmtime(); return sprintf('%04d-%02d-%02d', $t[5] + 1900, $t[4] + 1, $t[3]) }
+
+# first and last day of a pretrained model's season
+sub _pretrained_season {
+    my ($m, $year) = @_;
+    my $s = $m->{season};
+    my ($y, $mo) = ($year + $s->{start_year_offset}, $s->{start_month});
+    my $k = $mo - 1 + $s->{months};    # the month after the last one
+    return (sprintf('%04d-%02d-01', $y, $mo), _add_days(sprintf('%04d-%02d-01', $y + int($k / 12), $k % 12 + 1), -1));
 }
 
 =head2 build_training_request

@@ -1,0 +1,428 @@
+{
+ "id": "tobacco_south_brazil",
+ "version": 1,
+ "label": "Tobacco, southern Brazil",
+ "crop": "tobacco",
+ "species": [
+  "Nicotiana tabacum"
+ ],
+ "classes": [
+  "bean",
+  "corn",
+  "onion",
+  "orchard",
+  "rice",
+  "soybean",
+  "tobacco",
+  "winter_cereal"
+ ],
+ "exported": "2026-12-26",
+ "season": {
+  "start_year_offset": -1,
+  "start_month": 7,
+  "months": 10,
+  "step_days": 10,
+  "text": "July to April; the year is the one the season ends in"
+ },
+ "preprocessing": {
+  "bands": [
+   "blue",
+   "green",
+   "red",
+   "rededge1",
+   "rededge2",
+   "rededge3",
+   "nir",
+   "nir08",
+   "swir16",
+   "swir22"
+  ],
+  "indices": {
+   "ndvi": [
+    "nir",
+    "red"
+   ],
+   "ndre": [
+    "nir08",
+    "rededge1"
+   ],
+   "ndmi": [
+    "nir08",
+    "swir16"
+   ],
+   "nbr2": [
+    "swir16",
+    "swir22"
+   ]
+  },
+  "scl_clear": [
+   4,
+   5,
+   6
+  ],
+  "min_clear": 0.5,
+  "max_tile_cloud": 60,
+  "res_m": 20,
+  "inner_buffer_m": 10,
+  "min_dates": 4
+ },
+ "seq_shape": [
+  31,
+  14
+ ],
+ "mean": [
+  0.07856214791536331,
+  0.10829902440309525,
+  0.11059250682592392,
+  0.16453365981578827,
+  0.2820601761341095,
+  0.325784832239151,
+  0.33081066608428955,
+  0.3468134105205536,
+  0.2689438760280609,
+  0.17464782297611237,
+  0.5135762095451355,
+  0.3595333993434906,
+  0.1239311695098877,
+  0.23816466331481934
+ ],
+ "sd": [
+  0.08392287790775299,
+  0.08052147179841995,
+  0.08831708133220673,
+  0.08586347103118896,
+  0.09124511480331421,
+  0.10709644109010696,
+  0.10553913563489914,
+  0.10752658545970917,
+  0.08604557067155838,
+  0.08105704188346863,
+  0.22292384505271912,
+  0.1765413135290146,
+  0.17454884946346283,
+  0.07988857477903366
+ ],
+ "accuracy": {
+  "method": "5-fold cross-validation by 10 km blocks",
+  "overall": 0.632,
+  "macro_f1": 0.628,
+  "fields": 5882,
+  "per_class": [
+   {
+    "class": "bean",
+    "fields": 500,
+    "recall": 0.38,
+    "precision": 0.46
+   },
+   {
+    "class": "corn",
+    "fields": 1400,
+    "recall": 0.654,
+    "precision": 0.648
+   },
+   {
+    "class": "onion",
+    "fields": 500,
+    "recall": 0.762,
+    "precision": 0.664
+   },
+   {
+    "class": "orchard",
+    "fields": 70,
+    "recall": 0.486,
+    "precision": 0.493
+   },
+   {
+    "class": "rice",
+    "fields": 326,
+    "recall": 0.985,
+    "precision": 0.985
+   },
+   {
+    "class": "soybean",
+    "fields": 1400,
+    "recall": 0.609,
+    "precision": 0.681
+   },
+   {
+    "class": "tobacco",
+    "fields": 1186,
+    "recall": 0.631,
+    "precision": 0.586
+   },
+   {
+    "class": "winter_cereal",
+    "fields": 500,
+    "recall": 0.552,
+    "precision": 0.494
+   }
+  ]
+ },
+ "training": {
+  "harvest_years": [
+   2023,
+   2024
+  ],
+  "states": {
+   "SC": 4781,
+   "PR": 651,
+   "RS": 450
+  },
+  "cell_deg": 0.5,
+  "cells": [
+   [
+    -52.5,
+    -30.0
+   ],
+   [
+    -52.5,
+    -29.5
+   ],
+   [
+    -52.5,
+    -29.0
+   ],
+   [
+    -52.5,
+    -26.0
+   ],
+   [
+    -52.5,
+    -25.5
+   ],
+   [
+    -52.0,
+    -31.0
+   ],
+   [
+    -52.0,
+    -30.5
+   ],
+   [
+    -51.5,
+    -28.0
+   ],
+   [
+    -51.0,
+    -28.0
+   ],
+   [
+    -51.0,
+    -25.5
+   ],
+   [
+    -50.5,
+    -27.0
+   ],
+   [
+    -50.5,
+    -26.5
+   ],
+   [
+    -50.5,
+    -26.0
+   ],
+   [
+    -50.5,
+    -25.5
+   ],
+   [
+    -50.0,
+    -29.5
+   ],
+   [
+    -50.0,
+    -29.0
+   ],
+   [
+    -50.0,
+    -28.0
+   ],
+   [
+    -50.0,
+    -27.5
+   ],
+   [
+    -50.0,
+    -27.0
+   ],
+   [
+    -49.5,
+    -28.0
+   ],
+   [
+    -49.5,
+    -27.5
+   ]
+  ],
+  "source": "BCB SICOR rural credit plots (declared crop) and Sentinel-2 L2A"
+ },
+ "note": "Screening only: the labels are credit declarations, tobacco and corn are often confused, and a season or region not seen in training is less accurate.",
+ "weights": "tobacco_south_brazil.weights.bin",
+ "tensors": [
+  {
+   "name": "conv.0.weight",
+   "dim": [
+    64,
+    14,
+    5
+   ]
+  },
+  {
+   "name": "conv.0.bias",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.1.weight",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.1.bias",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.1.running_mean",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.1.running_var",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.4.weight",
+   "dim": [
+    64,
+    64,
+    5
+   ]
+  },
+  {
+   "name": "conv.4.bias",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.5.weight",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.5.bias",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.5.running_mean",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.5.running_var",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.8.weight",
+   "dim": [
+    64,
+    64,
+    5
+   ]
+  },
+  {
+   "name": "conv.8.bias",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.9.weight",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.9.bias",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.9.running_mean",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "conv.9.running_var",
+   "dim": [
+    64
+   ]
+  },
+  {
+   "name": "head.1.weight",
+   "dim": [
+    128,
+    1984
+   ]
+  },
+  {
+   "name": "head.1.bias",
+   "dim": [
+    128
+   ]
+  },
+  {
+   "name": "head.2.weight",
+   "dim": [
+    128
+   ]
+  },
+  {
+   "name": "head.2.bias",
+   "dim": [
+    128
+   ]
+  },
+  {
+   "name": "head.2.running_mean",
+   "dim": [
+    128
+   ]
+  },
+  {
+   "name": "head.2.running_var",
+   "dim": [
+    128
+   ]
+  },
+  {
+   "name": "head.5.weight",
+   "dim": [
+    8,
+    128
+   ]
+  },
+  {
+   "name": "head.5.bias",
+   "dim": [
+    8
+   ]
+  }
+ ]
+}

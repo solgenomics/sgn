@@ -11,7 +11,8 @@ images, free, of the field of a research station or of a trial for a date range,
 pipeline: 1 location, 2 field (trial plots from their GPS coordinates, or a
 square around a point picked on the map), 3 dates (presets or the trial
 season), satellites and view (true colour or NDVI), 4 images. Each date's cloud cover is
-measured over the field itself; cloudy dates are hidden unless asked. Code:
+measured over the field itself; cloudy dates are hidden unless asked. "Let Breedbase
+do the whole job" needs only the locations: it goes through the steps and runs the models. Code:
 js/source/entries/satellite.js (images read in the browser by
 js/source/modules/cog_reader.js); endpoints /ajax/satellite/*.
 
@@ -35,6 +36,25 @@ Chris Simoes
       <p>See the field of a research station or of a trial on any date range: free Sentinel-2 images (European Copernicus program, 10 m pixels, a new image about every 5 days since 2017) and Landsat 8/9 (USGS/NASA, 30 m pixels, about every 8 days since 2013). Clouds are measured over your field, not the whole image.</p>
     </div>
     <div><span class="sat-badge"><span class="sat-badge-label">Location</span><span id="sat_badge">none chosen</span></span></div>
+  </div>
+
+  <div class="sat-card tr-auto" id="sat_auto">
+    <div id="sat_auto_start">
+      <h3>Let Breedbase do the whole job</h3>
+      <p class="sat-small" style="max-width:760px">Just select the locations below. Breedbase looks at their trials, finds the fields, the season and the crop, checks the satellite images, chooses the models and starts the analysis. Keep this page open while it prepares, usually about a minute; as soon as the analysis has started, Breedbase tells you and you can leave.</p>
+      <div class="sat-inline-row">
+        <button type="button" class="btn btn-primary" id="sat_auto_go" disabled>Do the whole job</button>
+        <label class="sat-switch sat-small"><input type="checkbox" id="sat_auto_notify" checked /><span class="sat-slider"></span>Email me when it is done</label>
+        <span class="sat-small sat-muted" id="sat_auto_sites"></span>
+      </div>
+    </div>
+    <div id="sat_auto_run" style="display:none">
+      <div class="sat-card-head"><h3 id="sat_auto_title"></h3><button type="button" class="btn btn-default btn-sm" id="sat_auto_stop">Stop, I will continue myself</button></div>
+      <div class="tr-auto-now"><span class="sat-spin" id="sat_auto_spin" aria-hidden="true"></span><span id="sat_auto_now" role="status" aria-live="polite"></span></div>
+      <div class="tr-auto-bar"><div id="sat_auto_bar"></div></div>
+      <ul class="sat-check-list tr-auto-log" id="sat_auto_log"></ul>
+      <div class="tr-auto-notes" id="sat_auto_notes" style="display:none"></div>
+    </div>
   </div>
 
   <ol class="sat-stepper" id="sat_stepper">
@@ -147,6 +167,7 @@ Chris Simoes
           <div class="sat-options sat-checks" id="sat_models">
             <label class="sat-option" data-v="crop_map"><input type="checkbox" /><span class="sat-option-title">Crop / land-cover map</span><span class="sat-option-text">Classifies every pixel (crop, forest, pasture&hellip;) from the examples you draw; hectares per class, with its accuracy.</span></label>
             <label class="sat-option" data-v="yield"><input type="checkbox" /><span class="sat-option-title">Yield of the crop</span><span class="sat-option-text">Per field, from the season curve: in kg/ha when you have fields with a known yield, otherwise a relative index that ranks the fields; totals per farm.</span></label>
+            <label class="sat-option" data-v="field_crop"><input type="checkbox" /><span class="sat-option-title">Is it tobacco?</span><span class="sat-option-text">Tells which crop each delimited field had in a season, with a model already trained on fields of southern Brazil. Nothing to draw or train. Screening only.</span></label>
             <label class="sat-option" data-v="indices"><input type="checkbox" /><span class="sat-option-title">Save indices as traits</span><span class="sat-option-text" id="sat_indices_text">NDVI, NDRE and EVI of every plot on every clear date, stored as phenotypes of the trial.</span></label>
           </div>
         </div>
@@ -205,6 +226,7 @@ Chris Simoes
             <h4>Yield: fields to estimate</h4>
             <div id="sat_targets"></div>
           </div>
+          <div id="sat_field_crop_box" style="display:none"></div>
           <div class="sat-draw" id="sat_model_draw" style="display:none"></div>
           <div id="sat_model_map"></div>
           <div class="sat-help" id="sat_model_hint" style="margin-top:6px"></div>
@@ -246,6 +268,10 @@ Chris Simoes
               <div class="col-sm-7"><div class="sat-result-map"><canvas id="sat_res_canvas"></canvas></div><div class="sat-legend-row" id="sat_res_legend"></div></div>
               <div class="col-sm-5"><div id="sat_res_areas"></div><div id="sat_res_accuracy" style="margin-top:12px"></div></div>
             </div>
+          </div>
+          <div class="sat-card" id="sat_res_fc_card">
+            <div class="sat-card-head"><h3>Which crop each field had</h3><a class="btn btn-default btn-xs" id="sat_res_fc_csv">Fields (CSV)</a></div>
+            <div id="sat_res_fc"></div>
           </div>
           <div class="sat-card" id="sat_res_yield_card">
             <div class="sat-card-head"><h3>Yield</h3><a class="btn btn-default btn-xs" id="sat_res_csv">Fields (CSV)</a></div>

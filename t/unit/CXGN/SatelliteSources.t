@@ -50,4 +50,32 @@ unlike(encode_json($keyed->sources), qr/\Q$key\E/, 'the key is never in the list
     unlike(encode_json($res), qr/\Q$key\E/, 'the key is not in the search answer');
 }
 
+# ------------------------------------------------------------ a source that is down (every request refused)
+{
+    package t::Down; sub new { bless {}, shift } sub get { HTTP::Response->new(403, 'Forbidden') } sub mirror { HTTP::Response->new(403, 'Forbidden') }
+}
+{
+    require HTTP::Response;
+    require File::Temp;
+    require CXGN::Satellite::Reference;
+    my $dir = File::Temp::tempdir(CLEANUP => 1);
+    mkdir "$dir/reference";
+    my $put = sub { open my $fh, '>', "$dir/reference/$_[0]" or die $!; print $fh $_[1]; close $fh };
+    my $ref = CXGN::Satellite::Reference->new({ cache_dir => $dir, providers => ['nass'], nass_key => 'secretkey' });
+    $ref->ua(t::Down->new);
+    my %q = (lon => -76.5, lat => 42.4, species => 'Zea mays', year => 2025);
+    my $r = $ref->lookup({ %q, country => 'USA' });
+    like($r->{error}, qr/403/, 'nothing else to use: says why');
+    unlike($r->{error}, qr/secretkey|https?:/, 'without the address or the key');
+    $put->('faostat_yield.json', '{"united states of america":{"56":{"2023":11000,"2024":11200}}}');
+    foreach my $name ('USA', 'United States') {
+        $r = $ref->lookup({ %q, country => $name });
+        is($r->{provider}, 'fao', "$name: the national average instead of nothing") or diag(explain($r));
+        is($r->{level}, 'country', 'said to be national');
+    }
+    $put->('old.json', 'kept');
+    utime(time - 90 * 86400, time - 90 * 86400, "$dir/reference/old.json");
+    is($ref->_get_cached('https://example.org/x', 'old.json', 30), 'kept', 'an older copy when the source is down');
+}
+
 done_testing();

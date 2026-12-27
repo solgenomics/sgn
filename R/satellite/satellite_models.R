@@ -14,7 +14,7 @@
 # A scene: { id, date, scl, red, green, blue, nir, rededge1, swir16, red_offset }
 # (an image path is a url, or a local file for the tests).
 #
-# Output: <base>.results.json, <base>.fields.csv, <base>.indices.csv,
+# Output: <base>.results.json, <base>.fields.csv, <base>.indices.csv, <base>.crop.csv,
 # <base>.site<N>.map.tif. Progress lines start with "[satellite]".
 #
 # Method:
@@ -1409,6 +1409,34 @@ if (do_indices) {
     }
 }
 
+# ---------------------------------------------------------------- field crop check
+
+# which crop each delimited field had, by a model trained beforehand (field_crop.R)
+field_crop <- NULL
+if (isTRUE(inp$models$field_crop)) {
+    source(file.path(SCRIPT_DIR, "field_crop.R"))
+    fc <- inp$field_crop
+    fm <- fc_load(file.path(SCRIPT_DIR, "pretrained", paste0(basename(fc$model), ".json")))
+    rows <- list()
+    for (si in seq_along(sites)) {
+        s <- sites[[si]]
+        targets <- s$targets %||% list()
+        if (!length(targets)) next
+        res_f <- fc_classify(fm, fc$year, targets, s$season_scenes %||% list(), CORES, s$name)
+        site_out[[si]]$field_crop <- res_f
+        for (f in res_f) {
+            p <- if (is.null(f$probabilities)) setNames(as.list(rep(NA, length(fm$classes))), fm$classes) else f$probabilities
+            rows[[length(rows) + 1]] <- data.frame(location = s$name, field = f$name, ha = round(f$ha, 2), season = fc$year, status = f$status,
+                crop = f$class %||% NA, confidence = round(f$confidence %||% NA, 4), clear_dates = f$dates, inside_training_area = f$covered,
+                setNames(p, paste0("prob_", names(p))))
+        }
+    }
+    if (length(rows)) write.csv(do.call(rbind, rows), paste0(out_base, ".crop.csv"), row.names = FALSE)
+    field_crop <- list(model = fm$id, version = fm$version, label = fm$label, crop = fm$crop, year = fc$year, start = fc$start, end = fc$end,
+                       classes = fm$classes, accuracy = fm$accuracy, states = fm$training$states, harvest_years = fm$training$harvest_years,
+                       note = fm$note, min_dates = fm$preprocessing$min_dates, file = if (length(rows)) basename(paste0(out_base, ".crop.csv")) else NULL)
+}
+
 # ---------------------------------------------------------------- output
 
 if (length(fields_rows)) write.csv(do.call(rbind, fields_rows), paste0(out_base, ".fields.csv"), row.names = FALSE)
@@ -1419,7 +1447,7 @@ results <- list(
         pixels_per_area = PX_PER_AREA, cv_folds = CV_FOLDS, min_patch_ha = MIN_PATCH_HA, smooth = SMOOTH, balance = BALANCE,
         yield_model = YIELD_MODEL, predictors = as.list(PREDICTORS), min_dates = MIN_DATES, min_fields = MIN_FIELDS, level = LEVEL * 100),
     train = isTRUE(inp$train), calibration_skipped = inp$calibration_skipped %||% list(),
-    models = inp$models, sites = site_out, crop_map = crop_map, yield = yield, indices = indices,
+    models = inp$models, sites = site_out, crop_map = crop_map, yield = yield, indices = indices, field_crop = field_crop,
     fields_file = if (length(fields_rows)) basename(paste0(out_base, ".fields.csv")) else NULL,
     notes = as.list(notes), software = list(R = R.version.string, terra = as.character(packageVersion("terra")),
         randomForest = if (do_map) as.character(packageVersion("randomForest")) else NULL, GDAL = gdal()))

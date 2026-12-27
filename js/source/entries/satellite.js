@@ -12,6 +12,7 @@
  * red + NIR (NDVI) of the dates that are clear enough.
  */
 
+import { JOB, chooseCrop, choosePeriod, chooseModels, chooseYieldModel } from '../modules/satellite_auto_analysis.js';
 import '../legacy/leaflet.js';
 import { openCog, readWindow, windowFor, latLonToUtm, utmOfEpsg } from '../modules/cog_reader.js';
 
@@ -64,7 +65,7 @@ const S = {
     map: null, layers: null, step: 1, draw: { active: false, pts: [], target: null, where: 'field' },
     labels: [], targets: [], hidden: [], useStep2: true, useStep2Labels: true, showHidden: false,
     // step 5: model, step 6: results
-    models: { crop_map: true, yield: false, indices: false }, crops: [], crop: '', cropOther: '', season: { start: null, end: null },
+    models: { crop_map: true, yield: false, indices: false, field_crop: false }, pretrained: null, fieldCropYear: null, crops: [], crop: '', cropOther: '', season: { start: null, end: null },
     seasonMode: 'detected', seasonNames: [], savedModels: null, savedModelId: null, ana: { start: null, end: null }, anaPreset: 'images', runsList: null, mapMethod: null, mapAreas: null, yieldMode: null, useReference: true, refs: {}, classes: [], calib: [], trialInfo: {}, trialInfoLoading: false, yieldUnit: '', perHa: true,
     settings: {}, mmap: null, mlayers: null, job: { runId: null, timer: null, results: null, site: 0, status: null },
 };
@@ -84,6 +85,10 @@ const satName = sc => {
     return m[1] === 'sentinel-2' ? `Sentinel-2${m[2].toUpperCase()}` : `Landsat ${m[2]}`;
 };
 
+/** An answer that is not JSON, in words. */
+const serverError = code => (code === 404 ? 'this part is not running on the server yet: Breedbase was updated and needs a restart'
+    : code === 502 || code === 503 || code === 504 ? 'the server is busy or restarting, try again in a minute' : `the server had a problem (${code})`);
+
 async function postJSON(path, params) {
     const res = await fetch(`${API}/${path}`, {
         method: 'POST', credentials: 'same-origin',
@@ -91,7 +96,7 @@ async function postJSON(path, params) {
         body: new URLSearchParams(params || {}).toString(),
     });
     let data;
-    try { data = await res.json(); } catch (e) { throw new Error(`The server answered ${res.status}`); }
+    try { data = await res.json(); } catch (e) { throw new Error(serverError(res.status)); }
     if (data.error) throw new Error(data.error);
     return data;
 }
@@ -100,7 +105,7 @@ async function getJSON(path, params) {
     const url = `${API}/${path}?` + new URLSearchParams(params || {}).toString();
     const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
     let data;
-    try { data = await res.json(); } catch (e) { throw new Error(`The server answered ${res.status}`); }
+    try { data = await res.json(); } catch (e) { throw new Error(serverError(res.status)); }
     if (data.error) throw new Error(data.error);
     return data;
 }
@@ -127,6 +132,7 @@ function goStep(n) {
     renderStepper();
     if (S.draw.active && n !== (S.draw.where === 'model' ? 5 : 2)) endDraw();
     renderSiteTabs();
+    renderAutoStart();
     if (n === 2) drawMap(true);
     if (n === 4) showSiteImages();
     if (n === 5) enterModel();
@@ -252,6 +258,7 @@ function renderSiteTabs() {
 /* ---------- locations ---------- */
 
 function renderLocations() {
+    renderAutoStart();
     const q = ($('#sat_loc_search').val() || '').toLowerCase();
     const counts = {};
     S.locations.forEach(l => { counts[typeOf(l)] = (counts[typeOf(l)] || 0) + 1; });
@@ -789,7 +796,7 @@ async function serverImage(sc, info, signal, opt) {
         order = false;
         if ((res.headers.get('Content-Type') || '').includes('image/png')) return await measureServerImage(res, info, g, left, top);
         let data;
-        try { data = await res.json(); } catch (e) { throw new Error(`The server answered ${res.status}`); }
+        try { data = await res.json(); } catch (e) { throw new Error(serverError(res.status)); }
         if (data.error) throw new Error(data.error);
         if (data.not_ordered) throw fail('not_ordered', 'not ordered', { km2: data.km2 });
         if (data.outside) { info.validPct = 0; throw fail('outside', 'The field is outside this image.'); }
@@ -1368,7 +1375,7 @@ async function showBig(i) {
 
 /* ---------- step 5: model ---------- */
 
-const MODEL_NAMES = [['crop_map', 'crop map'], ['yield', 'yield'], ['indices', 'plot indices']];
+const MODEL_NAMES = [['crop_map', 'crop map'], ['yield', 'yield'], ['indices', 'plot indices'], ['field_crop', 'field crop check']];
 const COMMON = { 'Zea mays': 'Maize', 'Zea mays subsp. mays': 'Maize', 'Nicotiana tabacum': 'Tobacco', 'Glycine max': 'Soybean', 'Manihot esculenta': 'Cassava',
     'Oryza sativa': 'Rice', 'Triticum aestivum': 'Wheat', 'Sorghum bicolor': 'Sorghum', 'Saccharum officinarum': 'Sugarcane', 'Phaseolus vulgaris': 'Common bean',
     'Coffea arabica': 'Coffee', 'Gossypium hirsutum': 'Cotton', 'Solanum tuberosum': 'Potato', 'Ipomoea batatas': 'Sweet potato', 'Musa': 'Banana', 'Dioscorea': 'Yam' };
@@ -1658,6 +1665,11 @@ function readiness() {
             ? `Fields to estimate: ${targets ? `${targets}${fromStep2 ? ` (${fromStep2} from step 2)` : ''}` : 'none delimited'}${withMap ? ` + the ${cropLabel()} areas the crop map finds` : ''}`
             : 'Fields to estimate: none. Delimit the field in step 2 (farm fields or a trial), draw one on the map below, or add the crop map' });
     }
+    if (S.models.field_crop) {
+        const m = fieldCropModel(), n = sites.reduce((t, st) => t + siteTargets(st).length, 0);
+        items.push({ ok: !!(m && S.fieldCropYear), text: m && S.fieldCropYear ? `Field crop check: ${m.label}, season ${S.fieldCropYear - 1}/${String(S.fieldCropYear).slice(2)}` : 'Field crop check: choose the season' });
+        items.push({ ok: n > 0, text: n ? `Fields to check: ${n}` : 'Fields to check: none. Delimit the field in step 2, or draw one on the map below' });
+    }
     if (S.models.indices) {
         const withPlots = sites.filter(st => st.field && st.field.kind === 'plots');
         items.push({ ok: withPlots.length > 0, text: withPlots.length ? `Plot indices: ${withPlots.map(st => `${st.trial.name} (${st.field.count} plots)`).join(', ')}` : 'Plot indices need a location whose field (step 2) is a trial with plot coordinates' });
@@ -1736,10 +1748,35 @@ function renderModel() {
     // yield
     $('#sat_yield_box').toggle(!!S.models.yield);
     if (S.models.yield) renderYieldSetup();
+    renderFieldCropSetup();
     // site name, draw status, readiness
     $('#sat_model_site').text(S.loc ? (S.sites.length > 1 ? S.loc.name : '') : '');
     renderModelDraw();
     renderReady();
+}
+
+const fieldCropModel = () => (S.pretrained || [])[0];
+const cropWord = c => { const w = String(c || '').replace(/_/g, ' '); return w.charAt(0).toUpperCase() + w.slice(1); };
+
+/** Field crop check: the model shipped with Breedbase, the season to look at and the fields. */
+function renderFieldCropSetup() {
+    const box = $('#sat_field_crop_box').toggle(!!S.models.field_crop);
+    if (!S.models.field_crop) return;
+    if (S.pretrained === null) {
+        S.pretrained = [];
+        getJSON('pretrained').then(r => { S.pretrained = r.models; const m = fieldCropModel(); if (m && !S.fieldCropYear) S.fieldCropYear = m.years[0]; renderModel(); })
+            .catch(err => { box.html(`<div class="text-danger sat-small">${esc(err.message)}</div>`); });
+    }
+    const m = fieldCropModel();
+    if (!m) { box.html('<div class="sat-small sat-muted">Reading the model…</div>'); return; }
+    const t = m.accuracy.per_class.find(k => k.class === m.crop) || {};
+    const fields = siteTargets(S.sites[S.cur] || S);
+    box.html(`<h4>Which crop each field had: ${esc(m.label)}</h4>`
+        + `<div class="sat-inline-row" style="margin-top:0"><div><label class="sat-label" for="sat_fc_year">Season</label><select id="sat_fc_year" class="form-control input-sm">${m.years.map(y => `<option value="${y}"${+y === +S.fieldCropYear ? ' selected' : ''}>${y - 1}/${String(y).slice(2)} (July ${y - 1} to April ${y})</option>`).join('')}</select></div></div>`
+        + `<div class="sat-help">Reads its own season of images, whatever the period above. It chooses between ${m.classes.map(c => esc(cropWord(c).toLowerCase())).join(', ')}; any other crop is given the nearest of these.</div>`
+        + `<div class="sat-warn"><b>Screening only.</b> In validation it found ${fmt(100 * t.recall, 0)}% of the tobacco fields, and ${fmt(100 * t.precision, 0)}% of the fields it called tobacco were tobacco; most of the confusion is with corn. `
+        + `Trained on ${fmt(m.accuracy.fields, 0)} fields of ${Object.entries(m.training.states).map(([k, n]) => `${esc(k)} (${n})`).join(', ')}, harvests of ${m.training.harvest_years.join(' and ')}: less accurate elsewhere and in other seasons.</div>`
+        + `<div class="sat-small" style="margin:6px 0">${fields.length ? `Fields: ${fields.map(f => `${esc(f.name)} (${ringHa(f.ring).toFixed(1)} ha)`).join(', ')}` : 'No field yet: delimit it in step 2 or draw it here.'} <button type="button" class="btn btn-default btn-xs" id="sat_fc_draw">+ Draw a field</button></div>`);
 }
 
 /** The checklist, run button and summary only (typing in a table must not redraw it: the focus would be lost). */
@@ -1942,8 +1979,8 @@ function drawModelMap(fit) {
             poly(l.ring, { color: '#fff', weight: 1, fillColor: k.color, fillOpacity: 0.65 }, `Example: ${esc(k.name)}`, () => { S.labels = S.labels.filter((x, j) => j !== i); });
         });
     }
-    if (S.models.yield) {
-        if (S.yieldMode !== 'index') S.calib.forEach((f, i) => { if (f.site === (S.loc && S.loc.name)) poly(f.ring, { color: '#fff', weight: 2, dashArray: '5 4', fillOpacity: 0.1 }, `Calibration: ${esc(f.name)}`, () => { S.calib.splice(i, 1); }); });
+    if (S.models.yield || S.models.field_crop) {
+        if (S.models.yield && S.yieldMode !== 'index') S.calib.forEach((f, i) => { if (f.site === (S.loc && S.loc.name)) poly(f.ring, { color: '#fff', weight: 2, dashArray: '5 4', fillOpacity: 0.1 }, `Calibration: ${esc(f.name)}`, () => { S.calib.splice(i, 1); }); });
         if (S.useStep2 !== false) step2Targets(S).forEach(f => poly(f.ring, { color: '#22d3ee', weight: 2, dashArray: '6 4', fillOpacity: 0.08 }, `To estimate (step 2): ${esc(f.name)}`));
         S.targets.forEach((f, i) => poly(f.ring, { color: '#22d3ee', weight: 2, fillOpacity: 0.12 }, `To estimate: ${esc(f.name)}`, () => { S.targets = S.targets.filter((x, j) => j !== i); }));
     }
@@ -2021,20 +2058,22 @@ function runPayload() {
             const a = areaOf(st);
             return {
                 id: st.loc.id, name: st.loc.name, center: [a.lon, a.lat], size_m: a.sizeM,
-                labels: !S.models.crop_map ? [] : (mapMethod() === 'standard' ? step2Labels(st) : siteLabels(st)).map(l => ({ class: l.class, ring: l.ring })), targets: S.models.yield ? siteTargets(st).map(x => ({ name: x.name, ring: x.ring })) : [],
+                labels: !S.models.crop_map ? [] : (mapMethod() === 'standard' ? step2Labels(st) : siteLabels(st)).map(l => ({ class: l.class, ring: l.ring })), targets: S.models.yield || S.models.field_crop ? siteTargets(st).map(x => ({ name: x.name, ring: x.ring })) : [],
                 plots_trial_id: S.models.indices && st.field && st.field.kind === 'plots' ? st.trial.id : null,
                 // the selected area: the field(s) of step 2 and those drawn to estimate (none: the whole square)
                 area: step2Targets(st).concat(st.targets || []).map(x => x.ring).filter(r => r && r.length >= 3),
                 exclude_scenes: (st.hidden || []).filter(id => /^[A-Za-z0-9_]+$/.test(id)),
             };
         }),
+        field_crop: S.models.field_crop ? { model: (fieldCropModel() || {}).id, year: S.fieldCropYear } : null,
         yield: S.models.yield ? { mode: ['index', 'saved'].includes(S.yieldMode) ? S.yieldMode : 'calibrated', saved_model_id: S.yieldMode === 'saved' ? S.savedModelId : null,
             reference: S.yieldMode === 'index' && S.useReference, map_areas: mapAreasOn(), season_mode: S.seasonMode, trait_name: S.yieldMode === 'calibrated' ? 'Yield of the fields drawn' : '', unit: S.yieldUnit, per_ha: S.perHa, season: { ...S.season } } : {},
         calibration: S.models.yield && S.yieldMode === 'calibrated' ? S.calib.filter(c => c.yield !== '' && isFinite(+c.yield)).map(c => ({ name: c.name, site: c.site, ring: c.ring, yield: +c.yield, start: c.start, end: c.end })) : [],
     };
 }
 
-async function startRun() {
+/** quiet: errors go to the caller (the automatic analysis) instead of a dialog */
+async function startRun(quiet) {
     $('#sat_run').prop('disabled', true);
     try {
         const r = await postJSON('run', { request: JSON.stringify(runPayload()), notify: $('#sat_notify').prop('checked') ? 1 : '' });
@@ -2043,8 +2082,169 @@ async function startRun() {
         S.runsList = null; loadRuns();
         goStep(6);
     } catch (err) {
-        alert(err.message);
         renderModel();
+        if (quiet === true) throw err;
+        alert(err.message);
+    }
+}
+
+/* ---------- let Breedbase do the whole job ---------- */
+
+const STOPPED = new Error('stopped');
+const calm = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function renderAutoStart() {
+    const n = S.sites.length, on = !!(S.auto && S.auto.on);
+    $('#sat_auto_start').toggle(S.step === 1 && !on);
+    $('#sat_auto').toggle(S.step === 1 || !!S.auto);
+    $('#sat_auto_go').prop('disabled', !n);
+    $('#sat_auto_sites').text(n ? `${n} location${n === 1 ? '' : 's'} selected` : 'Select one or more locations below first');
+}
+
+function stopAuto() {
+    if (!S.auto || !S.auto.on) return;
+    S.auto.on = false;
+    $('#sat_auto_now').text('Stopping…');
+}
+
+/** From the locations selected to the results: fields, period, images, models, run. */
+async function autoJob() {
+    if ((S.auto && S.auto.on) || !S.sites.length) return;
+    const A = S.auto = { on: true };
+    const check = () => { if (S.auto !== A || !A.on) throw STOPPED; };
+    const now = (text, pct) => { check(); $('#sat_auto_now').text(text); if (pct !== undefined) $('#sat_auto_bar').css('width', `${pct}%`); };
+    const log = text => { check(); $('#sat_auto_log').append(`<li class="ok">${esc(text)}</li>`); };
+    // what could not be used is not an error: said once, at the end
+    const notes = [];
+    const note = text => { check(); if (!notes.includes(text)) notes.push(text); };
+    const showNotes = () => $('#sat_auto_notes').html(`<b>Good to know</b><ul>${notes.map(t => `<li>${esc(t)}</li>`).join('')}</ul>`).toggle(notes.length > 0);
+    const beat = async (ms = 1500) => { await sleep(calm() ? 200 : ms); check(); };
+    const until = async (test, ms) => { for (const t0 = Date.now(); !test() && Date.now() - t0 < ms;) { await sleep(200); check(); } };    // eslint-disable-line no-await-in-loop
+    $('#sat_auto_start').hide(); $('#sat_auto_run, #sat_auto_stop, #sat_auto_spin').show();
+    $('#sat_auto_log').empty(); $('#sat_auto_notes').hide(); $('#sat_auto_title').text('Breedbase is doing the analysis'); $('#sat_auto_bar').css('width', 0);
+    try {
+        if (S.sites.length > 20) throw new Error('One analysis takes at most 20 locations: remove some and start again.');
+        now('Looking at the trials of these locations…', 4);
+        S.datesTouched = true;    // the period is chosen here, not by the trial shown
+        const sites = allSites().slice();
+        await until(() => sites.every(st => st.trials !== null) && S.crops.length, 60000);
+        const name = st => st.loc.name;
+        const lost = sites.filter(st => !st.point && !(st.trials || []).length && !st.field);
+        if (lost.length) throw new Error(`No coordinates: ${lost.map(name).join(', ')}. Pick the field on the map (step 2), or remove the location.`);
+        // the latest trials the satellite can have seen
+        const old = iso(new Date(Date.now() - JOB.minAge * 86400000));
+        const recent = st => (st.trials || []).filter(t => (st.trial && t.id === st.trial.id) || (t.planting && t.planting >= JOB.firstDate && t.planting <= old))
+            .sort((a, b) => String(b.planting).localeCompare(String(a.planting))).slice(0, 60);
+        const ids = [...new Set(sites.flatMap(st => recent(st).map(t => t.id)))].filter(id => !(id in S.trialInfo));
+        for (let i = 0; i < ids.length; i += 50) {    // eslint-disable-line no-restricted-syntax
+            now(`Looking at the trials of these locations: ${i} of ${ids.length}…`, 4 + 12 * i / ids.length);
+            const q = { trial_ids: ids.slice(i, i + 50).join(',') };
+            const { trials, error } = await getJSON('trial_info', q).catch(() => getJSON('trial_info', q)).catch(err => ({ trials: [], error: err.message }));    // eslint-disable-line no-await-in-loop
+            check();
+            trials.forEach(t => { S.trialInfo[t.trial_id] = t; });
+            if (error) { console.warn('automatic analysis:', error); note('Some trials could not be read at this moment, so they were not used'); }
+        }
+        // a trial or fields the user already chose are kept
+        const info = sites.map(st => ({ id: st.loc.id, trials: (st.trial ? [st.trial] : st.field ? [] : recent(st)).map(t => S.trialInfo[t.id]).filter(Boolean) }));
+        const c = chooseCrop(info, S.crops.map(x => x.species), S.preferredCrop, today());
+        if (!c.crop) throw new Error('The crop could not be found: choose it in step 5.');
+        S.crop = c.crop; S.classes = []; S.mapMethod = null;
+        log(`Crop: ${cropLabel()}, ${c.why}`);
+        const plan = choosePeriod(info, c.crop, today());
+        await beat();
+
+        goStep(2);
+        for (const [i, st] of sites.entries()) {    // eslint-disable-line no-restricted-syntax
+            now(`Finding the field of ${name(st)}…`, 18 + 20 * i / sites.length);
+            useSite(S.sites.indexOf(st));
+            const t = plan.trials[st.loc.id];
+            /* eslint-disable no-await-in-loop */
+            if (t && !st.field) { setMode('trial'); await chooseTrial(t.trial_id); check(); saveSite(); }
+            if (!st.field) {
+                if (!st.point) throw new Error(`${name(st)} has no coordinates and no trial with a field. Pick the field on the map, or remove the location.`);
+                setMode('point'); S.size = 2000; renderControls(); drawMap(true); saveSite();
+            }
+            log(st.field ? `${name(st)}: ${st.trial ? `trial ${st.trial.name}, ${st.field.kind === 'plots' ? `${st.field.count} plots with coordinates` : 'its drawn field'}` : 'the fields you drew'}`
+                : `${name(st)}: no trial field for this period, so the 2 km around the location`);
+            await beat(sites.length > 5 ? 600 : 1500);
+            /* eslint-enable no-await-in-loop */
+        }
+        const state = allSites().map(st => ({ country: st.loc.country, targets: siteTargets(st).length, plots: st.field && st.field.kind === 'plots' ? 1 : 0 }));
+        if (S.pretrained === null) S.pretrained = await getJSON('pretrained').then(r => r.models || []).catch(() => []);
+        check();
+        const fcYear = ((fieldCropModel() || {}).years || []).find(y => `${y - 1}-07-01` <= plan.end && `${y}-04-30` >= plan.start);
+        const choice = chooseModels(state, c.crop, fcYear);
+        if (!Object.values(choice.models).some(Boolean)) {
+            throw new Error(`${cropLabel()} needs a field to analyse: only maize can be found on the map by itself. Draw the field here in step 2, or add plot coordinates to a trial, and start again.`);
+        }
+
+        goStep(3);
+        S.preset = ''; [S.start, S.end] = [plan.start, plan.end];
+        $('#sat_start').val(S.start); $('#sat_end').val(S.end);
+        S.ana = { start: null, end: null }; S.anaPreset = 'images'; S.season = { start: S.start, end: S.end }; S.sources.sentinel2 = true;
+        renderControls();
+        now('Choosing the period…', 40);
+        log(`Period: ${fmtDate(S.start)} – ${fmtDate(S.end)}${Object.keys(plan.trials).length ? ', the season of the trials' : ', the last 12 months'}${isMaize() ? ' (a whole year, as the maize curve needs)' : ''}`);
+        await beat();
+
+        goStep(4);
+        let dates = 0;
+        for (const [i, st] of sites.entries()) {    // eslint-disable-line no-restricted-syntax
+            now(`Searching the satellite images of ${name(st)}…`, 45 + 20 * i / sites.length);
+            const a = areaOf(st), [[s, w], [n, e]] = squareBounds(a);
+            const q = { west: w.toFixed(6), south: s.toFixed(6), east: e.toFixed(6), north: n.toFixed(6), start: S.start, end: S.end, sources: 'sentinel2' };
+            const r = await getJSON('scenes', q).catch(() => getJSON('scenes', q)).catch(err => ({ error: err.message }));    // eslint-disable-line no-await-in-loop
+            check();
+            const got = new Set((r.scenes || []).map(x => x.date)).size, clear = new Set((r.scenes || []).filter(x => (x.tile_cloud ?? 0) <= 60).map(x => x.date)).size;
+            dates += got;
+            if (r.error) { console.warn('automatic analysis:', r.error); note(`${name(st)}: the images could not be counted at this moment; the analysis searches them again by itself`); }
+            else {
+                log(`${name(st)}: ${got} image dates, ${clear} of them mostly without cloud`);
+                if (clear < 6) note(`${name(st)} had few days without cloud in this period, so its results will be less certain`);
+            }
+            status(`<b>${dates}</b> image dates found.`);
+        }
+        await beat();
+
+        // a saved model of the crop when one was validated well, else the index with the regional average
+        S.savedModels = await getJSON('models').then(r => r.models || []).catch(() => S.savedModels || []);
+        check();
+        const ym = choice.models.yield && chooseYieldModel(S.savedModels, c.crop);
+        S.models = choice.models; S.mapAreas = choice.models.crop_map ? choice.mapAreas : null;
+        S.seasonMode = 'detected'; S.yieldModeAuto = false; S.yieldMode = ym ? 'saved' : 'index'; S.useReference = true;
+        S.savedModelId = ym ? String(ym.id) : null;
+        if (fcYear) S.fieldCropYear = fcYear;
+        goStep(5);
+        now('Choosing the models…', 72);
+        await beat(800);
+        if (S.models.crop_map) log('Crop map: maize is found by its season curve, without drawing examples');
+        if (S.models.yield) {
+            log(ym ? `Yield: your trained model "${ym.name}" (R² ${fmt(ym.properties.metrics.r2, 2)} in validation), the best one saved for ${cropLabel()}`
+                : `Yield: relative index, scaled by the regional average when public statistics have it. No good trained model of ${cropLabel()} is saved yet`);
+        }
+        if (S.models.indices) log('Vegetation indices of every plot, on every clear date');
+        if (S.models.field_crop) log(`Field crop check with the tobacco model of Breedbase, season ${fcYear - 1}/${String(fcYear).slice(2)}`);
+        const bad = readiness().filter(r => !r.ok);
+        if (bad.length) throw new Error(`Before running: ${bad.map(r => r.text).join('; ')}`);
+        await beat(2500);
+
+        now('Starting the analysis…', 90);
+        $('#sat_notify').prop('checked', $('#sat_auto_notify').prop('checked'));
+        $('#sat_auto_stop').hide();    // from here on it runs on the server
+        await startRun(true);
+        showNotes();
+        $('#sat_auto_title').text('The analysis has started: you can leave this page');
+        $('#sat_auto_now').text(`${S.job.notify ? `An email with the link to the results will be sent to ${S.job.notify}.` : 'Find the results later on this page, in Earlier analyses, or in your profile (Jobs).'} If you stay, they open below.`); $('#sat_auto_bar').css('width', '100%');
+        A.on = false;
+        $('#sat_auto_spin').hide();
+    } catch (err) {
+        if (S.auto !== A) return;
+        A.on = false;
+        showNotes();
+        $('#sat_auto_spin, #sat_auto_stop').hide();
+        if (err === STOPPED) { $('#sat_auto_title').text('Stopped'); $('#sat_auto_now').text('Nothing was started. What was chosen so far is kept: continue in the steps below.'); }
+        else { $('#sat_auto_title').text('Breedbase could not finish by itself'); $('#sat_auto_now').text(err.message); }
+        renderAutoStart();
     }
 }
 
@@ -2301,7 +2501,12 @@ function renderResults() {
     if (R.yield && R.yield.mode === 'index') { /* no yield value */ } else if (tot && R.yield.per_ha && tot.production !== null) tiles.push([fmt(tot.production, 0), `production (${esc(R.yield.unit || 'yield')} × ha${rough})`]);
     else if (tot && tot.mean_yield !== null) tiles.push([fmt(tot.mean_yield), `mean yield${R.yield.unit ? ` (${esc(R.yield.unit)}${rough})` : rough ? ' (rough)' : ''}`]);
     $('#sat_res_stats').html(tiles.map(([v, l]) => `<div class="sat-stat"><div class="v">${v}</div><div class="l">${l}</div></div>`).join(''));
-    renderReport(R, s);
+    // the report describes the crop map, yield and indices: not made for a field crop check alone
+    const others = !R.models || R.models.crop_map || R.models.yield || R.models.indices;
+    $('#sat_report, #sat_res_stats').toggle(!!others);
+    if (others) renderReport(R, s);
+    $('#sat_res_fc_card').toggle(!!R.field_crop);
+    if (R.field_crop) renderFieldCrop(R, s);
     // map
     $('#sat_res_map_card').toggle(!!R.crop_map);
     if (R.crop_map) renderResultMap(R, s);
@@ -2319,6 +2524,35 @@ function renderResults() {
                 : `<button type="button" class="btn btn-primary btn-xs sat-save-ind" data-trial="${x.indices.trial_id}">Store as phenotypes of the trial</button>`)
             + '<div class="sat-small sat-muted">Traits satellite NDVI / NDRE / EVI (time series, one value per image date). A 10 m pixel is larger than most plots: neighbouring plots share pixels.</div></div>';
     }).join('') : '<span class="sat-muted">No plot had a clear date.</span>');
+}
+
+/** The crop of each field by the pretrained model: most likely class, probability of its crop, and what weakens the answer. */
+function renderFieldCrop(R, s) {
+    const F = R.field_crop, rows = s.field_crop || [];
+    const t = F.accuracy.per_class.find(k => k.class === F.crop) || {};
+    $('#sat_res_fc_csv').attr('href', F.file ? fileUrl('crop.csv') : '#').toggle(!!F.file);
+    const why = f => [
+        f.covered ? '' : 'outside the area the model was trained on',
+        f.trimmed ? '' : 'very small field: its pixels mix with the neighbours',
+        f.longest_gap > 60 ? `${Math.round(f.longest_gap)} days without a clear image` : '',
+        F.harvest_years.includes(+F.year) ? '' : 'season not seen in training',
+    ].filter(Boolean);
+    const line = f => {
+        const head = `<td>${esc(f.name)}</td><td class="num">${fmt(f.ha, 1)}</td>`;
+        if (f.status !== 'ok') return `<tr>${head}<td colspan="3" class="sat-muted">Not enough clear images (${f.dates} of the ${F.min_dates} needed)</td><td class="num">${f.dates}</td><td></td></tr>`;
+        const top = Object.entries(f.probabilities).sort((a, b) => b[1] - a[1]);
+        const sure = f.confidence >= 0.5;
+        const p = f.probabilities[F.crop];
+        return `<tr title="${esc(top.map(([k, v]) => `${cropWord(k)} ${Math.round(100 * v)}%`).join(', '))}">${head}`
+            + `<td>${sure ? `<b>${esc(cropWord(f.class))}</b>` : `<span class="text-warning">Uncertain</span>: ${esc(cropWord(top[0][0]))} or ${esc(cropWord(top[1][0]).toLowerCase())}`}</td>`
+            + `<td class="num">${Math.round(100 * f.confidence)}%</td>`
+            + `<td style="min-width:120px"><div style="display:flex;align-items:center;gap:6px"><span style="flex:1;height:8px;border-radius:4px;background:#e5e7eb;overflow:hidden"><span style="display:block;height:100%;width:${Math.round(100 * p)}%;background:#2b7a4b"></span></span>${Math.round(100 * p)}%</div></td>`
+            + `<td class="num">${f.dates}</td><td class="sat-small text-warning">${why(f).map(esc).join('; ')}</td></tr>`;
+    };
+    $('#sat_res_fc').html(`<div class="sat-small" style="margin-bottom:6px">Season ${F.year - 1}/${String(F.year).slice(2)} (${fmtDate(F.start)} – ${fmtDate(F.end)}) · model <b>${esc(F.label)}</b>, version ${esc(F.version)}</div>`
+        + (rows.length ? `<table class="sat-mini-table"><thead><tr><th>Field</th><th class="num">ha</th><th>Most likely crop</th><th class="num">Confidence</th><th>Probability of ${esc(F.crop)}</th><th class="num">Clear dates</th><th>Caution</th></tr></thead><tbody>${rows.map(line).join('')}</tbody></table>`
+            : '<span class="sat-muted">No field at this location.</span>')
+        + `<div class="sat-warn" style="margin-top:8px"><b>Screening only, not proof of what was planted.</b> In validation ${fmt(100 * t.precision, 0)}% of the fields called ${esc(F.crop)} were ${esc(F.crop)}, and ${fmt(100 * t.recall, 0)}% of the ${esc(F.crop)} fields were found (${esc(F.accuracy.method)}).</div>`);
 }
 
 function renderResultMap(R, s) {
@@ -2598,8 +2832,12 @@ $(async function () {
     });
     window.addEventListener('beforeunload', ev => {
         saveSite();
-        if (S.sites.some(st => st.trialDirty)) { ev.preventDefault(); ev.returnValue = ''; }
+        if (S.sites.some(st => st.trialDirty) || (S.auto && S.auto.on)) { ev.preventDefault(); ev.returnValue = ''; }
     });
+    $('#sat_auto_go').on('click', autoJob);
+    $('#sat_auto_stop').on('click', stopAuto);
+    // the user takes over: the automatic steps stop
+    $('#sat_stepper, .sat-pane').on('click change', e => { if (e.originalEvent) stopAuto(); });
     $('#sat_stepper').on('click', 'li', function () { goStep(+$(this).data('step')); });
     $('.sat-app').on('click', '.sat-next', function () { goStep(+$(this).data('to')); });
     $('#sat_field_mode').on('click', '.sat-option', function (ev) { ev.preventDefault(); setMode($(this).data('v')); });
@@ -2642,6 +2880,8 @@ $(async function () {
         renderModel(); drawModelMap(false);
         if (k === 'yield' && S.models.yield) loadTrialInfo();
     });
+    $('#sat_field_crop_box').on('change', '#sat_fc_year', function () { S.fieldCropYear = +$(this).val(); renderReady(); });
+    $('#sat_field_crop_box').on('click', '#sat_fc_draw', () => startDraw('target', 'model'));
     $('#sat_crop').on('change', function () {
         S.crop = $(this).val();
         renderModel();
@@ -2717,7 +2957,7 @@ $(async function () {
     $('#sat_full_report').on('click', () => {
         // everything that applies to the area: crop map, yield with seasons (calibrated if fields of known yield exist), plot indices
         const plots = allSites().some(st => st.field && st.field.kind === 'plots');
-        S.models = { crop_map: true, yield: true, indices: plots };
+        S.models = { ...S.models, crop_map: true, yield: true, indices: plots };
         if (isMaize()) S.mapMethod = 'standard';
         S.seasonMode = 'detected';
         S.yieldMode = calibCount() >= +setting('min_fields') ? 'calibrated' : S.savedModelId ? 'saved' : 'index';
@@ -2814,6 +3054,7 @@ $(async function () {
         S.seasonNames = r.seasons || [];
         S.seasonCountries = r.season_countries || [];
         // the site's species (sgn.conf preferred_species), else the one with most accessions
+        S.preferredCrop = r.preferred || '';
         if (!S.crop) S.crop = r.preferred && S.crops.some(c => c.species === r.preferred) ? r.preferred : (S.crops[0] || {}).species || '';
         if (S.step === 5) renderModel();
     }).catch(() => { /* the crop can still be typed */ });

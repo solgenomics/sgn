@@ -25,6 +25,7 @@ public buckets.
   GET /ajax/satellite/datasets    datasets to calibrate the yield model on
   GET /ajax/satellite/dataset_info     trials and traits of a dataset (>= 8 trials, >= 1 trait)
   GET /ajax/satellite/models      saved trained yield models
+  GET /ajax/satellite/pretrained  crop models shipped with Breedbase (field crop check)
   POST /ajax/satellite/save_model save a run's trained model (Breedbase analysis model)
   GET /ajax/satellite/reference   public average yield of the crop around a point (IBGE PAM / FAOSTAT)
   GET /ajax/satellite/sources     the satellites this server offers (never a key)
@@ -575,8 +576,8 @@ sub run :Path('/ajax/satellite/run') Args(0) {
     $req->{statistics} = { providers => _stat_providers($c), nass_key => $c->config->{satellite_nass_api_key} };
 
     my @names = map { $_->{name} } @{ $req->{sites} };
-    my $label = join(' + ', grep { $req->{models}{$_} } qw(crop_map yield indices));
-    $label =~ s/crop_map/crop map/; $label =~ s/indices/plot indices/;
+    my $label = join(' + ', grep { $req->{models}{$_} } qw(crop_map yield indices field_crop));
+    $label =~ s/crop_map/crop map/; $label =~ s/field_crop/field crop check/; $label =~ s/indices/plot indices/;
     _launch($c, $req, { model_used => (($req->{yield} || {})->{saved_model} || {})->{name}, name => "Satellite $label: " . join(', ', @names[0 .. ($#names > 2 ? 2 : $#names)]) . (@names > 3 ? ' ...' : ''),
                         sites => [ map { { id => $_->{id}, name => $_->{name} } } @{ $req->{sites} } ] });
 }
@@ -700,7 +701,7 @@ sub results :Path('/ajax/satellite/results') Args(0) {
 
 =head2 file
 
-Params run_id, name (fields.csv, indices.csv, siteN.map.tif). The file as a download.
+Params run_id, name (fields.csv, indices.csv, crop.csv, siteN.map.tif). The file as a download.
 
 =cut
 
@@ -709,7 +710,7 @@ sub file :Path('/ajax/satellite/file') Args(0) {
     return if !_login($c);
     my ($run_id, $meta) = _my_run($c) or return;
     my $name = $c->req->param('name') // '';
-    return _fail($c, 'Unknown file.') if $name !~ /^(fields\.csv|indices\.csv|site\d{1,2}\.map\.tif|log)$/;
+    return _fail($c, 'Unknown file.') if $name !~ /^(fields\.csv|indices\.csv|crop\.csv|site\d{1,2}\.map\.tif|log)$/;
     my $path = _work_dir($c) . "/$run_id.$name";
     return _fail($c, 'This file does not exist.') if !-e $path;
     my $type = $name =~ /\.csv$/ ? 'text/csv' : $name eq 'log' ? 'text/plain' : 'image/tiff';
@@ -933,6 +934,19 @@ sub models :Path('/ajax/satellite/models') Args(0) {
     $c->stash->{rest} = { models => \@out };
 }
 
+=head2 pretrained
+
+{ models => [ ... ] }: the models shipped with Breedbase that tell which crop
+a delimited field had (CXGN::Satellite::Run pretrained_models).
+
+=cut
+
+sub pretrained :Path('/ajax/satellite/pretrained') Args(0) {
+    my ($self, $c) = @_;
+    return if !_login($c);
+    $c->stash->{rest} = { models => CXGN::Satellite::Run->new({ schema => _schema($c) })->pretrained_models };
+}
+
 # ---------------------------------------------------------------------------
 # Training a yield model (/breeders/satellite/train)
 # ---------------------------------------------------------------------------
@@ -985,11 +999,31 @@ sub train_regions :Path('/ajax/satellite/train_regions') Args(0) {
     $c->stash->{rest} = $res;
 }
 
+=head2 train_trials
+
+Params species, kg_ha. The trials the automatic training can learn from
+(CXGN::Satellite::Run yield_trials), in the form of dataset_info.
+
+=cut
+
+sub train_trials :Path('/ajax/satellite/train_trials') Args(0) {
+    my ($self, $c) = @_;
+    return if !_login($c);
+    my $species = $c->req->param('species') // '';
+    return _fail($c, 'Choose the crop.') if $species !~ /\S/;
+    my $r = CXGN::Satellite::Run->new({ schema => _schema($c) })->yield_trials($species, { kg_ha => $c->req->param('kg_ha') ? 1 : 0 });
+    my $n = @{ $r->{trials} };
+    $c->stash->{rest} = { id => 'auto', name => "trials of $species with yield", trials => $r->{trials}, traits => ($r->{trait} ? [ $r->{trait} ] : []), fields => $r->{fields},
+                          found => $r->{found}, unit => $r->{unit} // '', per_ha => $r->{per_ha} // 0, outliers => 0,
+                          ok => ($n >= 8 ? 1 : 0), problems => ($n >= 8 ? [] : [ "it has $n usable trial(s); at least 8 are needed" ]) };
+}
+
 =head2 train_run
 
 POST. Param request (JSON): { crop, trait_name, unit, per_ha, settings,
 regions => { ufs, years, keys => [ "mun_code|year|season" ] },
-dataset_id, trait_id }. The municipalities' yields are read again from IBGE
+dataset_id, trait_id (or dataset_id 'auto' with trial_ids: the trials chosen by the
+automatic training) }. The municipalities' yields are read again from IBGE
 here (never taken from the page); the dataset gives the trials. Starts the
 training job: { run_id, job_id, skipped, notify }.
 
@@ -1149,12 +1183,24 @@ sub _training_request {
         $in->{region_provider_label} = $prov->{label};
     }
     $in->{region_rows} = \@rows;
-    if (($in->{dataset_id} // '') =~ /^\d+$/) {
-        my ($ds, $err) = _dataset($c, $in->{dataset_id});
-        return (undef, $err) if $err;
-        my @trials = map { $_->[0] } @{ $ds->retrieve_trials() || [] };
-        my %traits = map { $_->[0] => $_->[1] } @{ $ds->retrieve_traits() || [] };
-        return (undef, 'The dataset "' . $ds->name . '" has ' . scalar(@trials) . ' trial(s); training needs at least 8.') if @trials < 8;
+    if (($in->{dataset_id} // '') =~ /^(\d+|auto)$/) {
+        my ($ds, @trials, %traits, $name);
+        if ($1 eq 'auto') {
+            # looked up again here: the page only says which of them it keeps
+            my $t = CXGN::Satellite::Run->new({ schema => _schema($c) })->yield_trials($in->{crop} // '', { kg_ha => @rows ? 1 : 0 });
+            my %keep = map { $_ => 1 } grep { defined && !ref } @{ ref $in->{trial_ids} eq 'ARRAY' ? $in->{trial_ids} : [] };
+            @trials = grep { $keep{$_} } map { $_->{id} } @{ $t->{trials} };
+            %traits = ($t->{trait}{id} => $t->{trait}{name}) if $t->{trait};
+            $name = 'trials chosen by Breedbase';
+            ($in->{unit}, $in->{per_ha}) = ($t->{unit}, $t->{per_ha}) if !@rows;
+        } else {
+            ($ds, my $err) = _dataset($c, $in->{dataset_id});
+            return (undef, $err) if $err;
+            @trials = map { $_->[0] } @{ $ds->retrieve_trials() || [] };
+            %traits = map { $_->[0] => $_->[1] } @{ $ds->retrieve_traits() || [] };
+            $name = $ds->name;
+        }
+        return (undef, 'The dataset "' . $name . '" has ' . scalar(@trials) . ' trial(s); training needs at least 8.') if @trials < 8;
         return (undef, 'Choose the trait of the dataset to train on.') if ($in->{trait_id} // '') !~ /^\d+$/ || !$traits{ $in->{trait_id} };
         $in->{trait_name} = $traits{ $in->{trait_id} } if !@rows;
         $in->{calibration_trials} = \@trials;
@@ -1166,7 +1212,7 @@ sub _training_request {
             my @not = grep { my $t = $_; !grep { $_ eq $short } @{ $run->validated_traits($t) } } @trials;
             return (undef, scalar(@not) . ' trial(s) of the dataset are not validated for this trait: validate them in Phenotype Quality Control (/tools/qualitycontrol) to remove the outliers, or continue with the values as they are.') if @not;
         }
-        $in->{dataset_outliers} = $ds->outliers() || [];
+        $in->{dataset_outliers} = ($ds ? $ds->outliers() : undef) || [];
     }
     my ($req, $err) = try { CXGN::Satellite::Run->new({ schema => _schema($c) })->build_training_request($in, $ref) } catch { (undef, "$_") };
     return (undef, $err) if $err;

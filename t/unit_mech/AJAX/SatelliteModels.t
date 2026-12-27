@@ -12,6 +12,7 @@ use Test::More;
 use Test::WWW::Mechanize;
 use JSON;
 use SGN::Model::Cvterm;
+use CXGN::Satellite::Run;
 
 my $f = SGN::Test::Fixture->new();
 my $schema = $f->bcs_schema;
@@ -86,6 +87,54 @@ like(run_req($jane, { dates => $dates, models => { yield => 1 }, sites => [ $sit
 like(run_req($jane, { dates => $dates, models => { yield => 1 }, sites => [ $site->() ], calibration_trials => [ $pheno_trial_id ], yield => { trait_id => $pinfo->{traits}[0]{id} } })->{error},
     qr/needs at least 8.*Kasese solgs trial: no (field|planting date)/, 'a trial that cannot be used is left out, and says why');
 like(run_req($jane, { dates => $dates, models => { crop_map => 1 }, classes => [ { id => 'crop', name => 'A' }, { id => 'c_b', name => 'B' } ], sites => [ $site->(size_m => 50000) ] })->{error}, qr/no area/, 'area too large');
+
+# ------------------------------------------------------------ field crop check (a model shipped with Breedbase)
+$anon->get("$base/ajax/satellite/pretrained");
+is($anon->status, 401, 'pretrained models need login');
+$jane->get_ok("$base/ajax/satellite/pretrained");
+my ($tob) = grep { $_->{id} eq 'tobacco_south_brazil' } @{ answer($jane)->{models} };
+ok($tob && @{ $tob->{years} } && $tob->{accuracy}{per_class}, 'the tobacco model, its seasons and accuracy');
+my $fc = { model => 'tobacco_south_brazil', year => 2024 };
+like(run_req($jane, { models => { field_crop => 1 }, sites => [ $site->() ], field_crop => $fc })->{error}, qr/at least one delimited field/, 'the field crop check needs a field');
+like(run_req($jane, { models => { field_crop => 1 }, sites => [ $site->() ], field_crop => { %$fc, model => '../../x' } })->{error}, qr/Choose the model/, 'only the models shipped');
+like(run_req($jane, { models => { field_crop => 1 }, sites => [ $site->() ], field_crop => { %$fc, year => 2090 } })->{error}, qr/season .* that is over/, 'a season to come');
+{
+    my ($r, $err) = CXGN::Satellite::Run->new({ schema => $schema })->build_request({ models => { field_crop => 1 }, field_crop => $fc,
+        sites => [ $site->(targets => [ { name => 'F', ring => $box->($lon, $lat, 0.001) } ]) ] });
+    is($err, undef, 'accepted without dates') or diag($err);
+    is_deeply($r->{field_crop}, { %$fc, start => '2023-07-01', end => '2024-04-30' }, 'the season of the model');
+    is(scalar @{ $r->{sites}[0]{targets} }, 1, 'the field to check');
+}
+
+# ------------------------------------------------------------ automatic training: trials without a dataset
+$anon->get("$base/ajax/satellite/train_trials?species=x");
+is($anon->status, 401, 'train_trials needs login');
+$jane->get("$base/ajax/satellite/train_trials");
+like(answer($jane)->{error}, qr/Choose the crop/, 'train_trials needs the crop');
+my $species = $pinfo->{species};
+$jane->get_ok("$base/ajax/satellite/train_trials?species=$species");
+my $auto = answer($jane);
+is_deeply([ @$auto{qw(found ok)} ], [ 0, 0 ], 'the fixture has no yield trait: nothing to train on, and it says so') or diag(explain($auto));
+{
+    # a yield trait for the time of this check (undone at once)
+    my $run = CXGN::Satellite::Run->new({ schema => $schema });
+    my $dbh = $schema->storage->dbh;
+    $schema->txn_begin;
+    my ($weight) = $dbh->selectrow_array("SELECT ph.cvalue_id FROM phenotype ph JOIN cvterm c ON (c.cvterm_id = ph.cvalue_id) WHERE c.name = 'fresh root weight' LIMIT 1");
+    $dbh->do("UPDATE cvterm SET name = 'fresh root yield kg/ha' WHERE cvterm_id = ?", undef, $weight);
+    my $found = $run->yield_trials($species, { kg_ha => 1 });
+    $dbh->do("UPDATE cvterm SET name = 'fresh root yield t/ha' WHERE cvterm_id = ?", undef, $weight);
+    my $tons = $run->yield_trials($species, { kg_ha => 1 });
+    my $any = $run->yield_trials($species, {});
+    $schema->txn_rollback;
+    ok($found->{found} > 0 && $found->{trait}{id} == $weight && $found->{unit} eq 'kg/ha', 'trials with a yield trait are found') or diag(explain($found));
+    is(scalar(grep { !$_->{planting} || $_->{planting} lt '2017-02-01' || $_->{field} eq 'none' } @{ $found->{fields} }), 0, 'only those with a place and a season in the Sentinel-2 years');
+    is($tons->{found}, 0, 't/ha is not combined with statistics in kg/ha');
+    is_deeply([ @$any{qw(unit per_ha)} ], [ 't/ha', 1 ], 'alone, in its own unit');
+}
+is_deeply([ map { CXGN::Satellite::Run::_yield_unit($_) } 'Grain yield kg/ha|X:1', 'fresh root yield (t/ha)|X:2', 'Yield in tons per hectare|X:3', 'dry yield|CO:4' ], [ 'kg/ha', 't/ha', 't/ha', '' ], 'unit of a trait');
+$jane->post("$base/ajax/satellite/train_run", [ request => encode_json({ crop => $species, dataset_id => 'auto', trial_ids => [ 1, 2, 3 ], trait_id => 1, outliers => 'keep' }) ]);
+like(answer($jane)->{error}, qr/at least 8/, 'trials the page makes up are not accepted');
 
 # ------------------------------------------------------------ status / results of runs
 $jane->get("$base/ajax/satellite/status?run_id=../../etc/passwd");

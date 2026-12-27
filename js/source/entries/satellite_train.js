@@ -21,6 +21,7 @@
  */
 
 import '../legacy/leaflet.js';
+import { AUTO, rankProviders, chooseUnits, chooseRegions, weakItems } from '../modules/satellite_auto.js';
 import { openCog, readWindow, windowFor, latLonToUtm, utmOfEpsg } from '../modules/cog_reader.js';
 
 const API = '/ajax/satellite';
@@ -56,15 +57,20 @@ const T = {
     drawn: {},              // fields drawn on this page: "location id|year" -> ring [[lon, lat], ...] (trials without a field of their own)
     allowShared: false,     // train anyway with trials that share one location point
     job: { runId: null, status: null }, runs: null,
+    auto: null,    // the automatic training going on: { on, stop }
     plan: null,    // the images found before training: { key, loading, error, items, skipped, done, total }
 };
 const thisYear = new Date().getFullYear();
 const YEARS = []; for (let y = thisYear - 1; y >= 2018; y--) YEARS.push(y);
 
+/** An answer that is not JSON, in words. */
+const serverError = code => (code === 404 ? 'this part is not running on the server yet: Breedbase was updated and needs a restart'
+    : code === 502 || code === 503 || code === 504 ? 'the server is busy or restarting, try again in a minute' : `the server had a problem (${code})`);
+
 async function getJSON(path, params) {
     const res = await fetch(`${API}/${path}?` + new URLSearchParams(params || {}).toString(), { credentials: 'same-origin', headers: { Accept: 'application/json' } });
     let data;
-    try { data = await res.json(); } catch (e) { throw new Error(`The server answered ${res.status}`); }
+    try { data = await res.json(); } catch (e) { throw new Error(serverError(res.status)); }
     if (data.error) throw new Error(data.error);
     return data;
 }
@@ -76,7 +82,7 @@ async function postJSON(path, params) {
         body: new URLSearchParams(params || {}).toString(),
     });
     let data;
-    try { data = await res.json(); } catch (e) { throw new Error(`The server answered ${res.status}`); }
+    try { data = await res.json(); } catch (e) { throw new Error(serverError(res.status)); }
     if (data.error) throw new Error(data.error);
     return data;
 }
@@ -121,6 +127,7 @@ function renderStepper() {
 
 function renderCrops() {
     $('#tr_crop').html('<option value="">Choose the crop</option>' + T.crops.map(c => `<option value="${esc(c.species)}"${c.species === T.crop ? ' selected' : ''}>${esc(COMMON[c.species] ? `${COMMON[c.species]} (${c.species})` : c.species)}</option>`).join(''));
+    $('#tr_auto_crop').html($('#tr_crop').html()).val(T.crop);
 }
 
 function renderSources() {
@@ -204,14 +211,18 @@ async function loadRegions() {
     renderReady();
 }
 
+/** Minutes the server needs to read the images of the regions chosen. */
+const regionMinutes = () => (T.useIbge ? Math.round(T.picked.size * setting('samples_per_region') * 1.6 * Math.pow(setting('sample_size_m') / 2000, 2)) : 0);
+const durationText = m => (m < 60 ? `${m} min` : `${(m / 60).toFixed(1)} h`);
+
 function renderRegions() {
     const box = $('#tr_regions');
     if (T.regionsError) { box.html(`<div class="sat-small text-danger">${esc(T.regionsError)}</div>`); return; }
     if (!T.regions) { box.html('<div class="sat-small sat-muted">Choose states and years, then show their municipalities.</div>'); return; }
     if (!T.regions.length) { box.html(`<div class="sat-small sat-muted">${esc(prov().label)} has no ${esc(cropLabel())} yield for these choices and years.</div>`); return; }
     const n = T.picked.size;
-    const minutes = Math.round(n * setting('samples_per_region') * 1.6 * Math.pow(setting('sample_size_m') / 2000, 2));
-    let h = `<div class="sat-inline-row" style="margin:6px 0"><span class="sat-small"><b>${n}</b> of ${T.regions.length} ${esc(prov().level)}-seasons chosen${n ? ` · about ${minutes < 60 ? `${minutes} min` : `${(minutes / 60).toFixed(1)} h`} of images to read` : ''}</span>`
+    const minutes = regionMinutes();
+    let h = `<div class="sat-inline-row" style="margin:6px 0"><span class="sat-small"><b>${n}</b> of ${T.regions.length} ${esc(prov().level)}-seasons chosen${n ? ` · about ${durationText(minutes)} of images to read` : ''}</span>`
         + '<span class="sat-segs">' + [[10, 'Top 10'], [20, 'Top 20'], [40, 'Top 40'], [0, 'None']].map(([k, l]) => `<button type="button" class="sat-seg tr-top" data-n="${k}">${l}</button>`).join('') + '</span></div>'
         + '<div class="sat-help">Sorted by how much of the region is planted with the crop (when the source gives the area): the maize of a region where it covers a large share is easy to find, and the published yield is mostly that maize.'
         + (T.regionsMeta && T.regionsMeta.seasons ? ' The yield is published per season, so each season is learnt with its own yield.' : ' The source gives no season: the summer (main) season of its hemisphere is assumed.') + '</div>';
@@ -237,6 +248,7 @@ function renderDataset() {
     }
     let h = '<div class="sat-inline-row" style="margin-top:0"><div><label class="sat-label" for="tr_ds" style="margin-top:0">Dataset</label>'
         + `<select id="tr_ds" class="form-control input-sm" style="min-width:300px"><option value="">Choose a dataset</option>`
+        + (T.dsInfo.auto ? `<option value="auto"${T.dsId === 'auto' ? ' selected' : ''}>Chosen by Breedbase (${T.dsInfo.auto.trials.length} trials)</option>` : '')
         + (T.datasets || []).map(d => `<option value="${d.id}"${String(T.dsId) === String(d.id) ? ' selected' : ''}>${esc(d.name)}${d.mine ? '' : ` (${esc(d.owner || 'public')})`}</option>`).join('')
         + '</select></div><div class="sat-small" style="align-self:flex-end;padding-bottom:4px"><a href="/breeders/search" target="_blank" rel="noopener">Create a dataset in the Search Wizard</a> (trials of the crop + the trait; at least 8 trials)</div></div>';
     if (T.dsId) {
@@ -1100,6 +1112,7 @@ function payload() {
     return {
         name: modelName(), crop: T.crop, settings: { ...T.settings, yield_model: T.model },
         regions: T.useIbge ? { provider: T.provider, units: [...T.ufs], years: [...T.years], keys: [...T.picked] } : null,
+        ...(T.useDataset && T.dsId === 'auto' && T.dsInfo.auto ? { trial_ids: T.dsInfo.auto.trials.map(t => t.id) } : {}),
         dataset_id: T.useDataset ? T.dsId : '', trait_id: T.useDataset ? T.dsTrait : '', outliers: T.useDataset ? T.outliers : '',
         exclude: exclusionPayload(),
         periods: Object.fromEntries(periodGroups().filter(g => T.periods[g.key]).map(g => [g.key, { start: periodOf(g).start, end: periodOf(g).end }])),
@@ -1108,7 +1121,8 @@ function payload() {
     };
 }
 
-async function startRun() {
+/** quiet: errors go to the caller (the automatic training) */
+async function startRun(quiet) {
     $('#tr_run').prop('disabled', true);
     $('#tr_run_error').empty();
     try {
@@ -1118,9 +1132,212 @@ async function startRun() {
         renderJob();
         loadRuns();
     } catch (err) {
+        if (quiet === true) { renderReady(); throw err; }
         $('#tr_run_error').html(`<div class="alert alert-danger" style="white-space:pre-wrap">${esc(err.message)}</div>`);
         renderReady();
     }
+}
+
+/* ---------- let Breedbase train it ---------- */
+
+const STOPPED = new Error('stopped');
+const wait = ms => new Promise(r => { setTimeout(r, ms); });
+const calm = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Goes through the steps by itself (data, settings, images) and starts the training. */
+async function autoTrain() {
+    if (T.auto && T.auto.on) return;
+    const A = T.auto = { on: true };
+    const check = () => { if (T.auto !== A || !A.on) throw STOPPED; };
+    const now = (text, pct) => { check(); $('#tr_auto_now').text(text); if (pct !== undefined) $('#tr_auto_bar').css('width', `${pct}%`); };
+    const log = text => { check(); $('#tr_auto_log').append(`<li class="ok">${esc(text)}</li>`); };
+    // what could not be used is not an error: said once, at the end
+    const notes = [];
+    const note = text => { check(); if (!notes.includes(text)) notes.push(text); };
+    const showNotes = () => $('#tr_auto_notes').html(`<b>Good to know</b><ul>${notes.map(t => `<li>${esc(t)}</li>`).join('')}</ul>`).toggle(notes.length > 0);
+    const beat = async (ms = 1800) => { await wait(calm() ? 200 : ms); check(); };    // time to see each choice
+    const ask = async (path, params) => { const r = await getJSON(path, params); check(); return r; };
+    $('#tr_auto_start').hide(); $('#tr_auto_run, #tr_auto_stop, #tr_auto_spin').show();
+    $('#tr_auto_log').empty(); $('#tr_auto_notes').hide(); $('#tr_auto_title').text('Breedbase is preparing your training');
+    try {
+        // a fresh start: nothing left from earlier choices
+        T.crop = $('#tr_auto_crop').val() || T.crop;
+        Object.assign(T, { settings: {}, model: 'auto', name: '', regions: null, picked: new Set(), ufs: new Set(), years: new Set(), periods: {}, drawn: {}, allowShared: false,
+            plan: null, useIbge: false, useDataset: false, dsId: '', dsTrait: '', outliers: '' });
+        delete T.dsInfo.auto;
+        EX.items.clear(); EX.pics = {}; $('#tr_name').val('');
+        goStep(1); renderCrops(); renderSources(); renderReady();
+        if (!T.crop) throw new Error('Choose the crop first.');
+        now(`Looking for known yields of ${cropLabel().toLowerCase()}…`, 4);
+        await beat();
+        const tools = { now, log, note, beat, ask };
+        let sources = [];
+        if (isMaize()) {
+            const { locations } = await ask('locations').catch(err => { if (err === STOPPED) throw err; return { locations: [] }; });
+            sources = rankProviders(T.providers, locations);
+            // the statistics of where the site works first
+            for (const c of sources.filter(x => x.country)) if (!T.useIbge) await autoRegions(c, tools);    // eslint-disable-line no-restricted-syntax, no-await-in-loop
+        } else log('Public statistics are left out: they need the stored season curve of the crop, and only maize has one');
+        await autoTrials(tools);
+        // neither: yields of another country are still better than no model, and it is said
+        for (const c of sources.filter(x => !x.country)) if (!T.useIbge && !T.useDataset) await autoRegions(c, tools);    // eslint-disable-line no-restricted-syntax, no-await-in-loop
+        renderSources(); renderReady();
+        if (!T.useIbge && !T.useDataset) {
+            if (sources.length) throw new Error('No source of known yields can be used now (what was tried is below). The public statistics may answer again later: try once more then, or choose the data yourself in step 1.');
+            throw new Error(`There is not enough data to train a ${cropLabel().toLowerCase()} model yet. It needs at least ${AUTO.minTrials} trials with a yield trait, a planting date from 2017 on, and plot GPS coordinates or a drawn field.`);
+        }
+        const miss = step1Missing();
+        if (miss.length) throw new Error(`Something is still missing: ${miss.join('; ')}`);
+
+        goStep(2); renderSettings();
+        now('Choosing the settings…', 45);
+        await beat();
+        const n = T.picked.size + (T.useDataset ? T.dsInfo.auto.trials.length : 0);
+        log(`Every model the data can support will be compared, each tested on places and years it has not seen; the simplest of the best is kept (${n} items to learn from)`);
+        await beat();
+
+        now('Searching the satellite images of every place and season…', 50);
+        goStep(3);
+        await autoImages({ now, log, check });
+        await beat();
+
+        goStep(4);
+        now('Starting the training…', 95);
+        const bad = readiness().filter(r => !r.ok);
+        if (bad.length) throw new Error(`Before training: ${bad.map(r => r.text).join('; ')}`);
+        const min = regionMinutes();
+        if (min) log(`Reading the images will take about ${durationText(min)} on the server. More data makes a better model, so none was left out to save time`);
+        await beat();
+        $('#tr_notify').prop('checked', $('#tr_auto_notify').prop('checked'));
+        $('#tr_auto_stop').hide();    // from here on it runs on the server
+        await startRun(true);
+        A.on = false;
+        showNotes();
+        $('#tr_auto_title').text('The training has started: you can leave this page');
+        $('#tr_auto_now').text(T.job.notify ? `An email with the link to the result will be sent to ${T.job.notify}.` : 'Find the result later on this page, in Earlier trainings, or in your profile (Jobs).');
+        $('#tr_auto_bar').css('width', '100%');
+        $('#tr_auto_spin').hide();
+        document.getElementById('tr_auto').scrollIntoView({ behavior: calm() ? 'auto' : 'smooth', block: 'start' });
+    } catch (err) {
+        if (T.auto !== A) return;
+        A.on = false;
+        showNotes();
+        $('#tr_auto_spin, #tr_auto_stop').hide();
+        $('#tr_auto_start').show();
+        if (err === STOPPED) { $('#tr_auto_title').text('Stopped'); $('#tr_auto_now').text('Nothing was started. What was chosen so far is kept: continue in the steps below, or start again.'); }
+        else { $('#tr_auto_title').text('Breedbase could not finish by itself'); $('#tr_auto_now').text(err.message); }
+        renderSources(); renderReady();
+    }
+}
+
+function stopAuto() {
+    const A = T.auto;
+    if (!A || !A.on) return;
+    A.on = false;
+    $('#tr_auto_now').text('Stopping…');
+}
+
+/** Public statistics: every state is read, the best states and region-seasons are chosen. */
+async function autoRegions(c, { now, log, note, beat, ask }) {
+    const label = (T.providers.find(p => p.id === c.id) || {}).label || c.id;
+    const none = (text) => { T.useIbge = false; T.picked = new Set(); T.ufs = new Set(); note(text); };
+    const where = c.country ? ` for ${c.country}` : '';
+    T.useIbge = true; T.ufs = new Set(); T.regions = null; T.regionsError = '';
+    let r;
+    try { r = await ask('train_regions', { provider: c.id }); }
+    catch (err) { if (err === STOPPED) throw err; none(`The public yield statistics${where} (${label}) were not available at this moment, so they were not used`); return; }
+    for (let k = 0; r.pending && k < 40; k++) { now(`${r.message}`, 6); await beat(15000); r = await ask('train_regions', { provider: c.id }); }
+    if (r.pending || !(r.units || []).length) { none(`The public yield statistics${where} (${label}) were not available at this moment, so they were not used`); return; }
+    applyUnits(r);
+    const P = prov();
+    YEARS.slice(0, 8).forEach(y => T.years.add(y));
+    renderSources();
+    const word = P.unit_label === 'State' ? 'state' : 'country';
+    const years = [...T.years].join(','), max = P.units_max || 6, byUnit = {};
+    let failed = 0;
+    for (let i = 0; i < T.units.length; i += max) {
+        const part = T.units.slice(i, i + max);
+        now(`Comparing ${levelPlural()}: ${part.map(u => u.name).join(', ')}…`, 6 + 24 * i / T.units.length);
+        try {
+            const x = await ask('train_regions', { provider: T.provider, species: T.crop, units: part.map(u => u.code).join(','), years });
+            // rows carry the short name of their state, when the source gives it
+            (x.rows || []).forEach(row => {
+                const u = part.find(z => [String(z.code), z.uf, z.name].includes(String(row.unit))) || (part.length === 1 ? part[0] : null);
+                if (u) (byUnit[u.code] = byUnit[u.code] || []).push(row);
+            });
+        } catch (err) {
+            if (err === STOPPED) throw err;
+            failed += part.length;
+            // nothing read at all so far: the source is down, no use in asking for every state
+            if (failed >= Math.min(2 * max, T.units.length) && !Object.keys(byUnit).length) { console.warn('automatic training:', err.message); none(`The public yield statistics${where} (${label}) were not available at this moment, so they were not used`); return; }
+        }
+    }
+    const units = chooseUnits(byUnit, max);
+    if (!units.length) { none(`We did not find enough ${cropLabel().toLowerCase()} yields${where} in the public statistics (${label})`); return; }
+    log(`Yield statistics: ${P.label}${c.country ? `, for your trials in ${c.country}` : ''}`);
+    if (!c.country) note(`We were not able to find the best place to train, one near your trials, so the model learns from ${P.label}. Its yields may be too high or too low for your area: compare them with a few fields whose yield you know before relying on them`);
+    for (const u of units) { T.ufs.add(String(u.unit)); renderIbge(); await beat(350); }    // eslint-disable-line no-restricted-syntax
+    const names = units.map(u => (T.units.find(z => String(z.code) === String(u.unit)) || {}).name || u.unit);
+    log(`${names.length} of ${T.units.length} ${word === 'state' ? 'states' : 'countries'}, where the crop covers most land: ${names.join(', ')}${failed ? ` (${failed} could not be read)` : ''}`);
+    now(`Choosing the ${levelPlural()}…`, 32);
+    await loadRegions();
+    await beat(600);
+    if (T.regionsError) { console.warn('automatic training:', T.regionsError); none(`The public yield statistics${where} (${label}) were not available at this moment, so they were not used`); return; }
+    const pick = chooseRegions(T.regions);
+    T.picked = new Set(pick.rows.map(regionKey));
+    if (T.picked.size < setting('min_fields')) { none(`We did not find enough ${cropLabel().toLowerCase()} yields${where} in the public statistics (${label})`); return; }
+    renderIbge(); renderReady();
+    const ys = pick.rows.map(x => x.yield), yr = pick.rows.map(x => x.year);
+    log(`${pick.rows.length} ${P.level}-seasons out of ${pick.good} good ones, spread over ${new Set(yr).size} harvests (${Math.min(...yr)}–${Math.max(...yr)}) and yields from ${fmt(Math.min(...ys), 0)} to ${fmt(Math.max(...ys), 0)} kg/ha, so the model learns bad years as well as good ones`);
+    await beat();
+}
+
+/** Trials of the crop in the database, without a dataset. With the statistics, only yields in kg/ha can be combined. */
+async function autoTrials({ now, log, note, beat, ask }) {
+    now('Looking through your trials…', 38);
+    let info;
+    try { info = await ask('train_trials', { species: T.crop, ...(T.useIbge ? { kg_ha: 1 } : {}) }); }
+    catch (err) {
+        if (err === STOPPED) throw err;
+        console.warn('automatic training:', err.message);
+        note('Your own trials could not be read at this moment, so they were not used');
+        return;
+    }
+    if (info.ok) {
+        T.dsInfo.auto = info; T.dsId = 'auto'; T.dsTrait = String(info.traits[0].id); T.useDataset = true;
+        T.outliers = validation(info).notValidated.length ? 'keep' : 'remove';
+        renderSources(); renderReady();
+        log(`${info.trials.length} trials with ${traitName(info.traits[0].name)}${info.found > info.trials.length ? ` (${info.found - info.trials.length} more have no field of their own, or no planting date from 2017 on)` : ''}; outliers ${T.outliers === 'remove' ? 'marked in Phenotype Quality Control are removed' : 'are kept, because not every trial is validated in Phenotype Quality Control'}`);
+        if (T.useIbge) log('Trials and statistics are combined, each keeping its own yield level');
+    } else {
+        note(`${info.found ? `${info.trials.length} of your ${info.found} trials with a yield trait${T.useIbge ? ' in kg/ha' : ''} could be used` : `We did not find trials of ${cropLabel().toLowerCase()} with a yield trait${T.useIbge ? ' in kg/ha' : ''}`}. With at least ${AUTO.minTrials} (yield, planting date from 2017 on, and plot coordinates or a drawn field), the model can also learn from your own fields`);
+    }
+    await beat();
+}
+
+/** The image search of step 3; failed places are tried again, items without enough clear images left out. */
+async function autoImages({ now, log, check }) {
+    if (!T.plan) searchImages();
+    const P = T.plan;
+    while (P.loading) {
+        now(P.total ? `Searching the satellite images: ${P.done} of ${P.total} places…` : 'Preparing the places and seasons…', 50 + (P.total ? 40 * P.done / P.total : 0));
+        await wait(400); check();
+    }
+    if (P.error) throw new Error(P.error);
+    const again = P.items.flatMap(it => it.places.filter(pl => pl.error).map(pl => [it, pl]));
+    for (const [k, [it, pl]] of again.entries()) {    // eslint-disable-line no-restricted-syntax
+        now(`Trying ${again.length} place${again.length === 1 ? '' : 's'} again: ${k + 1}…`, 91);
+        try {
+            const r = await getJSON('scenes', { west: pl.bbox[0], south: pl.bbox[1], east: pl.bbox[2], north: pl.bbox[3], start: it.start, end: it.end, sources: 'sentinel2' });
+            pl.scenes = (r.scenes || []).filter(sc => sc.source === 'sentinel2'); pl.error = '';
+        } catch (err) { /* the run searches it once more */ }
+        check();
+    }
+    const weak = weakItems(P.items, setting('min_fields'));
+    weak.forEach(id => EX.items.add(id));
+    renderPlan(); renderReady();
+    const dates = P.items.filter(it => !EX.items.has(it.id)).reduce((a, it) => a + Object.keys(itemDates(it)).length, 0);
+    log(`${fmt(dates, 0)} image dates found for ${P.items.length - weak.length} items${weak.length ? `; ${weak.length} left out because the sky was almost always cloudy` : ''}`);
 }
 
 function openRun(id) {
@@ -1306,9 +1523,16 @@ function renderRuns() {
 /* ---------- events ---------- */
 
 function bind() {
+    $('#tr_auto_go').on('click', autoTrain);
+    $('#tr_auto_stop').on('click', stopAuto);
+    // leaving before the training has started would lose it: the browser asks first
+    window.addEventListener('beforeunload', ev => { if (T.auto && T.auto.on) { ev.preventDefault(); ev.returnValue = ''; } });
+    // the user takes over: the automatic steps stop
+    $('#tr_stepper, .sat-pane').on('click change', e => { if (e.originalEvent) stopAuto(); });
+    $('#tr_auto_crop').on('change', function () { $('#tr_crop').val(this.value).trigger('change'); });
     $('#tr_stepper').on('click', 'li', function () { goStep(+$(this).data('step')); });
     $(document).on('click', '.tr-next', function () { goStep(+$(this).data('to')); if (+$(this).data('to') === 2) renderSettings(); });
-    $('#tr_crop').on('change', function () { T.crop = this.value; T.regions = null; T.picked = new Set(); if (!isMaize()) { T.useIbge = false; T.useDataset = true; } else if (!T.useDataset) T.useIbge = true; renderSources(); renderReady(); });
+    $('#tr_crop').on('change', function () { T.crop = this.value; $('#tr_auto_crop').val(T.crop); T.regions = null; T.picked = new Set(); if (!isMaize()) { T.useIbge = false; T.useDataset = true; } else if (!T.useDataset) T.useIbge = true; renderSources(); renderReady(); });
     $('#tr_sources').on('click', '.sat-option', function (e) {
         e.preventDefault();
         if ($(this).hasClass('disabled')) return;

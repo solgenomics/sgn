@@ -52,7 +52,7 @@ sub sentinel2 {
     return $cache{$key} if $cache{$key};
     my $r = $sat->scenes({ bbox => $bbox, start => $start, end => $end, sources => [ 'sentinel2' ] });
     die "Sentinel-2 search failed: $r->{error}\n" if $r->{error};
-    my @sc = map { my %s = %$_; delete @s{qw(visual tile_cloud covers platform datetime)}; \%s } grep { ($_->{source} // '') eq 'sentinel2' } @{ $r->{scenes} };
+    my @sc = map { my %s = %$_; delete @s{qw(visual covers platform datetime)}; \%s } grep { ($_->{source} // '') eq 'sentinel2' } @{ $r->{scenes} };
     return $cache{$key} = \@sc;
 }
 
@@ -86,6 +86,10 @@ my $ok = eval {
         $i++;
         say_progress("searching the Sentinel-2 images of $s->{name} ($i/" . scalar(@$sites) . ")");
         my %hidden = map { $_ => 1 } @{ $s->{exclude_scenes} || [] };
+        # field crop check: the images of the model's own season
+        if (my $fc = $req->{field_crop}) {
+            $s->{season_scenes} = [ grep { !$hidden{ $_->{id} } } @{ sentinel2($s->{bbox}, $fc->{start}, $fc->{end}) } ];
+        }
         my @all = @{ sentinel2($s->{bbox}, $req->{dates}{start}, $req->{dates}{end}) };
         $s->{scenes} = [ grep { !$hidden{ $_->{id} } } @all ];
         $s->{hidden} = @all - @{ $s->{scenes} };

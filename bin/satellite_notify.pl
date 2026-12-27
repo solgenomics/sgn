@@ -52,6 +52,11 @@ if ($results && $exit =~ /^\s*0\s*$/) {
         $line .= ", " . $num->($crop->{ha}, 1) . " ha of $crop->{name} on the map" if $crop;
         push @body, $line;
     }
+    if (my $fc = $results->{field_crop}) {
+        my @f = map { @{ $list->($_->{field_crop}) } } @{ $list->($results->{sites}) };
+        my $n = grep { ($_->{class} // '') eq $fc->{crop} } @f;
+        push @body, "  Field crop check: $n of " . scalar(@f) . " field(s) most likely $fc->{crop} (screening only)";
+    }
     if (my $y = $results->{yield}) {
         if ($y->{metrics}) {
             push @body, '', "  Yield model: R2 " . $num->($y->{metrics}{r2}, 2) . ", error " . $num->($y->{metrics}{rmse}, 1) . " ($y->{metrics}{n} calibration fields)";

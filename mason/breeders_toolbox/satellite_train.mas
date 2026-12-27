@@ -6,7 +6,8 @@
 
 =head1 DESCRIPTION
 
-Training a yield model apart from the analysis of an area: 1 training data
+Training a yield model apart from the analysis of an area. "Let Breedbase train
+it for you" goes through the steps by itself and starts the training. 1 training data
 (regional statistics by region, year and crop season: IBGE, USDA NASS,
 Eurostat, HarvestStat Africa or FAOSTAT, as set in sgn.conf
 satellite_regional_statistics; and / or a
@@ -42,6 +43,26 @@ Chris Simoes
       <p>Teach the satellite page to turn the season curve of a crop (Sentinel-2 NDVI and red-edge) into yield, from yields that are known: public regional statistics or your trials. Several models are compared and validated; the one you save is then used in any analysis on the <a href="/breeders/satellite" style="color:#fff;text-decoration:underline">satellite page</a>.</p>
     </div>
     <div><span class="sat-badge"><span class="sat-badge-label">Crop</span><span id="tr_badge">no crop chosen</span></span></div>
+  </div>
+
+  <div class="sat-card tr-auto" id="tr_auto">
+    <div id="tr_auto_start">
+      <h3>Let Breedbase train it for you</h3>
+      <p class="sat-small" style="max-width:760px">Choose the crop. Breedbase looks through the public yield statistics and your trials, picks the best data it can use, searches the satellite images and starts the training. Keep this page open for the few minutes it takes to prepare; as soon as the training has started, Breedbase tells you and you can leave.</p>
+      <div class="sat-inline-row">
+        <div><label class="sat-label" for="tr_auto_crop" style="margin-top:0">Crop</label><select id="tr_auto_crop" class="form-control" style="min-width:240px"></select></div>
+        <button type="button" class="btn btn-primary" id="tr_auto_go" style="align-self:flex-end">Train it for me</button>
+        <label class="sat-switch sat-small" style="align-self:flex-end;padding-bottom:6px"><input type="checkbox" id="tr_auto_notify" checked /><span class="sat-slider"></span>Email me when it is done</label>
+        <span class="sat-small sat-muted" style="align-self:flex-end;padding-bottom:8px">or choose everything yourself in the steps below</span>
+      </div>
+    </div>
+    <div id="tr_auto_run" style="display:none">
+      <div class="sat-card-head"><h3 id="tr_auto_title">Breedbase is preparing your training</h3><button type="button" class="btn btn-default btn-sm" id="tr_auto_stop">Stop, I will continue myself</button></div>
+      <div class="tr-auto-now"><span class="sat-spin" id="tr_auto_spin" aria-hidden="true"></span><span id="tr_auto_now" role="status" aria-live="polite"></span></div>
+      <div class="tr-auto-bar"><div id="tr_auto_bar"></div></div>
+      <ul class="sat-check-list tr-auto-log" id="tr_auto_log"></ul>
+      <div class="tr-auto-notes" id="tr_auto_notes" style="display:none"></div>
+    </div>
   </div>
 
   <ol class="sat-stepper" id="tr_stepper">
