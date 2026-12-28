@@ -121,7 +121,7 @@ has 'name' =>        ( isa => 'Maybe[Str]',
 
 =head2 description()
 
-accessor for the descrition of this dataset
+accessor for the description of this dataset
 
 =cut
 
@@ -423,6 +423,12 @@ sub BUILD {
 
 =head2 datasets_by_user()
 
+Returns all datasets owned by the user plus all public datasets.
+
+The 'Data Summary' entry of tool_compatibility is left out: for datasets
+with many traits it can reach tens of MB, and it is only shown on the
+dataset detail page, which loads it through
+/ajax/dataset/retrieve/<id>/tool_compatibility.
 
 =cut
 
@@ -432,15 +438,26 @@ sub get_datasets_by_user {
     my $sp_person_id = shift;
     my $found;
 
+    # Remove the summary in the database, so it is never fetched or decoded
+    my $dataset_without_summary = "me.dataset #- '{tool_compatibility,Data Summary}'";
+
+    my @columns = (
+        'me.sp_dataset_id',
+        'me.sp_person_id',
+        'me.name',
+        'me.description',
+        'me.is_public',
+        { dataset => \$dataset_without_summary },
+    );
+
     my $rs = $people_schema->resultset("SpDataset")->search(
         [ { sp_person_id => $sp_person_id }, { is_public => 1 } ],
-        {
-            join => 'sp_person'
-        }
+        { join => 'sp_person', columns => \@columns }
     );
 
     my @datasets;
     while (my $row = $rs->next()) {
+        my $data = decode_json($row->dataset() || '{}');
         push @datasets, [ 
             $row->sp_dataset_id(),
             $row->name(),
@@ -450,7 +467,7 @@ sub get_datasets_by_user {
                 owner_name => $row->sp_person->first_name() . ' ' . $row->sp_person->last_name(),
             },
             $row->is_public(),
-            decode_json($row->dataset() || '{}')
+            $data
         ];
     }
 
@@ -1280,6 +1297,10 @@ data can be time consuming.
 
 Takes one parameter, passed from Controller: the name of the default genotyping protocol to use as a fallback if none is found in the dataset. 
 
+NOTE: a genotyping protocol is required in the dataset for the genotype-based results (GWAS, Kinship & Inbreeding,
+genotype Clustering and Population Structure, and the genotype counts in the Data Summary). The fallback does not
+currently work, because update_tool_compatibility() does not pass on the default protocol name.
+
 =cut
 
 sub calculate_tool_compatibility {
@@ -1373,6 +1394,8 @@ sub calculate_tool_compatibility {
     my $trial_designs = $self->retrieve_trial_designs();
     my $genotyping_methods = $self->retrieve_genotyping_protocols();# listref of listrefs. First index is 
         # method ID, second is method name
+    # NOTE: a genotyping protocol is required in the dataset. This fallback finds nothing when
+    # called from update_tool_compatibility(), which does not pass the default protocol name.
     if (scalar(@{$genotyping_methods}) == 0) {
         my $geno_method_query = "SELECT nd_protocol_id FROM nd_protocol
         WHERE name ilike ?";
@@ -1406,6 +1429,8 @@ sub calculate_tool_compatibility {
     my $num_shared_accessions = scalar(grep {$accessions_in_common->{$_} > 1} keys(%{$accessions_in_common}));
     push @{$tool_compatibility->{"Data Summary"}->{'number of accessions per trial'}}, "Shared across all trials : $num_shared_accessions";
 
+    my $vcf_map_details_cvterm_id = SGN::Model::Cvterm->get_cvterm_row($self->schema, 'vcf_map_details', 'protocol_property')->cvterm_id();
+
     foreach my $method (@{$genotyping_methods}) {
         my $genotype_query = "SELECT COUNT(DISTINCT(stock_id, nd_protocol_id)) FROM stock 
         JOIN nd_experiment_stock USING(stock_id) 
@@ -1418,14 +1443,14 @@ sub calculate_tool_compatibility {
 
         $genotype_counts->{$method->[0]}->{"num_accessions"} = $h->fetchrow_array;
 
-        my $marker_query = "SELECT DISTINCT LENGTH(genotypeprop.value::text) FROM genotypeprop 
-        JOIN nd_experiment_genotype USING(genotype_id) 
-        JOIN nd_experiment_protocol ON(nd_experiment_genotype.nd_experiment_id=nd_experiment_protocol.nd_experiment_id)
-            WHERE nd_protocol_id=?;";
+        # number of markers in the protocol, from the marker list stored with the protocol
+        my $marker_query = "SELECT jsonb_array_length(value->'marker_names') FROM nd_protocolprop
+            WHERE nd_protocol_id=? AND type_id=?;";
         $h = $self->schema->storage()->dbh()->prepare($marker_query);
-        $h->execute($method->[0]);
+        $h->execute($method->[0], $vcf_map_details_cvterm_id);
+        my ($num_markers) = $h->fetchrow_array();
 
-        $genotype_counts->{$method->[0]}->{"num_markers"} = $h->fetchrow_array;
+        $genotype_counts->{$method->[0]}->{"num_markers"} = $num_markers // 0;
     }
 
     my $obs_by_trait = {};
