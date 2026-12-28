@@ -14,6 +14,8 @@ This is the main class for the Sol Genomics Network main website.
 =cut
 
 package SGN;
+use strict;
+use warnings;
 use Moose;
 use namespace::autoclean;
 
@@ -22,6 +24,7 @@ BEGIN {
 }
 
 use SGN::Exception;
+use SGN::I18N::Browser ();
 
 use Catalyst::Runtime 5.80;
 
@@ -48,6 +51,7 @@ use Catalyst qw/
      +SGN::Role::Site::DBIC
      +SGN::Role::Site::Exceptions
      +SGN::Role::Site::Files
+     +SGN::Role::Site::I18N
      +SGN::Role::Site::Mason
      +SGN::Role::Site::SiteFeatures
      +SGN::Role::Site::TestMode
@@ -73,6 +77,7 @@ __PACKAGE__->config(
     # Static::Simple configuration
     'Plugin::Static::Simple' => {
         dirs => [qw[ css s static img documents static_content data ]],
+        include_path => [ \&SGN::I18N::Browser::static_include_path ],
     },
 
     'Plugin::ConfigLoader' => {

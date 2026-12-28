@@ -1,0 +1,149 @@
+msgid ""
+msgstr ""
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: uk\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+msgid "Search"
+msgstr "Пошук"
+
+msgid "Advanced"
+msgstr "Розширений"
+
+msgid "Language"
+msgstr "Мова"
+
+msgctxt "verb"
+msgid "Search"
+msgstr "Шукати"
+
+#, perl-brace-format
+msgid "{count} trial"
+msgid_plural "{count} trials"
+msgstr[0] "{count} дослід"
+msgstr[1] "{count} досліди"
+msgstr[2] "{count} дослідів"
+
+msgid "Wizard"
+msgstr "Майстер"
+
+msgid "Bulk Search"
+msgstr "Пакетний пошук"
+
+msgid "Contact"
+msgstr "Контакти"
+
+msgid "Manage"
+msgstr "Керування"
+
+msgid "Breeding Programs"
+msgstr "Селекційні програми"
+
+msgid "Seed Lots"
+msgstr "Партії насіння"
+
+msgid "Analyze"
+msgstr "Аналіз"
+
+msgid "Kinship & Inbreeding"
+msgstr "Спорідненість та інбридинг"
+
+msgid "Breeder Tools"
+msgstr "Інструменти селекціонера"
+
+msgid "Login"
+msgstr "Увійти"
+
+msgid "Username"
+msgstr "Ім'я користувача"
+
+msgid "Show Password"
+msgstr "Показати пароль"
+
+msgid "Close"
+msgstr "Закрити"
+
+msgid "Forgot Username"
+msgstr "Забули ім'я користувача"
+
+#, perl-brace-format
+msgid "What is {question}?"
+msgstr "Скільки буде {question}?"
+
+msgid "Version"
+msgstr "Версія"
+
+msgid "Working"
+msgstr "Обробка"
+
+msgid "Progress"
+msgstr "Хід виконання"
+
+msgid "My Profile"
+msgstr "Мій профіль"
+
+msgid "Lists"
+msgstr "Списки"
+
+msgid "Datasets"
+msgstr "Набори даних"
+
+msgid "Calendar"
+msgstr "Календар"
+
+msgid "Your Calendar"
+msgstr "Ваш календар"
+
+msgid "Logout"
+msgstr "Вийти"
+
+msgid "Search Database"
+msgstr "Пошук у базі даних"
+
+#, perl-brace-format
+msgid "{breedbase} is located at the {link}Boyce Thompson Institute{end_link}."
+msgstr "{breedbase} розташована в {link}Інституті Бойса Томпсона{end_link}."
+
+#, perl-brace-format
+msgid "{bold}Before{end_bold} creating a new account, please check if you {bold}already have an account{end_bold} using the {link}directory search{end_link}."
+msgstr "{bold}Перш ніж{end_bold} створити новий обліковий запис, перевірте через {link}пошук у каталозі{end_link}, чи {bold}немає у вас уже облікового запису{end_bold}."
+msgid "What is Breedbase?"
+msgstr "Що таке Breedbase?"
+
+msgid "Phenotype Files Uploaded"
+msgstr "Завантажені файли фенотипів"
+
+msgid "Interval:"
+msgstr "Інтервал:"
+
+msgid "Trial Type"
+msgstr "Тип досліду"
+
+msgid "Search Accessions and Plots"
+msgstr "Пошук зразків і ділянок"
+
+msgid "Advanced Search"
+msgstr "Розширений пошук"
+
+msgid "Type to Autocomplete"
+msgstr "Почніть вводити для підказки"
+
+msgid "Stock Name"
+msgstr "Назва зразка"
+
+msgid "Copy Filtered Accessions to a List"
+msgstr "Копіювати відібрані зразки до списку"
+
+msgid "Trial Search"
+msgstr "Пошук дослідів"
+
+msgid "Breeding program"
+msgstr "Селекційна програма"
+
+msgid "Planting Date"
+msgstr "Дата посіву"
+
+msgid "Copy Results to a List"
+msgstr "Копіювати результати до списку"
