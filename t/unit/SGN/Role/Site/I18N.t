@@ -5,6 +5,7 @@ use utf8;
 use File::Path qw( make_path );
 use File::Temp qw( tempdir );
 use HTML::Entities ();
+use HTTP::Headers;
 use Test::More;
 BEGIN { eval { require Locale::TextDomain; 1 } or plan skip_all => 'libintl-perl is not installed (t/unit/SGN/Role/Site/I18N_off.t covers that case)' }
 use Locale::TextDomain ( 'sgn', undef );
@@ -27,6 +28,7 @@ sub Local::Request::param    { return $_[0]{param}{ $_[1] } }
 sub Local::Request::header   { return $_[0]{header}{ $_[1] } }
 sub Local::Request::cookie   { my $value = $_[0]{cookie}{ $_[1] }; return defined $value ? bless( { value => $value }, 'Local::Cookie' ) : undef }
 sub Local::Response::cookies { return $_[0]{cookies} }
+sub Local::Response::headers { return $_[0]{headers} ||= HTTP::Headers->new }
 
 # The smallest application the role can be applied to.
 our %config;
@@ -50,7 +52,9 @@ sub Local::App::handle_request {
         $class->prepare;
         my $c = $class->new( req => bless( { param => { lang => $args{lang} }, cookie => { lang => $args{cookie} }, header => { 'Accept-Language' => $args{accept} } }, 'Local::Request' ) );
         $c->dispatch;
+        $c->res->headers->push_header( 'Vary', 'Cookie' );    # Root::end for HTML
         %seen = ( page => $c->stash->{page}, cookie => $c->res->cookies->{lang}{value}, language => $c->stash->{language}, locale => setlocale(LC_MESSAGES) );
+        $seen{vary} = scalar $c->res->headers->header('Vary');
         die "finalize failed\n" if $args{die_in_finalize};
         $c->finalize;
     };
@@ -79,6 +83,7 @@ subtest 'off by default' => sub {
     is( $page,                 $english,      'English' );
     is( $cookie,               undef,         'no cookie' );
     is( $language,             undef,         'no language in the stash' );
+    is( $seen{vary}, 'Cookie', 'no additional cache variation when off' );
     is( setlocale(LC_MESSAGES), $locale,      'process locale untouched' );
     my $text = __("crossing experiment (\x{c2}\x{a0}");    # UTF-8 source text, as in a template
     ok( utf8::is_utf8($text), 'English texts come back as characters' );
@@ -114,6 +119,7 @@ is( Locale::Messages->select_package(''), 'gettext_pp', 'the pure-Perl catalog r
 
 subtest 'language from the browser' => sub {
     is( ( request( accept => 'uk-UA' ) )[0],                   $ukrainian, 'regional tag' );
+    is( $seen{vary}, 'Accept-Language, Cookie', 'both browser language and cookie vary the page' );
     is( ( request( accept => 'de, uk;q=0.8, en;q=0.5' ) )[0],  $ukrainian, 'first enabled language' );
     is( ( request( accept => 'en-US, uk;q=0.5' ) )[0],         $english,   'English preferred' );
     is( ( request( accept => 'uk;q=0, en' ) )[0],              $english,   'refused language' );
@@ -123,6 +129,7 @@ subtest 'language from the browser' => sub {
     is( ( request( accept => 'en-US, EN;q=0, uk;q=0.8' ) )[0], $ukrainian, 'explicit exclusion still allows the next enabled language' );
     is( ( request( accept => 'de' ) )[0],                      $english,   'not enabled' );
     is( ( request() )[0],                                      $english,   'no header' );
+    is( $seen{vary}, 'Accept-Language, Cookie', 'the English fallback varies too' );
 };
 
 subtest 'explicit choice' => sub {

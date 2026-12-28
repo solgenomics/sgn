@@ -50,6 +50,7 @@ after setup_finalize => sub {
 before dispatch => sub {
     my $c       = shift;
     my @enabled = $c->i18n_languages or return;
+    $c->res->headers->push_header( 'Vary', 'Accept-Language' );
     my $asked   = $c->req->param('lang');
     my $cookie  = $c->req->cookie('lang');
     my @wanted  = map { lc } grep { defined } $asked, ( $cookie ? $cookie->value : undef ),
