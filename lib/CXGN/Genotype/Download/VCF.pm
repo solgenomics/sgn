@@ -161,6 +161,14 @@ has 'forbid_cache' => (
     default => 0
 );
 
+# Workers for the fast VCF path, see CXGN::Genotype::Search parallel_vcf_workers
+# (0 = standard code only, 1 = fast path in-process, N > 1 = N forked workers).
+has 'parallel_vcf_workers' => (
+    isa => 'Int',
+    is => 'ro',
+    default => 1
+);
+
 has 'limit' => (
     isa => 'Int|Undef',
     is => 'rw',
@@ -232,7 +240,8 @@ sub download {
         end_position=>$end_position,
         limit=>$limit,
         offset=>$offset,
-        forbid_cache=>$forbid_cache
+        forbid_cache=>$forbid_cache,
+        parallel_vcf_workers=>$self->parallel_vcf_workers
     });
     my @required_config = (
         $cluster_shared_tempdir_config,

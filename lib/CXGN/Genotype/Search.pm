@@ -61,6 +61,7 @@ use JSON;
 use CXGN::Stock::Accession;
 use CXGN::Genotype::Protocol;
 use CXGN::Genotype::ComputeHybridGenotype;
+use CXGN::Genotype::ParallelVCF;
 use Cache::File;
 use Digest::MD5 qw | md5_hex |;
 use File::Slurp qw | write_file |;
@@ -186,6 +187,14 @@ has 'prevent_transpose' => (
     isa => 'Bool',
     is => 'ro',
     default => 0
+);
+
+# Workers for the fast VCF path (CXGN::Genotype::ParallelVCF) of get_cached_file_VCF:
+# 0 = always use the standard code, 1 = fast path in this process, N > 1 = N forked workers.
+has 'parallel_vcf_workers' => (
+    isa => 'Int',
+    is => 'ro',
+    default => 1
 );
 
 has '_iterator_query_handle' => (
@@ -552,6 +561,7 @@ sub get_genotype_info {
     my %genotype_hash;
     my %genotypeprop_hash;
     my %protocolprop_hash;
+    my @synonym_lookups;
     while (my ($stock_id, $igd_number_json, $protocol_id, $protocol_name, $stock_name, $stock_type_id, $stock_type_name, $genotype_id, $genotype_uniquename, $genotype_description, $project_id, $project_name, $project_description, $accession_id, $accession_uniquename, $full_count) = $h->fetchrow_array()) {
         my $igd_number_hash = $igd_number_json ? decode_json $igd_number_json : undef;
         my $igd_number = $igd_number_hash ? $igd_number_hash->{'igd number'} : undef;
@@ -583,7 +593,6 @@ sub get_genotype_info {
             }
         }
 
-        my $stock_object = CXGN::Stock::Accession->new({schema=>$self->bcs_schema, stock_id=>$stock_obj_id});
 
         push @genotype_id_array, $genotype_id;
 
@@ -591,7 +600,7 @@ sub get_genotype_info {
             markerProfileDbId => $genotype_id,
             germplasmDbId => $germplasmDbId,
             germplasmName => $germplasmName,
-            synonyms => $stock_object->synonyms,
+            synonyms => [],
             stock_id => $stock_id,
             stock_name => $stock_name,
             stock_type_id => $stock_type_id,
@@ -606,9 +615,11 @@ sub get_genotype_info {
             genotypingDataProjectDescription => $project_description,
             igd_number => $igd_number,
         };
+        push @synonym_lookups, [$genotype_hash{$genotype_id}, $stock_obj_id];
         $protocolprop_hash{$protocol_id}++;
         $total_count = $full_count;
     }
+    $self->_fill_synonyms(\@synonym_lookups);
 
     my @found_protocolprop_ids = keys %protocolprop_hash;
 
@@ -1006,6 +1017,7 @@ sub init_genotype_iterator {
     $h->execute();
     my @genotypeprop_infos;
     my %seen_protocol_ids;
+    my @synonym_lookups;
     while (my ($stock_id, $igd_number_json, $protocol_id, $protocol_name, $stock_name, $stock_type_id, $stock_type_name, $genotype_id, $genotype_uniquename, $genotype_description, $project_id, $project_name, $project_description, $accession_id, $accession_uniquename, $full_count) = $h->fetchrow_array()) {
 
         my $germplasmName = '';
@@ -1037,13 +1049,12 @@ sub init_genotype_iterator {
             }
         }
 
-        my $stock_object = CXGN::Stock::Accession->new({schema=>$self->bcs_schema, stock_id=>$stock_obj_id});
 
         my %genotypeprop_info = (
             markerProfileDbId => $genotype_id,
             germplasmDbId => $germplasmDbId,
             germplasmName => $germplasmName,
-            synonyms => $stock_object->synonyms,
+            synonyms => [],
             stock_id => $stock_id,
             stock_name => $stock_name,
             stock_type_id => $stock_type_id,
@@ -1061,7 +1072,9 @@ sub init_genotype_iterator {
         );
         $seen_protocol_ids{$protocol_id}++;
         push @genotypeprop_infos, \%genotypeprop_info;
+        push @synonym_lookups, [\%genotypeprop_info, $stock_obj_id];
     }
+    $self->_fill_synonyms(\@synonym_lookups);
 
     $self->_genotypeprop_infos(\@genotypeprop_infos);
     $self->_genotypeprop_infos_counter(0);
@@ -1713,6 +1726,10 @@ sub get_cached_file_VCF {
         # Set the temp dir and temp output file
         my $tmp_output_dir = $shared_cluster_dir_config."/tmp_genotype_download_VCF";
         mkdir $tmp_output_dir if ! -d $tmp_output_dir;
+
+        my $fast_file_handle = $self->_get_cached_file_VCF_parallel($key, $tmp_output_dir);
+        return $fast_file_handle if $fast_file_handle;
+
         my ($tmp_fh, $tempfile) = tempfile(
             "wizard_download_XXXXX",
             DIR=> $tmp_output_dir,
@@ -1988,6 +2005,40 @@ sub get_cached_file_VCF {
         $file_handle = $self->cache()->handle($key);
     }
     return $file_handle;
+}
+
+# Fast path for get_cached_file_VCF (see CXGN::Genotype::ParallelVCF). Writes the cache
+# entry and returns its file handle, or returns undef when the request is not supported or
+# the fast path fails, so the caller runs the standard code.
+sub _get_cached_file_VCF_parallel {
+    my $self = shift;
+    my $key = shift;
+    my $tmp_output_dir = shift;
+    my $workers = $self->parallel_vcf_workers;
+    return undef if !$workers || $workers < 1;
+
+    my ($tmp_fh, $out_file) = tempfile("wizard_download_parallel_XXXXX", DIR => $tmp_output_dir);
+    close $tmp_fh;
+    my $result = eval {
+        CXGN::Genotype::ParallelVCF->write_vcf(search => $self, out_file => $out_file, workers => $workers, tmp_dir => $tmp_output_dir);
+    };
+    if (!$result || !$result->{ok}) {
+        my $why = !$result ? "error: " . ($@ || 'unknown') : "not supported: " . ($result->{unsupported} || 'unknown');
+        chomp $why;
+        print STDERR "get_cached_file_VCF: parallel VCF path $why; using the standard code\n";
+        unlink $out_file;
+        return undef;
+    }
+    printf STDERR "get_cached_file_VCF: parallel VCF path wrote %d samples x %d markers with %d workers in %.1fs\n",
+        $result->{samples}, $result->{markers}, $result->{workers}, $result->{time_total};
+
+    open my $out_copy, '<', $out_file or die "Can't open output file: $!";
+    $self->cache()->set($key, '');
+    my $file_handle = $self->cache()->handle($key);
+    copy($out_copy, $file_handle);
+    close $out_copy;
+    unlink $out_file;
+    return $self->cache()->handle($key);
 }
 
 =head2 get_cached_file_VCF_compute_from_parents()
@@ -2283,6 +2334,34 @@ sub genosort {
         return $a_chr <=> $b_chr;
     } else {
         return -1;
+    }
+}
+
+# Sets {synonyms} on each result hash with one query for all samples. Gives the same
+# arrays CXGN::Stock::Accession->new({stock_id => $id})->synonyms returned per sample
+# (stock_synonym stockprop values ordered by stockprop_id, joined with ',' and split on
+# ','), without building a stock object for every sample.
+# $lookups: arrayref of [result hashref, stock_id].
+sub _fill_synonyms {
+    my $self = shift;
+    my $lookups = shift;
+    return if !$lookups || !@$lookups;
+    my $schema = $self->bcs_schema;
+
+    my %ids = map { $_->[1] => 1 } grep { defined($_->[1]) && $_->[1] =~ /^\d+$/ } @$lookups;
+    my %values;
+    my $synonym_type = $schema->resultset('Cv::Cvterm')->search({ 'me.name' => 'stock_synonym', 'cv.name' => 'stock_property' }, { join => 'cv' })->first;
+    if ($synonym_type && %ids) {
+        my $h = $schema->storage->dbh()->prepare("SELECT stock_id, value FROM stockprop WHERE type_id = ? AND stock_id = ANY(?) ORDER BY stockprop_id");
+        $h->execute($synonym_type->cvterm_id(), [ keys %ids ]);
+        while (my ($stock_id, $value) = $h->fetchrow_array()) {
+            push @{$values{$stock_id}}, $value;
+        }
+    }
+    foreach (@$lookups) {
+        my ($info, $stock_id) = @$_;
+        my $joined = defined($stock_id) && $values{$stock_id} ? join(',', @{$values{$stock_id}}) : '';
+        $info->{synonyms} = [ $joined ? split(',', $joined) : () ];
     }
 }
 

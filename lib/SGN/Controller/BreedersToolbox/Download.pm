@@ -1240,6 +1240,7 @@ sub download_gbs_action : Path('/breeders/download_gbs_action') {
             genotype_data_project_list=>\@genotyping_project_list,
             genotyping_plate_list=>\@genotyping_plate_list,
             sample_unit_level=>$sample_unit_level,
+            parallel_vcf_workers=>$c->config->{genotype_download_workers} // 1,
             #limit=>$limit,
             #offset=>$offset
         }
