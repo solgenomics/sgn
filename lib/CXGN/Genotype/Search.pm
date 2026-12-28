@@ -2015,7 +2015,7 @@ sub _get_cached_file_VCF_parallel {
     my $key = shift;
     my $tmp_output_dir = shift;
     my $workers = $self->parallel_vcf_workers;
-    return undef if !$workers || $workers < 1;
+    return if !$workers || $workers < 1;
 
     my ($tmp_fh, $out_file) = tempfile("wizard_download_parallel_XXXXX", DIR => $tmp_output_dir);
     close $tmp_fh;
@@ -2027,7 +2027,7 @@ sub _get_cached_file_VCF_parallel {
         chomp $why;
         print STDERR "get_cached_file_VCF: parallel VCF path $why; using the standard code\n";
         unlink $out_file;
-        return undef;
+        return;
     }
     printf STDERR "get_cached_file_VCF: parallel VCF path wrote %d samples x %d markers with %d workers in %.1fs\n",
         $result->{samples}, $result->{markers}, $result->{workers}, $result->{time_total};

@@ -437,10 +437,15 @@ sub _run_unit {
 }
 
 # A COPY text-format field: \N is NULL, backslash escapes otherwise.
+# Always returns exactly one value (undef for NULL): it is called in list context, where a
+# bare return would drop the field and shift the columns after it.
 sub _copy_field {
     my ($f) = @_;
-    return undef if $f eq '\N';
-    $f =~ s/\\(.)/$1 eq 't' ? "\t" : $1 eq 'n' ? "\n" : $1 eq 'r' ? "\r" : $1/ge if index($f, '\\') >= 0;
+    if ($f eq '\N') {
+        $f = undef;
+    } elsif (index($f, '\\') >= 0) {
+        $f =~ s/\\(.)/$1 eq 't' ? "\t" : $1 eq 'n' ? "\n" : $1 eq 'r' ? "\r" : $1/ge;
+    }
     return $f;
 }
 
