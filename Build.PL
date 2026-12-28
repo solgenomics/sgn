@@ -1,3 +1,6 @@
+use strict;
+use warnings;
+
 use lib 'lib';
 use SGN::Build;
 
@@ -77,6 +80,7 @@ my $build = SGN::Build->new(
         'Data::Page'                               => 0,
         'Data::Visitor::Callback'                  => 0,
         'DateTime'                                 => 0,
+        'DateTime::Locale'                         => 0,
         # Remove the following dep when XML::Atom is fixed to depend on it and released
         'DateTime::TimeZone'                       => '1.31',
 	'DateTime::Format::Duration'               => 0,
@@ -121,6 +125,7 @@ my $build = SGN::Build->new(
         'List::AllUtils'                           => 0,
 	'List::Compare'                            => 0,
         'List::Util'                               => 0,
+        'Locale::TextDomain'                       => 0,
         'LWP::UserAgent'                           => 0,
         'Mail::Sendmail'                           => 0,
 	'Math::Base36'                             => 0,
