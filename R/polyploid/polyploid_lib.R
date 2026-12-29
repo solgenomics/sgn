@@ -192,11 +192,38 @@ pp_population_check <- function(dose, p1, p2, offspring, ploidy, max_rate = 0.05
   tb
 }
 
+# chromosomes where the segregation filter removed 10 or more markers, at least
+# 30% of the chromosome and twice the share removed over the genome
+pp_distorted_chromosomes <- function(markers, chrom, kept) {
+  none <- data.frame(chrom = character(0), markers = integer(0), removed = integer(0))
+  if (is.null(chrom)) return(none)
+  ok <- !is.na(chrom) & chrom != ""
+  if (!any(ok)) return(none)
+  gone <- !(markers %in% kept)
+  n <- tapply(gone[ok], as.character(chrom[ok]), length)
+  k <- tapply(gone[ok], as.character(chrom[ok]), sum)
+  d <- data.frame(chrom = names(n), markers = as.integer(n), removed = as.integer(k), stringsAsFactors = FALSE)
+  d[d$removed >= 10 & d$removed / d$markers >= 0.3 & d$removed / d$markers >= 2 * mean(gone[ok]), , drop = FALSE]
+}
+
 # MAPpoly finds the dataset of a sequence by its name in the global
 # environment, so the dataset is kept there as 'pp_mappoly_dat'
 pp_make_seq <- function(dat, mrk) {
   assign("pp_mappoly_dat", dat, envir = .GlobalEnv)
   eval(bquote(mappoly::make_seq_mappoly(pp_mappoly_dat, .(mrk))), envir = .GlobalEnv)
+}
+
+# the same map read from its other end
+pp_reverse_map <- function(map) {
+  n <- map$info$n.mrk
+  map$info <- lapply(map$info, function(x) if (is.atomic(x) && length(x) == n && n > 1) rev(x) else x)
+  map$maps <- lapply(map$maps, function(m) {
+    m$seq.num <- rev(m$seq.num)
+    m$seq.rf <- rev(m$seq.rf)
+    m$seq.ph <- lapply(m$seq.ph, rev)
+    m
+  })
+  map
 }
 
 # linkage map of one group: dat = mappoly.data, mrk = marker names of the
@@ -221,11 +248,29 @@ pp_map_group <- function(dat, mrk, order = c("genome", "mds", "reference"), ncpu
   } else if (order == "genome") {
     seq <- mappoly::make_seq_mappoly(mappoly::get_genomic_order(seq, verbose = FALSE))
   }
-  map <- mappoly::est_rf_hmm_sequential(input.seq = seq, twopt = tpt, start.set = 3, thres.twopt = 10,
-                                        thres.hmm = 20, extend.tail = 50, info.tail = TRUE,
-                                        sub.map.size.diff.limit = gap_limit, phase.number.limit = 20,
-                                        reestimate.single.ph.configuration = TRUE,
-                                        tol = 1e-2, tol.final = 1e-3, verbose = FALSE)
+  n <- length(seq$seq.mrk.names)
+  build <- function(sq, start, twopt, gap, limit)
+    mappoly::est_rf_hmm_sequential(input.seq = sq, twopt = tpt, start.set = start, thres.twopt = twopt,
+                                   thres.hmm = 20, extend.tail = 50, info.tail = TRUE,
+                                   sub.map.size.diff.limit = gap, phase.number.limit = limit,
+                                   reestimate.single.ph.configuration = TRUE,
+                                   tol = 1e-2, tol.final = 1e-3, verbose = FALSE)
+  # the map grows from the first markers: when they are poorly informative
+  # their phase stays ambiguous and most later markers are rejected. Then
+  # start from 5 markers and drop unlikely pairwise phases sooner; if that is
+  # not enough, start from the other end. The fullest map without absurd gaps
+  # is kept
+  map <- build(seq, 3, 10, gap_limit, 20)
+  for (end in c("first", "last")) {
+    if (map$info$n.mrk >= 0.8 * n || n < 6) break
+    pp_log(sprintf("Only %d of %d markers were phased: starting again from the %s 5 markers", map$info$n.mrk, n, end))
+    m <- tryCatch({
+      x <- build(if (end == "first") seq else pp_make_seq(dat, rev(seq$seq.mrk.names)), 5, 3, 2 * gap_limit, 40)
+      if (end == "first") x else pp_reverse_map(x)
+    }, error = function(e) NULL)
+    if (!is.null(m) && m$info$n.mrk > map$info$n.mrk && max(diff(mappoly::extract_map(m))) < 50) map <- m
+  }
+  if (map$info$n.mrk < 5) stop(sprintf("only %d of %d markers could be phased", map$info$n.mrk, n))
   mappoly::est_full_hmm_with_global_error(map, error = error, verbose = FALSE)
 }
 
@@ -814,4 +859,76 @@ pp_reference_match <- function(mrk, chrom, pos, ref) {
     out$by[use] <- "position"
   }
   out
+}
+
+# read counts of a VCF (FORMAT AD = ref,alt; or RA and AO): list(ref, size:
+# markers x samples; info: marker, chrom, pos, ref, alt; multi: multi-allelic
+# counts, set to missing)
+pp_read_counts <- function(file) {
+  vcf <- vcfR::read.vcfR(file, verbose = FALSE)
+  fix <- as.data.frame(vcf@fix, stringsAsFactors = FALSE)
+  ids <- ifelse(is.na(fix$ID) | fix$ID == ".", paste0(fix$CHROM, "_", fix$POS), fix$ID)
+  fmt <- strsplit(vcf@gt[1, "FORMAT"], ":")[[1]]
+  samples <- colnames(vcf@gt)[-1]
+  multi <- 0
+  num <- function(x) suppressWarnings(matrix(as.numeric(x), nrow(vcf@gt), dimnames = list(ids, samples)))
+  if ("AD" %in% fmt) {
+    ad <- vcfR::extract.gt(vcf, element = "AD")
+    r <- num(sub(",.*$", "", ad))
+    alt <- num(sub("^[^,]*,", "", ad))
+    m <- grepl(",.*,", ad)
+    multi <- sum(m)
+    r[m] <- NA; alt[m] <- NA
+  } else if (all(c("RA", "AO") %in% fmt)) {
+    r <- num(vcfR::extract.gt(vcf, element = "RA"))
+    alt <- num(vcfR::extract.gt(vcf, element = "AO"))
+  } else {
+    stop("the VCF has no AD (or RA and AO) read counts; updog needs reference and alternative read counts per sample")
+  }
+  list(ref = r, size = r + alt, multi = multi,
+       info = data.frame(marker = ids, chrom = fix$CHROM, pos = fix$POS, ref = fix$REF, alt = fix$ALT, stringsAsFactors = FALSE))
+}
+
+# VCF with polyploid GT: dosage d -> (ploidy - d) zeros and d ones
+pp_write_calls <- function(file, dose, info, ploidy, source) {
+  gt <- vapply(0:ploidy, function(x) paste(c(rep("0", ploidy - x), rep("1", x)), collapse = "/"), "")
+  none <- paste(rep(".", ploidy), collapse = "/")
+  or <- function(x, d) ifelse(is.na(x), d, x)
+  body <- vapply(seq_len(nrow(dose)), function(i) {
+    d <- dose[i, ]
+    paste(c(or(info$chrom[i], "0"), or(info$pos[i], i), info$marker[i], or(info$ref[i], "A"), or(info$alt[i], "B"), ".", "PASS", ".", "GT:DS",
+            paste(ifelse(is.na(d), none, gt[d + 1]), or(d, "."), sep = ":")), collapse = "\t")
+  }, "")
+  writeLines(c("##fileformat=VCFv4.2", sprintf("##source=Breedbase Tools for polyploids (%s)", source), sprintf("##ploidy=%d", ploidy),
+               '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
+               '##FORMAT=<ID=DS,Number=1,Type=Float,Description="ALT allele dosage">',
+               paste(c("#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", colnames(dose)), collapse = "\t"), body), file)
+}
+
+# dosages of an F1 family from its read counts: updog, F1 model with both
+# parents, the caller MAPpoly imports (import_from_updog). As there, the
+# parental dosages are those of the fitted model and calls under min_prob are
+# missing. Markers with reads in too few individuals are not fitted; those with
+# over max_mis of the family misclassified are dropped. Returns
+# list(dose: ALT dosages with the parents first, info, n_input, n_low, n_mis)
+pp_call_f1 <- function(cn, p1, p2, offspring, ploidy, min_prob = 0.95, max_missing = 0.2, max_mis = 0.2, ncpus = 1) {
+  ids <- c(p1, p2, offspring)
+  size <- cn$size[, ids, drop = FALSE]
+  ok <- rowMeans(!is.na(size) & size > 0) >= 1 - max_missing & !duplicated(cn$info$marker)
+  if (!any(ok)) stop("no marker has reads in enough individuals of the family")
+  m <- updog::multidog(refmat = cn$ref[ok, ids, drop = FALSE], sizemat = size[ok, , drop = FALSE], ploidy = ploidy, model = "f1",
+                       p1_id = p1, p2_id = p2, nc = ncpus)
+  g <- updog::format_multidog(m, varname = "geno")
+  g[updog::format_multidog(m, varname = "maxpostprob") < min_prob] <- NA
+  sn <- m$snpdf[match(rownames(g), m$snpdf$snp), ]
+  dose <- ploidy - cbind(sn$p1geno, sn$p2geno, g[, offspring, drop = FALSE])    # updog counts the REF allele
+  colnames(dose) <- ids
+  storage.mode(dose) <- "integer"
+  keep <- !is.na(sn$prop_mis) & sn$prop_mis <= max_mis
+  info <- cn$info[match(rownames(dose), cn$info$marker), ]
+  info$pos <- suppressWarnings(as.numeric(info$pos))
+  # genome order, as in a protocol
+  o <- order(info$chrom, info$pos)
+  o <- o[keep[o]]
+  list(dose = dose[o, , drop = FALSE], info = info[o, ], n_input = nrow(cn$ref), n_low = sum(!ok), n_mis = sum(!keep))
 }

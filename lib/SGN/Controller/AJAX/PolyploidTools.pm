@@ -26,6 +26,18 @@ Endpoints (all need a login; a run is only visible to its owner):
   GET  /ajax/polyploid/dataset?dataset_id= accessions, trials and traits (with their source)
   POST /ajax/polyploid/check               checks before a run (blocking errors + warnings)
   POST /ajax/polyploid/run                 starts a linkage/QTL or GWAS run
+  POST /ajax/polyploid/run                 also plans a mapping cross (workflow crossplan):
+                                           crossing records, then markers and family size;
+                                           or the induction of dihaploids (workflow dihaploid);
+                                           or selects the dihaploids obtained (workflow dhselect);
+                                           or applies trait markers to accessions (workflow mas)
+  GET  /ajax/polyploid/trait_markers?protocol_id=  catalogue of trait markers
+  GET  /ajax/polyploid/trait_marker_template       Excel template to load markers
+  POST /ajax/polyploid/upload_trait_markers        checks a filled in template; confirm=1 stores it
+  POST /ajax/polyploid/save_trait_marker, delete_trait_marker, link_trait_marker
+  GET  /ajax/polyploid/marker_sets?protocol_id=    saved marker sets, own and shared
+  POST /ajax/polyploid/save_marker_set, delete_marker_set
+  POST /ajax/polyploid/save_marker_tests   keeps the marker tests of a run in the catalogue
   POST /ajax/polyploid/upload_run          starts a dosage calling (updog, fitPoly, ClusterCall) or TubAR run on an uploaded file
   GET  /ajax/polyploid/status?run_id=      state of a run and the end of its log
   GET  /ajax/polyploid/results?run_id=     results and manifest of a finished run
@@ -34,13 +46,13 @@ Endpoints (all need a login; a run is only visible to its owner):
   GET  /ajax/polyploid/candidates?run_id=&region=  genes in a QTL / GWAS region
   GET  /ajax/polyploid/load_options        genotyping projects (with their protocol),
                                            breeding programs, facilities: where to load calls
+  GET  /ajax/polyploid/call_defaults?run_id=  names proposed for the protocol of called dosages
   POST /ajax/polyploid/archive_calls       archives the VCF of a dosage calling run as a
                                            genotype upload file (file_id)
 
-Called dosages go into Breedbase through the standard genotype loader: the
-page posts the archived file to /ajax/genotype/upload (archived_vcf_file_id,
-as the upload manager does) with a genotyping project and protocol, new or
-existing. The loader keeps GT 0/0/1/1, so the protocol is then read by the
+A VCF, new or of called dosages, goes into Breedbase through the Upload
+Genotypes wizard (upload_genotyping_data_dialogs.mas) opened by the page, in a
+genotyping project and protocol, new or existing. The loader keeps GT 0/0/1/1, so the protocol is then read by the
 linkage and GWAS workflows like any other. Read counts can also come from a
 protocol already loaded (updog: source=protocol), and array markers can take
 their positions from a protocol with the same marker names.
@@ -69,14 +81,18 @@ use File::Basename qw | basename |;
 use File::Copy qw | copy |;
 use File::Path qw | make_path |;
 use File::Slurp qw | read_file write_file |;
+use File::Temp;
 use JSON;
 use Try::Tiny;
 use POSIX qw | strftime |;
 use CXGN::Dataset;
 use CXGN::Job;
 use CXGN::Polyploid;
+use CXGN::Polyploid::CrossPlan;
+use CXGN::Polyploid::Dihaploid;
 use CXGN::Polyploid::LinkageMap;
 use CXGN::Polyploid::ReferenceMaps;
+use CXGN::Polyploid::TraitMarkers;
 use Text::CSV;
 use CXGN::UploadFile;
 use SGN::Image;
@@ -312,7 +328,9 @@ sub check : Path('/ajax/polyploid/check') Args(0) {
     return if !_require_login($c);
     my $p = try { decode_json($c->req->param('params') // '{}') } catch { undef };
     if (!$p) { $c->stash->{rest} = { error => 'Invalid parameters.' }; return; }
-    $c->stash->{rest} = try { _check($c, $p) } catch { { error => "The checks could not run: $_" } };
+    my $r = try { _check($c, $p) } catch { { error => "The checks could not run: $_" } };
+    delete @$r{qw(plan records clone_samples)};    # only for the run
+    $c->stash->{rest} = $r;
 }
 
 # returns {ok, errors => [...], warnings => [...], facts => {...}, samples => [{stock_id, name, role}]}
@@ -323,6 +341,10 @@ sub _check {
     my (@errors, @warnings, %facts, @samples);
     my $wf = $p->{workflow} // '';
     return _check_stored_map($c, $p) if $wf eq 'linkage_qtl' && $p->{stored_map_id};
+    return _check_crossplan($c, $p) if $wf eq 'crossplan';
+    return _check_dihaploid($c, $p) if $wf eq 'dihaploid';
+    return _check_dhselect($c, $p) if $wf eq 'dhselect';
+    return _check_mas($c, $p) if $wf eq 'mas';
     my $versions = package_versions($c);
 
     push @errors, 'Choose a workflow.' if $wf ne 'linkage_qtl' && $wf ne 'gwas';
@@ -340,6 +362,7 @@ sub _check {
         my $engine = $p->{qtl}->{engine} // 'qtlpoly';
         push @errors, 'QTLpoly is not installed on this server; choose polyqtlR or map only.' if $engine eq 'qtlpoly' && !$versions->{qtlpoly};
         push @errors, 'polyqtlR is not installed on this server; choose QTLpoly or map only.' if $engine eq 'polyqtlR' && !$versions->{polyqtlR};
+        push @errors, 'updog is not installed on this server: choose a protocol with dosage calls.' if _from_counts($p) && !$versions->{updog};
         push @errors, 'MAPpoly maps even ploidy levels only (2, 4, 6, 8...).' if $ploidy && $ploidy % 2;
         push @errors, _polyqtlr_ploidy_msg($ploidy) if $engine eq 'polyqtlR' && $ploidy && $ploidy > 6;
     }
@@ -498,7 +521,11 @@ sub _check {
     $facts{alleles_per_call} = $gt;
     my $total = 0;
     $total += $_ for values %$gt;
-    if ($total && $ploidy) {
+    if (_from_counts($p)) {
+        # the job calls the dosages: the protocol must hold reads, whatever its GT
+        $facts{from_counts} = 1;
+        push @errors, 'No read counts (FORMAT AD, or RA and AO) were found in this protocol: dosages cannot be called from it. Choose a protocol loaded from a VCF with reads, or use the dosage calls.' if !$sp->{counts};
+    } elsif ($total && $ploidy) {
         my $match = $gt->{$ploidy} // 0;
         if ($match == 0) {
             my ($top) = sort { $gt->{$b} <=> $gt->{$a} } keys %$gt;
@@ -524,6 +551,7 @@ sub _check {
     $facts{species} = $proto->{species};
     $facts{protocol} = $proto->{name};
     $facts{n_markers} = $proto->{n_markers};
+    push @errors, 'This protocol has no marker details (old format): its read counts cannot be exported. Load the VCF again.' if _from_counts($p) && !$proto->{n_markers};
     if (!$proto->{n_markers}) {
         # old protocols: no marker details (chromosome, position) stored
         if ($wf eq 'gwas') {
@@ -549,6 +577,704 @@ sub _check {
     _validated_facts($c, $schema, $poly, $p, \@traits, \@warnings, \%facts);
 
     return { ok => @errors ? 0 : 1, errors => \@errors, warnings => \@warnings, facts => \%facts, samples => \@samples };
+}
+
+# a new linkage map from read counts: the job calls the dosages first
+sub _from_counts { my $p = shift; return ($p->{workflow} // '') eq 'linkage_qtl' && !$p->{stored_map_id} && (($p->{dosage} || {})->{from} // '') eq 'counts'; }
+
+# the accessions of a list, or of a dataset when there is no list:
+# ([[stock_id, name]], name of the source, error)
+sub _accessions_of {
+    my ($c, $schema, $list_id, $dataset_id, $warnings) = @_;
+    my $dbh = $schema->storage->dbh;
+    my ($acc, $source);
+    if (($list_id // '') =~ /^\d+$/) {
+        my ($lname, $owner, $public) = $dbh->selectrow_array('SELECT name, owner, is_public FROM sgn_people.list WHERE list_id = ?', undef, $list_id);
+        return (undef, undef, 'List not found.') if !defined $lname;
+        return (undef, undef, 'This list is private to another user.') if !$public && ($owner // -1) != _person_id($c);
+        my $names = $dbh->selectcol_arrayref('SELECT content FROM sgn_people.list_item WHERE list_id = ? ORDER BY list_item_id', undef, $list_id);
+        $acc = $dbh->selectall_arrayref("SELECT s.stock_id, s.uniquename FROM stock s JOIN cvterm t ON t.cvterm_id = s.type_id AND t.name = 'accession'
+                                          WHERE s.is_obsolete = false AND s.uniquename = ANY(?) ORDER BY s.uniquename", undef, $names);
+        my %ok = map { $_->[1] => 1 } @$acc;
+        my @unknown = grep { !$ok{$_} } @$names;
+        push @$warnings, scalar(@unknown) . ' name(s) of the list are not accessions and are left out (e.g. ' . join(', ', @unknown[0 .. ($#unknown < 4 ? $#unknown : 4)]) . ').' if @unknown;
+        $source = "list $lname";
+    } elsif (($dataset_id // '') =~ /^\d+$/) {
+        my $ds = CXGN::Dataset->new({ people_schema => _people_schema($c), schema => $schema, sp_dataset_id => $dataset_id });
+        $acc = $ds->retrieve_accessions() || [];
+        $source = 'dataset ' . $ds->name();
+    } else {
+        return (undef, undef, 'Choose the accessions: a list of accessions or a dataset.');
+    }
+    return ($acc, $source);
+}
+
+# plan a mapping cross (crossplan): the candidate parents (an accession list or
+# the accessions of a dataset), their crossing records and genotypes. The plan
+# (CXGN::Polyploid::CrossPlan) is made here, the R step reads it.
+sub _check_crossplan {
+    my ($c, $p) = @_;
+    my $schema = _schema($c);
+    my $dbh = $schema->storage->dbh;
+    my $poly = CXGN::Polyploid->new({ schema => $schema });
+    my $o = $p->{crossplan} || {};
+    my (@errors, @warnings, %facts);
+    my $stop = sub { return { ok => 0, errors => [@_], warnings => [], facts => {} } };
+
+    my $ploidy = $p->{ploidy} // '';
+    return $stop->('Choose the ploidy of the parents: 2 or 4. The crossing rules are those of potato at these two levels.') if $ploidy !~ /^[24]$/;
+
+    my ($acc, $source, $err) = _accessions_of($c, $schema, $o->{list_id}, $p->{dataset_id}, \@warnings);
+    return $stop->($err) if $err;
+    return $stop->(scalar(@$acc) . ' candidate parents: choose 60 or fewer.') if @$acc > 60;
+    my $cp = CXGN::Polyploid::CrossPlan->new({ schema => $schema });
+    my $level = $poly->ploidy_of([ map { $_->[0] } @$acc ]);
+    my $info = $cp->crossability([ map { $_->[0] } @$acc ], $ploidy);
+    # dihaploids: their 4x clone, and a pedigree without the haploid inducer
+    my $ped = $poly->pedigree_of([ map { $_->[0] } @$acc ]);
+    my @mothers = map { $_->{female} ? $_->{female}->{stock_id} : () } values %$ped;
+    my ($clone_of, $clean_ped) = CXGN::Polyploid::Dihaploid::sources($ped, { %$level, %{ $poly->ploidy_of(\@mothers) } });
+    my $clone_info = $cp->crossability([ map { $_->{stock_id} } values %$clone_of ]);
+    my %same_s;
+    foreach my $id (keys %$clone_of) {
+        my $s = CXGN::Polyploid::CrossPlan::s_alleles($clone_info->{ $clone_of->{$id}->{stock_id} }->{s_genotype}, 4);
+        $same_s{$id} = CXGN::Polyploid::Dihaploid::same_type_chance($s) if $s;
+    }
+    my @cand = map { { stock_id => $_->[0] + 0, name => $_->[1], ploidy => $level->{ $_->[0] },
+                       ebn => $clone_of->{ $_->[0] } ? CXGN::Polyploid::Dihaploid::dihaploid_ebn($info->{ $_->[0] }->{ebn}, ($clone_info->{ $clone_of->{ $_->[0] }->{stock_id} } || {})->{ebn}) : $info->{ $_->[0] }->{ebn},
+                       s_genotype => $info->{ $_->[0] }->{s_genotype},
+                       source => ($clone_of->{ $_->[0] } || {})->{name}, source_id => ($clone_of->{ $_->[0] } || {})->{stock_id}, same_s => $same_s{ $_->[0] } } } sort { $a->[1] cmp $b->[1] } @$acc;
+    my @fit = grep { !$_->{ploidy} || $_->{ploidy} == $ploidy } @cand;
+    push @warnings, (@cand - @fit) . " candidate(s) have another ploidy: they are shown in the table, but a mapping family needs both parents at ${ploidy}x." if @fit < @cand;
+    my $unknown = grep { !$_->{ploidy} } @cand;
+    push @warnings, "$unknown candidate(s) have no ploidy recorded and are taken as ${ploidy}x: record it (ploidy_level) if this is wrong." if $unknown;
+    return $stop->('Only ' . scalar(@fit) . " candidate parent(s) at ${ploidy}x: at least 2 are needed.") if @fit < 2;
+    my $no_ebn = grep { !$_->{ebn} } @cand;
+    push @warnings, "$no_ebn candidate(s) have no EBN: record endosperm_balance_number, their EBN is not checked." if $no_ebn;
+    my @bad_s = grep { ($_->{s_genotype} // '') ne '' && !CXGN::Polyploid::CrossPlan::s_alleles($_->{s_genotype}, $_->{ploidy} || $ploidy) } @cand;
+    push @warnings, 'S genotype not used, it needs one allele per chromosome copy (e.g. S1S2 at 2x): ' . join(', ', map { "$_->{name} ($_->{s_genotype})" } @bad_s) . '.' if @bad_s;
+    $facts{with_s_genotype} = scalar(grep { ($_->{s_genotype} // '') ne '' } @cand) - @bad_s;
+    $facts{with_ebn} = @cand - $no_ebn;
+    $facts{dihaploids} = scalar(keys %$clone_of);
+
+    my @ids = map { $_->{stock_id} } @cand;
+    my $species = $dbh->selectcol_arrayref('SELECT DISTINCT o.species FROM stock s JOIN organism o ON o.organism_id = s.organism_id WHERE s.stock_id = ANY(?)', undef, \@ids);
+    my @foreign = grep { ($_ // '') !~ /^solanum\b/i } @$species;
+    push @warnings, 'The self-incompatibility rules are those of potato; these accessions include ' . join(', ', map { $_ // 'an unknown species' } @foreign) . '.' if @foreign;
+
+    my $min = int(_num($o->{min_flowers}, 10));
+    my $germ = _num($o->{germination}, 0.7);
+    my $n = int(_num($o->{n_progeny}, 200));
+    push @errors, 'Flowers for a clear failure: 3 to 200.' if $min < 3 || $min > 200;
+    push @errors, 'Seeds that become a plant in the trial: more than 0 and up to 100%.' if $germ <= 0 || $germ > 1;
+    push @errors, 'Family size: 50 to 2000.' if $n < 50 || $n > 2000;
+    return { ok => 0, errors => \@errors, warnings => \@warnings, facts => \%facts } if @errors;
+
+    my $records = $cp->records(\@ids);
+    my $plan = CXGN::Polyploid::CrossPlan::analyse($records, \@cand, { ploidy => $ploidy, min_flowers => $min, pedigree => $clean_ped });
+    my $k = $plan->{counts};
+    $facts{candidates} = scalar(@cand);
+    $facts{crossing_records} = $k;
+    push @warnings, 'No cross of these parents has a result (fruits, seeds or progeny) recorded: every cross will be "unknown".' if !$k->{used};
+    push @warnings, "$k->{no_result} cross(es) have no fruits, seeds or progeny recorded and are ignored (they are not counted as failures)." if $k->{no_result};
+    push @warnings, "$k->{other_ploidy} cross(es) between ploidy levels say nothing about S alleles or fertility and are not used for them." if $k->{other_ploidy};
+    push @warnings, "$k->{other_ebn} cross(es) between parents of different EBN are not used for S alleles or fertility." if $k->{other_ebn};
+
+    my (@samples, $proto);
+    if (($p->{protocol_id} // '') =~ /^\d+$/) {
+        ($proto) = grep { $_->{protocol_id} == $p->{protocol_id} } @{ $poly->protocols() };
+        return $stop->('Genotyping protocol not found.') if !$proto;
+        my $geno = $poly->genotyped_accessions($p->{protocol_id}, [ map { $_->{stock_id} } @fit ]);
+        @samples = map { { stock_id => $_->{stock_id}, name => $_->{name}, role => 'parent' } } grep { $geno->{ $_->{stock_id} } } @fit;
+        $facts{samples} = scalar(@fit);
+        $facts{genotyped} = scalar(@samples);
+        my @un = grep { !$geno->{ $_->{stock_id} } } @fit;
+        $facts{n_unmatched} = scalar(@un);
+        $facts{unmatched} = [ map { $_->{name} } @un[0 .. ($#un < 49 ? $#un : 49)] ];
+        $facts{$_} = $proto->{$_} for qw(n_markers reference_genome species);
+        $facts{protocol} = $proto->{name};
+        if (@samples < 2) {
+            push @errors, 'Fewer than 2 candidate parents have genotypes in this protocol: choose another one, or none to use the crossing records only.';
+        } else {
+            my $gt = $poly->sample_ploidy($p->{protocol_id}, 200)->{gt} || {};
+            $facts{alleles_per_call} = $gt;
+            push @errors, "The calls of this protocol have " . join(' or ', sort keys %$gt) . " alleles, not $ploidy: choose a protocol with ${ploidy}x dosage calls, or none." if %$gt && !$gt->{$ploidy};
+            push @warnings, scalar(@un) . ' candidate(s) have no genotypes: their crosses are ranked without marker information.' if @un;
+        }
+    } else {
+        push @warnings, 'No genotyping protocol: the crosses are ordered by the crossing records only.';
+    }
+    return { ok => @errors ? 0 : 1, errors => \@errors, warnings => \@warnings, facts => \%facts, samples => \@samples, plan => $plan, records => $records,
+             source => $source, options => { min_flowers => $min, germination => $germ, n_progeny => $n } };
+}
+
+# induction of dihaploids: 4x clones (list) as females, 2x haploid
+# inducers as males, the induction crosses already made and the 4x genotypes
+sub _check_dihaploid {
+    my ($c, $p) = @_;
+    my $schema = _schema($c);
+    my $poly = CXGN::Polyploid->new({ schema => $schema });
+    my $cp = CXGN::Polyploid::CrossPlan->new({ schema => $schema });
+    my $dh = CXGN::Polyploid::Dihaploid->new({ schema => $schema });
+    my $o = $p->{dihaploid} || {};
+    my (@warnings, %facts);
+    my $stop = sub { return { ok => 0, errors => [@_], warnings => [], facts => {} } };
+
+    return $stop->('Choose the list of 4x clones.') if ($o->{list_id} // '') !~ /^\d+$/;
+    my ($acc, $source, $err) = _accessions_of($c, $schema, $o->{list_id}, undef, \@warnings);
+    return $stop->($err) if $err;
+    my $level = $poly->ploidy_of([ map { $_->[0] } @$acc ]);
+    my @clones = map { { stock_id => $_->[0] + 0, name => $_->[1] } } sort { $a->[1] cmp $b->[1] } grep { ($level->{ $_->[0] } || 4) == 4 } @$acc;
+    push @warnings, (@$acc - @clones) . ' accession(s) are not 4x and are left out.' if @clones < @$acc;
+    my $unknown = grep { !$level->{ $_->{stock_id} } } @clones;
+    push @warnings, "$unknown clone(s) have no ploidy recorded and are taken as 4x." if $unknown;
+    return $stop->('No 4x clone among these accessions.') if !@clones;
+    return $stop->(scalar(@clones) . ' clones: choose 60 or fewer.') if @clones > 60;
+
+    my (@ind, %seen, @errors);
+    foreach my $name (grep { $_ ne '' } map { s/^\s+|\s+$//gr } split /[\n,;]+/, ($o->{inducers} // '')) {
+        my $i = $poly->accession_by_name($name);
+        if (!$i) { push @errors, "Inducer: no accession named '$name' in the database."; next; }
+        push @ind, $i if !$seen{ $i->{stock_id} }++;
+    }
+    if (!@ind && !@errors) {
+        my $known = $dh->known_inducers();
+        push @errors, 'Give the haploid inducer(s).' . (@$known ? ' Found in this database: ' . join(', ', @$known) . '.' : ' None of the common Phureja inducers (IVP101, IVP35, IVP48, PL-4) was found in this database: add yours as an accession.');
+    }
+    push @errors, map { "Inducer $_->{name} is recorded as $_->{ploidy}x: haploid inducers of potato are 2x." } grep { $_->{ploidy} && $_->{ploidy} != 2 } @ind;
+    my $k = int(_num($o->{n_parents}, 5));
+    my $usable = _num($o->{usable}, 1);
+    my $rate = _num($o->{per_100}, 0) / 100;
+    push @errors, 'Dihaploids wanted as parents: 1 to 200.' if $k < 1 || $k > 200;
+    push @errors, 'Share of the dihaploids good enough as parents: more than 0 and up to 100%.' if $usable <= 0 || $usable > 1;
+    return { ok => 0, errors => \@errors, warnings => \@warnings, facts => {} } if @errors;
+
+    # induction crosses already made: the rate of the clone, or of all clones
+    my @ids = map { $_->{stock_id} } @clones;
+    my $records = $dh->induction_records(\@ids, [ map { $_->{stock_id} } @ind ]);
+    my (%by, %pair);
+    foreach my $r (@$records) {
+        push @{ $by{ $r->{female_id} } }, $r;
+        push @{ $pair{"$r->{female}\t$r->{male}"} }, $r;
+    }
+    my $all = CXGN::Polyploid::Dihaploid::summarise($records);
+    push @warnings, "$all->{unscreened} induction cross(es) have seed but progeny without a recorded ploidy: they are not used for the rate. Record ploidy_level of the progeny." if $all->{unscreened};
+    foreach my $x (@clones) {
+        my $own = CXGN::Polyploid::Dihaploid::summarise($by{ $x->{stock_id} } || []);
+        ($x->{rate}, $x->{rate_source}) = $own->{per_flower} ? ($own->{per_flower}, 'this clone') : $all->{per_flower} ? ($all->{per_flower}, 'all clones') : $rate > 0 ? ($rate, 'your estimate') : (undef, undef);
+    }
+    push @warnings, 'No induction cross with flowers and screened progeny is recorded, and no estimate was given: the flowers to pollinate cannot be computed.' if !$clones[0]->{rate};
+
+    # S alleles: what the dihaploids will carry, and whether the style accepts the inducer
+    my $info = $cp->crossability([ @ids, map { $_->{stock_id} } @ind ]);
+    my (@types, @pollen);
+    foreach my $x (@clones) {
+        my $s = CXGN::Polyploid::CrossPlan::s_alleles($info->{ $x->{stock_id} }->{s_genotype}, 4) or next;
+        push @types, { clone => $x->{name}, alleles => join('', @$s), types => CXGN::Polyploid::Dihaploid::s_types($s), same => CXGN::Polyploid::Dihaploid::same_type_chance($s) };
+        foreach my $i (@ind) {
+            my $m = CXGN::Polyploid::CrossPlan::s_alleles($info->{ $i->{stock_id} }->{s_genotype}, 2) or next;
+            my $ok = CXGN::Polyploid::CrossPlan::pollen_accepted($s, $m);
+            push @pollen, { clone => $x->{name}, inducer => $i->{name}, accepted => $ok };
+            push @warnings, "$x->{name} x $i->{name}: every pollen grain of the inducer carries an S allele of the clone. The cross can fail, unless the inducer is self-compatible: use another inducer." if !$ok;
+        }
+    }
+    # EBN: does the seed of the induction cross develop?
+    my @ebn;
+    foreach my $x (@clones) {
+        foreach my $i (@ind) {
+            my ($f, $m) = map { $info->{ $_->{stock_id} }->{ebn} } ($x, $i);
+            my ($s, $why) = CXGN::Polyploid::Dihaploid::induction_ebn($f, $m);
+            push @ebn, { clone => $x->{name}, inducer => $i->{name}, clone_ebn => $f, inducer_ebn => $m, status => $s, reason => $why };
+            push @warnings, "$x->{name} x $i->{name}: $why" if $s eq 'fails' || $s eq 'hybrids';
+        }
+    }
+    my $no_ebn = grep { $_->{status} eq 'unknown' } @ebn;
+    push @warnings, "$no_ebn clone x inducer pair(s) have no EBN: record endosperm_balance_number, their EBN is not checked." if $no_ebn;
+    $facts{clones} = scalar(@clones);
+    $facts{inducers} = scalar(@ind);
+    $facts{induction_crosses} = $all->{crosses};
+    $facts{dihaploids} = $all->{dihaploids};
+
+    my @samples;
+    if (($p->{protocol_id} // '') =~ /^\d+$/) {
+        my ($proto) = grep { $_->{protocol_id} == $p->{protocol_id} } @{ $poly->protocols() };
+        return $stop->('Genotyping protocol not found.') if !$proto;
+        my $geno = $poly->genotyped_accessions($p->{protocol_id}, \@ids);
+        @samples = map { { %$_{qw(stock_id name)}, role => 'clone' } } grep { $geno->{ $_->{stock_id} } } @clones;
+        return $stop->('None of the clones has genotypes in this protocol: choose another one, or none.') if !@samples;
+        my $gt = $poly->sample_ploidy($p->{protocol_id}, 200)->{gt} || {};
+        return $stop->('The calls of this protocol have ' . join(' or ', sort keys %$gt) . ' alleles, not 4: choose a protocol with tetraploid dosage calls, or none.') if %$gt && !$gt->{4};
+        push @warnings, (@clones - @samples) . ' clone(s) have no genotypes in this protocol.' if @samples < @clones;
+        @facts{qw(samples genotyped protocol n_markers reference_genome species)} = (scalar(@clones), scalar(@samples), @$proto{qw(name n_markers reference_genome species)});
+    } elsif (($o->{targets} // '') =~ /\S/) {
+        push @warnings, 'Target markers need a genotyping protocol: they are not used.';
+    }
+    return { ok => 1, errors => [], warnings => \@warnings, facts => \%facts, samples => \@samples, records => $records, source => $source,
+             options => { n_parents => $k, usable => $usable, per_100 => 100 * $rate, inducers => [ map { $_->{name} } @ind ] },
+             plan => { clones => \@clones, inducers => [ map { { stock_id => $_->{stock_id}, name => $_->{name}, ebn => $info->{ $_->{stock_id} }->{ebn}, s_genotype => $info->{ $_->{stock_id} }->{s_genotype} } } @ind ],
+                       s_types => \@types, pollen => \@pollen, ebn => \@ebn,
+                       records => [ map { my ($f, $m) = split /\t/; { clone => $f, inducer => $m, %{ CXGN::Polyploid::Dihaploid::summarise($pair{$_}) } } } sort keys %pair ] } };
+}
+
+# select dihaploids: 2x progeny of 4x clones, their 2x genotypes, and those of
+# the inducers (same protocol) and of the 4x clones (4x protocol) to find
+# inducer DNA. The tests are made by R/polyploid/dihaploid_select.R
+sub _check_dhselect {
+    my ($c, $p) = @_;
+    my $schema = _schema($c);
+    my $poly = CXGN::Polyploid->new({ schema => $schema });
+    my $o = $p->{dhselect} || {};
+    my (@errors, @warnings, %facts);
+    my $stop = sub { return { ok => 0, errors => [@_], warnings => \@warnings, facts => {} } };
+
+    my ($acc, $source, $err) = _accessions_of($c, $schema, $o->{list_id}, $p->{dataset_id}, \@warnings);
+    return $stop->($err) if $err;
+    my $limit = _num($o->{max_inducer}, 0.05);
+    return $stop->('Inducer DNA tolerated: more than 0 and less than 50%.') if $limit <= 0 || $limit >= 0.5;
+
+    my (@given, %seen);
+    foreach my $name (grep { $_ ne '' } map { s/^\s+|\s+$//gr } split /[\n,;]+/, ($o->{inducers} // '')) {
+        my $i = $poly->accession_by_name($name);
+        if (!$i) { push @errors, "Inducer: no accession named '$name' in the database."; next; }
+        push @given, { %$i{qw(stock_id name)} } if !$seen{ $i->{stock_id} }++;
+    }
+    return $stop->(@errors) if @errors;
+
+    my @ids = map { $_->[0] } @$acc;
+    my $ped = $poly->pedigree_of(\@ids);
+    my $level = $poly->ploidy_of([ @ids, map { $_->{female} ? $_->{female}->{stock_id} : () } values %$ped ]);
+    my ($cand, $left) = CXGN::Polyploid::Dihaploid::candidates($acc, $ped, $level, \@given);
+    push @warnings, scalar(@{ $left->{ploidy} }) . ' accession(s) are not 2x and are left out.' if $left->{ploidy};
+    push @warnings, scalar(@{ $left->{female} }) . ' accession(s) have a female parent that is not 4x: they are not dihaploids and are left out.' if $left->{female};
+    return $stop->('No putative dihaploid among these accessions: they must be 2x (or have no ploidy recorded), from a 4x female.') if !@$cand;
+    return $stop->(scalar(@$cand) . ' dihaploids: choose 1000 or fewer.') if @$cand > 1000;
+    my $n = grep { !$_->{ploidy} } @$cand;
+    push @warnings, "$n accession(s) have no ploidy recorded: confirm that they are 2x and record ploidy_level." if $n;
+    $n = grep { !$_->{clone_id} } @$cand;
+    push @warnings, "$n accession(s) have no female parent recorded: they cannot be tested against their 4x clone." if $n;
+
+    my $info = CXGN::Polyploid::CrossPlan->new({ schema => $schema })->crossability([ map { ($_->{stock_id}, $_->{clone_id} // ()) } @$cand ]);
+    foreach my $x (@$cand) {
+        my $i = $info->{ $x->{stock_id} } || {};
+        $x->{ebn} = CXGN::Polyploid::Dihaploid::dihaploid_ebn($i->{ebn}, $x->{clone_id} ? ($info->{ $x->{clone_id} } || {})->{ebn} : undef);
+        $x->{s_genotype} = $i->{s_genotype};
+    }
+
+    # genotypes: a protocol with calls of this ploidy, and the accessions in it
+    my %protocols = map { $_->{protocol_id} => $_ } @{ $poly->protocols() };
+    my $read = sub {
+        my ($id, $ploidy, $stocks) = @_;
+        my $proto = $protocols{$id} or return (undef, undef, "Genotyping protocol (${ploidy}x) not found.");
+        my $gt = $poly->sample_ploidy($id, 200)->{gt} || {};
+        return (undef, undef, "The calls of $proto->{name} have " . join(' or ', sort keys %$gt) . " alleles, not $ploidy: choose a protocol with ${ploidy}x dosage calls.") if %$gt && !$gt->{$ploidy};
+        return ($proto, $poly->genotyped_accessions($id, $stocks));
+    };
+    return $stop->('Choose the genotyping protocol with the 2x calls of the dihaploids.') if ($p->{protocol_id} // '') !~ /^\d+$/;
+    my %inducer = map { my $x = $_; map { $x->{inducer_ids}->[$_] => $x->{inducers}->[$_] } 0 .. $#{ $x->{inducers} } } @$cand;
+    my ($proto, $geno, $e) = $read->($p->{protocol_id}, 2, [ keys %inducer, map { $_->{stock_id} } @$cand ]);
+    return $stop->($e) if $e;
+    my @typed = grep { $geno->{ $_->{stock_id} } } @$cand;
+    return $stop->('None of these accessions has genotypes in this protocol.') if !@typed;
+    my %is_cand = map { $_->{stock_id} => 1 } @typed;
+    my @ind = grep { $geno->{$_} && !$is_cand{$_} } keys %inducer;
+    my @samples = ((map { { %$_{qw(stock_id name)}, role => 'dihaploid' } } @typed), map { { stock_id => $_, name => $inducer{$_}, role => 'inducer' } } sort @ind);
+    my @un = grep { !$geno->{ $_->{stock_id} } } @$cand;
+    push @warnings, scalar(@un) . ' accession(s) have no genotypes in this protocol: they are listed without a result.' if @un;
+
+    my (@clones, $proto4);
+    my %clone = map { $_->{clone_id} => $_->{clone} } grep { $_->{clone_id} } @$cand;
+    if (($o->{protocol4_id} // '') =~ /^\d+$/ && %clone) {
+        my $g4;
+        ($proto4, $g4, $e) = $read->($o->{protocol4_id}, 4, [ keys %clone ]);
+        return $stop->($e) if $e;
+        @clones = map { { stock_id => $_, name => $clone{$_}, role => 'clone' } } grep { $g4->{$_} } sort keys %clone;
+        my @no = grep { !$g4->{$_} } sort keys %clone;
+        push @warnings, 'No 4x genotypes for: ' . join(', ', map { $clone{$_} } @no) . '. Their dihaploids cannot be tested for inducer DNA.' if @no;
+    }
+    push @warnings, 'Inducer DNA is not tested: it needs the 4x genotypes of the clones.' if !@clones;
+    push @warnings, 'No inducer has genotypes in the 2x protocol: alleles that the clone does not have are found, but not whether they come from the inducer.' if @clones && !@ind;
+
+    $facts{putative_dihaploids} = scalar(@$cand);
+    $facts{source_clones} = scalar(keys %clone);
+    $facts{clones_genotyped} = scalar(@clones);
+    $facts{inducers_genotyped} = scalar(@ind);
+    $facts{samples} = scalar(@$cand);
+    $facts{genotyped} = scalar(@typed);
+    $facts{n_unmatched} = scalar(@un);
+    $facts{unmatched} = [ map { $_->{name} } @un[0 .. ($#un < 49 ? $#un : 49)] ];
+    $facts{protocol} = $proto->{name};
+    $facts{$_} = $proto->{$_} for qw(n_markers reference_genome species);
+    return { ok => 1, errors => [], warnings => \@warnings, facts => \%facts, samples => \@samples, clone_samples => \@clones, source => $source,
+             plan => { candidates => $cand }, options => { max_inducer => $limit, protocol4_id => $proto4 ? $proto4->{protocol_id} + 0 : undef, protocol4_name => $proto4 ? $proto4->{name} : undef } };
+}
+
+# starts the selection of dihaploids from its checks
+sub _run_dhselect {
+    my ($c, $p, $chk) = @_;
+    my $run_id = _new_run_id();
+    my $base = _work_dir($c) . "/$run_id";
+    my $basepath = $c->config->{basepath};
+    my %markers;
+    foreach my $k (qw(sli targets)) {
+        my @m = grep { $_ ne '' } split /[\s,;]+/, ($p->{dhselect}->{$k} // '');
+        $markers{$k} = [ @m > 50 ? @m[0 .. 49] : @m ];
+    }
+    my $f = $chk->{facts};
+    my %params = (
+        workflow => 'dhselect', ploidy => 2, traits => [], dhselect => { %{ $chk->{options} }, %markers },
+        inputs => { source_name => $chk->{source}, dataset_id => $p->{dataset_id}, list_id => $p->{dhselect}->{list_id}, protocol_id => $p->{protocol_id} + 0,
+                    protocol_name => $f->{protocol}, reference_genome => $f->{reference_genome}, species => $f->{species}, n_samples => $f->{samples} },
+    );
+    write_file("$base.params.json", { binmode => ':raw' }, _json()->encode(\%params));
+    write_file("$base.plan.json", { binmode => ':raw' }, _json()->encode($chk->{plan}));
+    my @dbconf;
+    my $read = sub {    # genotypes of these samples; the step deletes its connection file
+        my ($b, $protocol, $ploidy, $samples) = @_;
+        write_file("$b.samples.txt", { binmode => ':encoding(UTF-8)' }, join('', map { "$_->{stock_id}\t$_->{name}\n" } @$samples));
+        push @dbconf, _write_dbconf($c, $b);
+        return 'perl -I' . _shell_quote("$basepath/lib") . ' ' . _shell_quote("$basepath/bin/polyploid_genotypes.pl") . ' --conf=' . _shell_quote($dbconf[-1])
+            . " --protocol=$protocol --samples=" . _shell_quote("$b.samples.txt") . " --ploidy=$ploidy --out=" . _shell_quote("$b.geno.txt") . ' --report=' . _shell_quote("$b.report.json") . ' && ';
+    };
+    my @clones = @{ $chk->{clone_samples} };
+    my $cmd = '( ' . $read->($base, $params{inputs}->{protocol_id}, 2, $chk->{samples}) . (@clones ? $read->("$base.clones", $chk->{options}->{protocol4_id}, 4, \@clones) : '')
+        . 'Rscript ' . _shell_quote("$basepath/R/polyploid/dihaploid_select.R") . ' --params=' . _shell_quote("$base.params.json") . ' --plan=' . _shell_quote("$base.plan.json")
+        . ' --geno=' . _shell_quote("$base.geno.txt") . (@clones ? ' --clones=' . _shell_quote("$base.clones.geno.txt") : '')
+        . ' --out=' . _shell_quote($base) . ' ) > ' . _shell_quote("$base.log") . ' 2>&1; E=$?; rm -f ' . join(' ', map { _shell_quote($_) } @dbconf) . '; echo $E > ' . _shell_quote("$base.exit");
+    my $name = "Selection of dihaploids: $chk->{source}";
+    my $meta = { run_id => $run_id, workflow => 'dhselect', name => $name, sp_person_id => _person_id($c),
+                 created => strftime('%Y-%m-%d %H:%M:%S', localtime), params => \%params };
+    my $err = _submit($c, $run_id, $cmd, $name, $meta);
+    if ($err) {
+        unlink(@dbconf);
+        $c->stash->{rest} = { error => $err };
+        return;
+    }
+    $c->stash->{rest} = { run_id => $run_id, job_id => $meta->{job_id}, warnings => $chk->{warnings} };
+    return;
+}
+
+# marker-assisted selection: copies of the wanted alleles in the accessions of
+# a list or dataset and, with traits, a test of each marker in the dataset
+sub _check_mas {
+    my ($c, $p) = @_;
+    my $schema = _schema($c);
+    my $poly = CXGN::Polyploid->new({ schema => $schema });
+    my $o = $p->{mas} || {};
+    my (@warnings, %facts);
+    my $stop = sub { return { ok => 0, errors => [@_], warnings => \@warnings, facts => {} } };
+
+    my $ploidy = $p->{ploidy} // '';
+    return $stop->('Set the ploidy: 2, 4, 6 or 8.') if $ploidy !~ /^[2468]$/;
+    return $stop->('Choose the genotyping protocol.') if ($p->{protocol_id} // '') !~ /^\d+$/;
+    my ($proto) = grep { $_->{protocol_id} == $p->{protocol_id} } @{ $poly->protocols() };
+    return $stop->('Genotyping protocol not found.') if !$proto;
+    # markers: [{marker, wanted => REF or ALT, copies => at least, rule => required or preferred}]
+    my @markers = ref($o->{markers}) eq 'ARRAY' ? grep { ref($_) eq 'HASH' && ($_->{marker} // '') =~ /\S/ } @{ $o->{markers} } : ();
+    return $stop->('Choose the markers: from the catalogue, or type their names.') if !@markers;
+    return $stop->(scalar(@markers) . ' markers: choose 50 or fewer.') if @markers > 50;
+    my %name;
+    foreach my $m (@markers) {
+        $m = { marker => $m->{marker}, wanted => uc($m->{wanted} // 'ALT'), copies => $m->{copies} // 1, rule => $m->{rule} // 'required' };
+        return $stop->("$m->{marker} is there twice.") if $name{ $m->{marker} };
+        return $stop->("$m->{marker}: the wanted allele is REF or ALT.") if $m->{wanted} !~ /^(?:REF|ALT)$/;
+        return $stop->("$m->{marker}: the rule is required or preferred.") if $m->{rule} !~ /^(?:required|preferred)$/;
+        return $stop->("$m->{marker}: copies of the wanted allele, 1 to $ploidy.") if $m->{copies} !~ /^\d+$/ || $m->{copies} < 1 || $m->{copies} > $ploidy;
+        $m->{copies} += 0;
+        $name{ $m->{marker} } = $m;
+    }
+    return $stop->('Make at least one marker required: the required markers decide which accessions are selected.') if !grep { $_->{rule} eq 'required' } @markers;
+    my $tm = CXGN::Polyploid::TraitMarkers->new({ schema => $schema });
+    my $in = $tm->protocol_markers($p->{protocol_id}, [ keys %name ]);
+    my @gone = grep { !$in->{$_} } sort keys %name;
+    my @need = grep { $name{$_}->{rule} eq 'required' } @gone;
+    return $stop->('Required, but not in the protocol: ' . join(', ', @need) . '. Remove them, or choose another protocol.') if @need;
+    push @warnings, 'Not in the protocol, not used: ' . join(', ', @gone) . '.' if @gone;
+    @markers = grep { $in->{ $_->{marker} } } @markers;
+    # a band is there or not: it does not count copies
+    my $labels = $tm->labels($p->{protocol_id});
+    my @band = map { $_->{marker} } grep { my $a = ($labels->{ $_->{marker} } || {})->{favorable_allele}; $_->{copies} > 1 && defined $a && $a !~ /^[ACGT]$/ } @markers;
+    push @warnings, 'More than 1 copy asked of a marker that only shows a band (present or absent): ' . join(', ', @band) . '. Use 1.' if @band;
+    my $gt = $poly->sample_ploidy($p->{protocol_id}, 200)->{gt} || {};
+    return $stop->("The calls of $proto->{name} have " . join(' or ', sort keys %$gt) . " alleles, not $ploidy: change the ploidy or the protocol.") if %$gt && !$gt->{$ploidy};
+
+    my ($acc, $source, $err) = _accessions_of($c, $schema, $o->{list_id}, $p->{dataset_id}, \@warnings);
+    return $stop->($err) if $err;
+    return $stop->('No accession to select from.') if !@$acc;
+    return $stop->(scalar(@$acc) . ' accessions: choose 5000 or fewer.') if @$acc > 5000;
+    my @traits = @{ $p->{traits} || [] };
+    return $stop->('Choose the dataset with the phenotypes, or no trait.') if @traits && ($p->{dataset_id} // '') !~ /^\d+$/;
+    my %all = map { $_->[0] => $_->[1] } @$acc;
+    if (@traits) {    # the test uses the whole dataset
+        my $ds = CXGN::Dataset->new({ people_schema => _people_schema($c), schema => $schema, sp_dataset_id => $p->{dataset_id} });
+        $all{ $_->[0] } //= $_->[1] for @{ $ds->retrieve_accessions() || [] };
+    }
+    my $geno = $poly->genotyped_accessions($p->{protocol_id}, [ keys %all ]);
+    my @un = grep { !$geno->{ $_->[0] } } @$acc;
+    return $stop->('None of these accessions has genotypes in this protocol.') if @un == @$acc;
+    push @warnings, scalar(@un) . ' accession(s) have no genotypes in this protocol.' if @un;
+    my $level = $poly->ploidy_of([ map { $_->[0] } @$acc ]);
+    my $other = grep { $_ != $ploidy } values %$level;
+    push @warnings, "$other accession(s) are recorded with another ploidy: their calls are not used." if $other;
+    push @warnings, 'No trait chosen: the markers are applied, not tested.' if !@traits;
+    %facts = (samples => scalar(@$acc), genotyped => @$acc - @un, n_unmatched => scalar(@un), unmatched => [ map { $_->[1] } @un[0 .. ($#un < 49 ? $#un : 49)] ],
+              n_mas_markers => keys(%name) - @gone, protocol => $proto->{name}, map { $_ => $proto->{$_} } qw(n_markers reference_genome species));
+    return { ok => 1, errors => [], warnings => \@warnings, facts => \%facts, source => $source, options => { markers => \@markers },
+             samples => [ map { { stock_id => $_, name => $all{$_} } } sort { $a <=> $b } grep { $geno->{$_} } keys %all ],
+             plan => { candidates => [ map { { stock_id => $_->[0] + 0, name => $_->[1] } } sort { $a->[1] cmp $b->[1] } @$acc ] } };
+}
+
+sub _run_mas {
+    my ($c, $p, $chk) = @_;
+    my $schema = _schema($c);
+    my $run_id = _new_run_id();
+    my $base = _work_dir($c) . "/$run_id";
+    my $basepath = $c->config->{basepath};
+    my @traits = @{ $p->{traits} || [] };
+    if (@traits) {
+        my $err;
+        try { _write_phenotypes($c, $schema, $p->{dataset_id}, \@traits, "$base.pheno.txt", $p->{validated}) } catch { $err = $_; };
+        if ($err) { $c->stash->{rest} = { error => "The phenotypes could not be read: $err" }; return; }
+    }
+    my $f = $chk->{facts};
+    my $labels = CXGN::Polyploid::TraitMarkers->new({ schema => $schema })->labels($p->{protocol_id});
+    # the catalogue entry only when the same allele is wanted: a test of the other allele is not its test
+    my %used = map { $_->{marker} => $_->{wanted} } @{ $chk->{options}->{markers} };
+    delete $labels->{$_} for grep { $labels->{$_} && $labels->{$_}->{wanted} ne $used{$_} } keys %used;
+    my %params = (
+        workflow => 'mas', ploidy => $p->{ploidy} + 0, traits => \@traits, mas => $chk->{options}, catalogue => { map { $_ => $labels->{$_} } grep { $labels->{$_} } keys %used },
+        inputs => { source_name => $chk->{source}, dataset_id => $p->{dataset_id}, list_id => $p->{mas}->{list_id}, validated_trials => $p->{validated} ? JSON::true : JSON::false,
+                    protocol_id => $p->{protocol_id} + 0, protocol_name => $f->{protocol}, reference_genome => $f->{reference_genome}, species => $f->{species}, n_samples => $f->{samples} },
+    );
+    write_file("$base.params.json", { binmode => ':raw' }, _json()->encode(\%params));
+    write_file("$base.plan.json", { binmode => ':raw' }, _json()->encode($chk->{plan}));
+    write_file("$base.samples.txt", { binmode => ':encoding(UTF-8)' }, join('', map { "$_->{stock_id}\t$_->{name}\n" } @{ $chk->{samples} }));
+    my $dbconf = _write_dbconf($c, $base);
+    my $cmd = '( perl -I' . _shell_quote("$basepath/lib") . ' ' . _shell_quote("$basepath/bin/polyploid_genotypes.pl") . ' --conf=' . _shell_quote($dbconf)
+        . " --protocol=$params{inputs}->{protocol_id} --samples=" . _shell_quote("$base.samples.txt") . " --ploidy=$params{ploidy} --out=" . _shell_quote("$base.geno.txt") . ' --report=' . _shell_quote("$base.report.json")
+        . ' && Rscript ' . _shell_quote("$basepath/R/polyploid/mas.R") . ' --params=' . _shell_quote("$base.params.json") . ' --plan=' . _shell_quote("$base.plan.json") . ' --geno=' . _shell_quote("$base.geno.txt")
+        . (@traits ? ' --pheno=' . _shell_quote("$base.pheno.txt") : '') . ' --out=' . _shell_quote($base) . ' ) > ' . _shell_quote("$base.log") . ' 2>&1; echo $? > ' . _shell_quote("$base.exit");
+    my $name = "Marker-assisted selection: $chk->{source}";
+    my $meta = { run_id => $run_id, workflow => 'mas', name => $name, sp_person_id => _person_id($c), created => strftime('%Y-%m-%d %H:%M:%S', localtime), params => \%params };
+    my $err = _submit($c, $run_id, $cmd, $name, $meta);
+    if ($err) {
+        unlink($dbconf);
+        $c->stash->{rest} = { error => $err };
+        return;
+    }
+    $c->stash->{rest} = { run_id => $run_id, job_id => $meta->{job_id}, warnings => $chk->{warnings} };
+    return;
+}
+
+# ---------------------------------------------------------------------------
+# catalogue of trait markers
+# ---------------------------------------------------------------------------
+
+# who can add or change trait markers: the roles breeder (patch 00187) and
+# curator. A submitter without the role breeder cannot
+sub _can_edit_catalogue {
+    my $c = shift;
+    return scalar grep { /^(?:curator|breeder)$/ } $c->user->roles;
+}
+
+# the catalogue, or undef with the error in the response; $write: breeders and curators
+sub _catalogue {
+    my ($c, $write) = @_;
+    return undef if !_require_login($c);
+    my $tm = CXGN::Polyploid::TraitMarkers->new({ schema => _schema($c) });
+    my $e = !$tm->available() ? 'The trait marker catalogue is not installed: run the database patch 00216.'
+          : $write && !_can_edit_catalogue($c) ? 'Only users with the role breeder or curator can add or change trait markers.' : undef;
+    if ($e) { $c->stash->{rest} = { error => $e }; return undef; }
+    return $tm;
+}
+
+sub _may_edit { my ($c, $m) = @_; return _is_curator($c) || (_can_edit_catalogue($c) && ($m->{sp_person_id} // -1) == _person_id($c)); }
+
+# this request must be a POST: it changes the database
+sub _is_post {
+    my $c = shift;
+    return 1 if $c->req->method eq 'POST';
+    $c->stash->{rest} = { error => 'Use POST.' };
+    return 0;
+}
+
+sub trait_markers : Path('/ajax/polyploid/trait_markers') Args(0) {
+    my ($self, $c) = @_;
+    my $tm = _catalogue($c) or return;
+    my $pr = $c->req->param('protocol_id') // '';
+    my $list = $tm->list($pr =~ /^\d+$/ ? $pr : undef);
+    $_->{can_edit} = _may_edit($c, $_) ? JSON::true : JSON::false for @$list;
+    $c->stash->{rest} = { markers => $list, can_add => _can_edit_catalogue($c) ? JSON::true : JSON::false };
+}
+
+sub save_trait_marker : Path('/ajax/polyploid/save_trait_marker') Args(0) {
+    my ($self, $c) = @_;
+    return if !_is_post($c);
+    my $tm = _catalogue($c, 1) or return;
+    my $id = $c->req->param('trait_marker_id') || undef;
+    if ($id) {
+        my $m = $tm->get($id);
+        if (!$m || !_may_edit($c, $m)) { $c->stash->{rest} = { error => $m ? 'Only who added the marker or a curator can change it.' : 'Marker not found.' }; return; }
+    }
+    my %v = map { $_ => scalar($c->req->param($_)) } @CXGN::Polyploid::TraitMarkers::FIELDS;
+    $c->stash->{rest} = try { { trait_marker_id => $tm->save(\%v, _person_id($c), $id) + 0 } } catch { { error => s/\n\z//r } };
+}
+
+sub trait_marker_template : Path('/ajax/polyploid/trait_marker_template') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    my $file = File::Temp->new(SUFFIX => '.xlsx');
+    CXGN::Polyploid::TraitMarkers->write_template($file->filename);
+    $c->res->content_type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    $c->res->header('Content-Disposition', 'attachment; filename="trait_marker_template.xlsx"');
+    $c->res->body(scalar read_file($file->filename, binmode => ':raw'));
+}
+
+# a filled in template: checked, and stored only with confirm=1 and no error
+sub upload_trait_markers : Path('/ajax/polyploid/upload_trait_markers') Args(0) {
+    my ($self, $c) = @_;
+    return if !_is_post($c);
+    my $tm = _catalogue($c, 1) or return;
+    my $upload = $c->req->upload('file');
+    if (!$upload) { $c->stash->{rest} = { error => 'Choose the file.' }; return; }
+    my ($type) = lc($upload->filename) =~ /\.(xlsx|xls|csv|txt|tsv)$/;
+    if (!$type) { $c->stash->{rest} = { error => 'The file must be xlsx, xls, csv or tab separated txt.' }; return; }
+    if ($upload->size > 5_000_000) { $c->stash->{rest} = { error => 'The file is larger than 5 MB.' }; return; }
+    $c->stash->{rest} = try {
+        my ($rows, $errors) = $tm->read_file($upload->tempname, $type);
+        my $r = @$errors ? { new => [], existing => [], errors => $errors } : $tm->check_rows($rows);
+        $r->{saved} = $tm->save_all($r->{new}, _person_id($c)) if $c->req->param('confirm') && !@{ $r->{errors} } && @{ $r->{new} };
+        $r;
+    } catch { { error => 'The file could not be loaded: ' . s/\n\z//r } };
+}
+
+sub delete_trait_marker : Path('/ajax/polyploid/delete_trait_marker') Args(0) {
+    my ($self, $c) = @_;
+    return if !_is_post($c);
+    my $tm = _catalogue($c, 1) or return;
+    my $m = $tm->get($c->req->param('trait_marker_id'));
+    if (!$m || !_may_edit($c, $m)) { $c->stash->{rest} = { error => $m ? 'Only who added the marker or a curator can delete it.' : 'Marker not found.' }; return; }
+    $tm->delete($m->{trait_marker_id});
+    $c->stash->{rest} = { deleted => $m->{trait_marker_id} + 0 };
+}
+
+sub link_trait_marker : Path('/ajax/polyploid/link_trait_marker') Args(0) {
+    my ($self, $c) = @_;
+    return if !_is_post($c);
+    my $tm = _catalogue($c, 1) or return;
+    my $m = $tm->get($c->req->param('trait_marker_id'));
+    my $pr = $c->req->param('protocol_id') // '';
+    if (!$m || $pr !~ /^\d+$/) { $c->stash->{rest} = { error => 'Choose a marker and a protocol.' }; return; }
+    $c->stash->{rest} = try { $tm->link($m->{trait_marker_id}, $pr, scalar($c->req->param('marker_name')), scalar($c->req->param('wanted'))); { linked => 1 } } catch { { error => s/\n\z//r } };
+}
+
+# marker sets to select with: every user keeps their own, and may share them
+sub marker_sets : Path('/ajax/polyploid/marker_sets') Args(0) {
+    my ($self, $c) = @_;
+    my $tm = _catalogue($c) or return;
+    my $pr = $c->req->param('protocol_id') // '';
+    $c->stash->{rest} = { sets => $tm->sets(_person_id($c), $pr =~ /^\d+$/ ? $pr : undef) };
+}
+
+sub save_marker_set : Path('/ajax/polyploid/save_marker_set') Args(0) {
+    my ($self, $c) = @_;
+    return if !_is_post($c);
+    my $tm = _catalogue($c) or return;
+    my $pr = $c->req->param('protocol_id') // '';
+    $c->stash->{rest} = try {
+        my $rules = try { JSON->new->decode($c->req->param('rules') // '') } catch { undef };
+        { trait_marker_set_id => $tm->save_set({ name => scalar($c->req->param('name')), rules => $rules, map { $_ => scalar($c->req->param($_)) } qw(is_public is_default) }, _person_id($c), $pr =~ /^\d+$/ ? $pr : undef) + 0 };
+    } catch { { error => s/\n\z//r } };
+}
+
+sub delete_marker_set : Path('/ajax/polyploid/delete_marker_set') Args(0) {
+    my ($self, $c) = @_;
+    return if !_is_post($c);
+    my $tm = _catalogue($c) or return;
+    $c->stash->{rest} = $tm->delete_set(scalar($c->req->param('trait_marker_set_id')), _person_id($c)) ? { deleted => 1 } : { error => 'Only who saved a set can delete it.' };
+}
+
+# the tests are read from the results of the run, not from the request
+sub save_marker_tests : Path('/ajax/polyploid/save_marker_tests') Args(0) {
+    my ($self, $c) = @_;
+    return if !_is_post($c);
+    my $tm = _catalogue($c, 1) or return;
+    my $run_id = $c->req->param('run_id');
+    my ($meta, $dir) = _run($c, $run_id);
+    if (!$meta || $meta->{workflow} ne 'mas') { $c->stash->{rest} = { error => 'Run not found.' }; return; }
+    my $res = try { decode_json(read_file("$dir/$run_id.results.json", binmode => ':raw')) } catch { {} };
+    my $n = 0;
+    foreach my $t (@{ $res->{tests} || [] }) {
+        next if !$t->{trait_marker_id} || !defined $t->{p_value} || !$tm->get($t->{trait_marker_id});
+        $n += $tm->add_test($t->{trait_marker_id}, { %$t, run_id => $run_id, source => $meta->{params}->{inputs}->{source_name}, ploidy => $meta->{params}->{ploidy} }, _person_id($c));
+    }
+    $c->stash->{rest} = { saved => $n };
+}
+
+# starts a crossplan or dihaploid run from its checks
+sub _run_crossplan {
+    my ($c, $p, $chk) = @_;
+    my $wf = $p->{workflow};
+    my $dh = $wf eq 'dihaploid';
+    my $in = $p->{$wf} || {};
+    my $schema = _schema($c);
+    my $run_id = _new_run_id();
+    my $base = _work_dir($c) . "/$run_id";
+    my $basepath = $c->config->{basepath};
+    my @traits = @{ $p->{traits} || [] };
+    my $has_pheno = 0;
+    if (!$dh && @traits && ($p->{dataset_id} // '') =~ /^\d+$/) {
+        my $err;
+        try { _write_phenotypes($c, $schema, $p->{dataset_id}, \@traits, "$base.pheno.txt", $p->{validated}); $has_pheno = 1; } catch { $err = $_; };
+        if ($err) { $c->stash->{rest} = { error => "The phenotypes could not be read: $err" }; return; }
+    }
+    my %markers;
+    foreach my $k (qw(targets s_markers)) {
+        my @m = grep { $_ ne '' } split /[\s,;]+/, ($in->{$k} // '');
+        $markers{$k} = [ @m > 50 ? @m[0 .. 49] : @m ];
+    }
+    my $geno = @{ $chk->{samples} } ? 1 : 0;
+    my %params = (
+        workflow => $wf, ploidy => $dh ? 4 : $p->{ploidy} + 0, traits => $has_pheno ? \@traits : [],
+        $wf => { %{ $chk->{options} }, %markers },
+        inputs => {
+            source_name => $chk->{source}, dataset_id => $p->{dataset_id}, list_id => $in->{list_id},
+            protocol_id => $geno ? $p->{protocol_id} + 0 : undef, protocol_name => $chk->{facts}->{protocol},
+            reference_genome => $chk->{facts}->{reference_genome}, species => $chk->{facts}->{species}, n_samples => $chk->{facts}->{ $dh ? 'clones' : 'candidates' },
+        },
+    );
+    write_file("$base.params.json", { binmode => ':raw' }, _json()->encode(\%params));
+    write_file("$base.plan.json", { binmode => ':raw' }, _json()->encode($chk->{plan}));
+    # the records behind the plan, so a breeder can check them
+    my $csv = Text::CSV->new({ binary => 1, eol => "\n" });
+    my @col = (qw(name type female male female_ploidy male_ploidy female_ebn male_ebn flowers fruits seeds progeny), $dh ? qw(dihaploids hybrids) : ());
+    open(my $F, '>:encoding(UTF-8)', "$base.records.csv") or die "Cannot write the crossing records\n";
+    $csv->print($F, [ 'cross', @col[1 .. $#col], 'outcome' ]);
+    $csv->print($F, [ @$_{@col}, scalar(CXGN::Polyploid::CrossPlan::outcome($_)) // 'no result' ]) for @{ $chk->{records} };
+    close($F);
+
+    my $dbconf;
+    my $cmd = '( ';
+    if ($geno) {
+        write_file("$base.samples.txt", { binmode => ':encoding(UTF-8)' }, join('', map { "$_->{stock_id}\t$_->{name}\n" } @{ $chk->{samples} }));
+        $dbconf = _write_dbconf($c, $base);
+        $cmd .= 'perl -I' . _shell_quote("$basepath/lib") . ' ' . _shell_quote("$basepath/bin/polyploid_genotypes.pl") . ' --conf=' . _shell_quote($dbconf)
+            . " --protocol=$params{inputs}->{protocol_id} --samples=" . _shell_quote("$base.samples.txt") . " --ploidy=$params{ploidy} --out=" . _shell_quote("$base.geno.txt")
+            . ' --report=' . _shell_quote("$base.report.json") . ' && ';
+    }
+    $cmd .= 'Rscript ' . _shell_quote("$basepath/R/polyploid/" . ($dh ? 'dihaploid_plan.R' : 'cross_plan.R')) . ' --params=' . _shell_quote("$base.params.json") . ' --plan=' . _shell_quote("$base.plan.json")
+        . ($geno ? ' --geno=' . _shell_quote("$base.geno.txt") : '') . ($has_pheno ? ' --pheno=' . _shell_quote("$base.pheno.txt") : '')
+        . ' --out=' . _shell_quote($base) . ' ) > ' . _shell_quote("$base.log") . ' 2>&1; echo $? > ' . _shell_quote("$base.exit");
+    my $name = ($dh ? 'Dihaploid induction plan' : "Mapping cross plan ($params{ploidy}x)") . ": $chk->{source}";
+    my $meta = { run_id => $run_id, workflow => $wf, name => $name, sp_person_id => _person_id($c),
+                 created => strftime('%Y-%m-%d %H:%M:%S', localtime), params => \%params };
+    my $err = _submit($c, $run_id, $cmd, $name, $meta);
+    if ($err) {
+        unlink($dbconf) if $dbconf;
+        $c->stash->{rest} = { error => $err };
+        return;
+    }
+    $c->stash->{rest} = { run_id => $run_id, job_id => $meta->{job_id}, warnings => $chk->{warnings} };
+    return;
 }
 
 # trials validated in Quality Control for the selected traits
@@ -648,6 +1374,9 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
         $c->stash->{rest} = { error => join(' ', @{ $chk->{errors} || [] }), check => $chk };
         return;
     }
+    return _run_mas($c, $p, $chk) if ($p->{workflow} // '') eq 'mas';
+    return _run_dhselect($c, $p, $chk) if ($p->{workflow} // '') eq 'dhselect';
+    return _run_crossplan($c, $p, $chk) if ($p->{workflow} // '') =~ /^(?:crossplan|dihaploid)$/;
 
     my $schema = _schema($c);
     my $dir = _work_dir($c);
@@ -715,6 +1444,7 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
             $params{stored_map} = { map_id => $stored->{map_id} + 0, name => $stored->{name}, date => $stored->{date},
                                     n_markers => $stored->{n_markers}, n_groups => $stored->{n_groups} };
         }
+        $params{dosage} = { from => 'counts', min_prob => _num($p->{dosage}->{min_prob}, 0.95) } if _from_counts($p);
         my $m = $p->{map} || {};
         $params{map} = {
             grouping => (($m->{grouping} // '') =~ /^(rf|reference)$/) ? $m->{grouping} : 'chromosome',
@@ -781,8 +1511,8 @@ sub run : Path('/ajax/polyploid/run') Args(0) {
           . ' --out=' . _shell_quote($base) . " ) > $log 2>&1; echo \$? > " . _shell_quote("$base.exit")
         : '( perl -I' . _shell_quote("$basepath/lib") . ' ' . _shell_quote("$basepath/bin/polyploid_genotypes.pl")
         . ' --conf=' . _shell_quote($dbconf) . " --protocol=$params{inputs}->{protocol_id} --samples=" . _shell_quote("$base.samples.txt")
-        . " --ploidy=$params{ploidy} --out=" . _shell_quote("$base.geno.txt") . ' --report=' . _shell_quote("$base.report.json")
-        . ' && Rscript ' . _shell_quote("$basepath/R/polyploid/$script") . ' --geno=' . _shell_quote("$base.geno.txt")
+        . ($params{dosage} ? ' --counts=' . _shell_quote("$base.counts.vcf") : " --ploidy=$params{ploidy} --out=" . _shell_quote("$base.geno.txt")) . ' --report=' . _shell_quote("$base.report.json")
+        . ' && Rscript ' . _shell_quote("$basepath/R/polyploid/$script") . ($params{dosage} ? ' --counts=' . _shell_quote("$base.counts.vcf") : ' --geno=' . _shell_quote("$base.geno.txt"))
         . ($has_pheno ? ' --pheno=' . _shell_quote("$base.pheno.txt") : '')
         . ' --params=' . _shell_quote("$base.params.json") . ' --report=' . _shell_quote("$base.report.json") . $refcsv
         . ' --out=' . _shell_quote($base) . " ) > $log 2>&1; echo \$? > " . _shell_quote("$base.exit");
@@ -1236,6 +1966,13 @@ sub load_options : Path('/ajax/polyploid/load_options') Args(0) {
     };
 }
 
+sub call_defaults : Path('/ajax/polyploid/call_defaults') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    my ($meta) = _run($c, $c->req->param('run_id'));
+    $c->stash->{rest} = $meta ? { defaults => _load_defaults($meta) } : { error => 'Run not found.' };
+}
+
 sub archive_calls : Path('/ajax/polyploid/archive_calls') Args(0) {
     my ($self, $c) = @_;
     return if !_require_login($c);
@@ -1277,14 +2014,15 @@ sub _load_defaults {
     my $p = $meta->{params} || {};
     my $in = $p->{inputs} || {};
     my %engine = (updog => 'updog', fitpoly => 'fitPoly', clustercall => 'ClusterCall');
-    my $eng = $engine{ $p->{workflow} // '' } // $p->{workflow};
+    my $f1 = ($p->{workflow} // '') eq 'linkage_qtl';    # dosages called for a new map
+    my $eng = $f1 ? 'updog' : $engine{ $p->{workflow} // '' } // $p->{workflow};
     return {
         protocol_name => "$eng dosage calls ploidy $p->{ploidy} " . strftime('%Y-%m-%d', localtime),
         protocol_description => "Allele dosages (ploidy $p->{ploidy}) called with $eng in Breedbase Tools for polyploids, run $meta->{run_id}"
-            . ($in->{source} && $in->{source} eq 'protocol' ? " from the read counts of genotyping protocol $in->{counts_protocol_id}" : " from $p->{input_name}") . '.',
+            . ($f1 ? " (F1 model) from the read counts of genotyping protocol $in->{protocol_id}" : $in->{source} && $in->{source} eq 'protocol' ? " from the read counts of genotyping protocol $in->{counts_protocol_id}" : " from $p->{input_name}") . '.',
         reference_genome => $in->{reference_genome} // '',
         species => $in->{species} // '',
-        has_positions => ($in->{source} && $in->{source} eq 'protocol') || $in->{positions_protocol_id} || $p->{workflow} eq 'updog' ? 1 : 0,
+        has_positions => ($in->{source} && $in->{source} eq 'protocol') || $in->{positions_protocol_id} || $p->{workflow} eq 'updog' || $f1 ? 1 : 0,
     };
 }
 
@@ -1562,6 +2300,7 @@ sub maps : Path('/ajax/polyploid/maps') Args(0) {
     my $pid = _person_id($c);
     my $cur = _is_curator($c);
     my $list = CXGN::Polyploid::LinkageMap->new({ schema => _schema($c), archive_path => $c->config->{archive_path} })->list();
+    my %warning = map { $_->{id} => $_->{warning} } @{ CXGN::Polyploid::ReferenceMaps->catalogue() };
     $c->stash->{rest} = { can_save => _can_upload_genotypes($c) ? 1 : 0, maps => [ map {
         my $i = $_->{info} || {};
         {
@@ -1572,9 +2311,10 @@ sub maps : Path('/ajax/polyploid/maps') Args(0) {
             ploidy => $i->{ploidy}, species => $i->{species}, protocol => $i->{protocol_name}, reference_genome => $i->{reference_genome},
             n_progeny => scalar(@{ $i->{progeny} || [] }), kind => $_->{kind},
             citation => $i->{citation}, doi => $i->{doi}, source => $i->{source_label}, with_physical => $i->{with_physical},
+            warning => $warning{ $i->{catalogue_id} // '' },
             can_delete => ($cur || ($_->{owner_id} // -1) == $pid) ? 1 : 0,
         }
-    } @$list ] };
+    } grep { $_->{kind} ne 'reference' || CXGN::Polyploid::ReferenceMaps->shown($c->config->{polyploid_reference_maps}, $_->{info}->{catalogue_id}) } @$list ] };
 }
 
 sub delete_map : Path('/ajax/polyploid/delete_map') Args(0) {
@@ -1949,41 +2689,15 @@ sub save_reference_map : Path('/ajax/polyploid/save_reference_map') Args(0) {
     my $name = $c->req->param('name') // '';
     $name =~ s/^\s+|\s+$//g;
     if ($name eq '' || length($name) > 200) { $c->stash->{rest} = { error => 'Give the map a name (at most 200 characters).' }; return; }
-    my $ref = $meta->{params}->{reference} || {};
-    my $rows = try { _read_csv("$base.map.csv") } catch { undef };
-    if (!$rows || !@$rows) { $c->stash->{rest} = { error => 'The map table of this run could not be read.' }; return; }
-    my $info = {
-        kind => 'reference', run_id => $run_id, created => $meta->{created},
-        catalogue_id => $ref->{catalogue_id}, source => $ref->{source}, url => $ref->{url}, file_name => $ref->{file_name},
-        source_label => $ref->{catalogue_id} ? ($ref->{source} eq 'mappoly' ? "MAPpoly R package ($ref->{object})" : $ref->{url}) : "uploaded file $ref->{file_name}",
-        (map { $_ => $ref->{$_} } qw(species ploidy population parents citation doi license markers)),
-        n_markers => $res->{map}->{n_markers}, n_groups => $res->{map}->{n_groups}, with_physical => $res->{map}->{with_physical},
-        columns => $res->{map}->{columns}, warnings => $res->{warnings},
-    };
     my $person = $c->user->get_object;
-    my ($file_id) = try {
-        CXGN::UploadFile->new({
-            tempfile => "$base.map.csv", subdirectory => 'polyploid_reference_map', archive_path => $c->config->{archive_path},
-            archive_filename => "$run_id.reference_map.csv", timestamp => strftime('%Y-%m-%d_%H:%M:%S', localtime),
-            user_id => $person->get_sp_person_id(), user_role => $person->get_user_type(),
-            file_type => $CXGN::Polyploid::LinkageMap::REF_FILETYPE, metadata_schema => $c->dbic_schema('CXGN::Metadata::Schema'),
-        })->archive();
-    } catch { () };
-    if (!$file_id) { $c->stash->{rest} = { error => 'The map table could not be archived.' }; return; }
-    my $dbh = $schema->storage->dbh;
-    my ($md_id) = $dbh->selectrow_array("SELECT metadata_id FROM metadata.md_files WHERE file_id = ?", undef, $file_id);
-    $dbh->do("UPDATE metadata.md_files SET comment = ? WHERE file_id = ?", undef, _json()->encode($info), $file_id);
-    my $abstract = ($c->req->param('description') // '') =~ /\S/ ? $c->req->param('description')
-        : "Reference linkage map of $ref->{species}" . ($ref->{ploidy} ? " (ploidy $ref->{ploidy})" : '')
-          . ($ref->{population} ? ", $ref->{population}" : '') . ". $info->{source_label}." . ($ref->{citation} ? " $ref->{citation}" : '')
-          . ($ref->{doi} ? " doi:$ref->{doi}" : '');
     my $stored = try {
-        $lm->store({ name => $name, description => $abstract, metadata_id => $md_id,
-                     rows => [ map { { group => $_->{group}, marker => $_->{marker}, cM => $_->{cM} } } @$rows ] });
+        $lm->store_reference({
+            csv => "$base.map.csv", reference => $meta->{params}->{reference}, results => $res, run_id => $run_id, created => $meta->{created},
+            name => $name, description => scalar($c->req->param('description')), person_id => $person->get_sp_person_id(), person_role => $person->get_user_type(),
+            metadata_schema => $c->dbic_schema('CXGN::Metadata::Schema'),
+        });
     } catch {
-        my $err = "$_";
-        $dbh->do("UPDATE metadata.md_metadata SET obsolete = 1, obsolete_note = 'reference map not stored' WHERE metadata_id = ?", undef, $md_id);
-        $c->stash->{rest} = { error => "The map could not be stored: $err" };
+        $c->stash->{rest} = { error => "The map could not be stored: $_" };
         undef;
     };
     return if !$stored;

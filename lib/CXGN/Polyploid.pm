@@ -400,6 +400,7 @@ sub ploidy_of {
         my ($id, $v) = @$_;
         next if !defined $v;
         if ($v =~ /^\s*(\d+)\s*$/) { $p{$id} = $1; }
+        elsif ($v =~ /^\s*dihaploid/i) { $p{$id} = 2; }
         elsif ($v =~ /^\s*(di|tri|tetra|penta|hexa|octo)ploid/i) {
             $p{$id} = { di => 2, tri => 3, tetra => 4, penta => 5, hexa => 6, octo => 8 }->{lc $1};
         }
@@ -463,7 +464,8 @@ sub genotyped_accessions {
 
 What the calls of a sample of the protocol look like (first $n markers of up
 to 5 genotypes): {gt => {number of alleles in GT => count}, ds_only => calls
-with a DS but no GT (old uploads), max_ds => largest integer DS seen}. Lets
+with a DS but no GT (old uploads), max_ds => largest integer DS seen, counts =>
+calls with read counts (AD, or RA and AO)}. Lets
 the page warn before a job starts when the calls do not fit the ploidy.
 
 =cut
@@ -477,7 +479,7 @@ sub sample_ploidy {
            JOIN nd_experiment_genotype neg ON neg.nd_experiment_id = nep.nd_experiment_id
            JOIN genotypeprop gp ON gp.genotype_id = neg.genotype_id
          WHERE nep.nd_protocol_id = ? LIMIT 5", undef, $protocol_id);
-    my %out = (gt => {}, ds_only => 0, max_ds => undef);
+    my %out = (gt => {}, ds_only => 0, max_ds => undef, counts => 0);
     my $json = JSON::XS->new;
     foreach my $r (@$rows) {
         my $v = eval { $json->decode($r->[0]) } or next;
@@ -486,6 +488,7 @@ sub sample_ploidy {
             last if $k++ >= $n;
             next if ref($v->{$m}) ne 'HASH';
             my ($gt, $ds) = @{ $v->{$m} }{qw(GT DS)};
+            $out{counts}++ if ($v->{$m}->{AD} // '') =~ /^\d+,\d+/ || (($v->{$m}->{RA} // '') =~ /^\d/ && ($v->{$m}->{AO} // '') =~ /^\d/);
             if (defined $gt && $gt ne '') {
                 my @a = split /[\/|]/, $gt;
                 $out{gt}->{scalar(@a)}++;

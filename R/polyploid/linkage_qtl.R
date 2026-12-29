@@ -3,6 +3,8 @@
 #
 # Rscript linkage_qtl.R --geno=<dosage file> --pheno=<plot phenotypes> \
 #   --params=<params json> --report=<genotype report json> --out=<output prefix>
+#   [--counts=<vcf>]  instead of --geno: read counts; the dosages are called with
+#                     updog (F1 model), then MAPpoly phases them
 #   [--stored_map=<rds of a stored map>]  QTL on a map saved in Breedbase: the
 #                                         genotypes and the mapping are skipped
 #   [--reference_map=<csv>]               groups and marker order from a reference
@@ -25,7 +27,7 @@ suppressPackageStartupMessages(library(jsonlite))
 
 a <- pp_args()
 for (k in c("params", "out")) if (is.null(a[[k]])) stop("missing --", k)
-if (is.null(a$geno) && is.null(a$stored_map)) stop("missing --geno (or --stored_map)")
+if (is.null(a$geno) && is.null(a$counts) && is.null(a$stored_map)) stop("missing --geno (or --counts, --stored_map)")
 params <- fromJSON(a$params, simplifyVector = TRUE)
 report <- if (!is.null(a$report) && file.exists(a$report)) fromJSON(a$report, simplifyVector = FALSE) else list()
 # a run on a stored map has no genotype report: the map's protocol is in the inputs
@@ -73,7 +75,7 @@ engine <- params$qtl$engine %||% "qtlpoly"
 if (engine == "polyqtlR" && !is.na(suppressWarnings(as.integer(params$ploidy))) && as.integer(params$ploidy) > 6)
   fail(sprintf("polyqtlR computes IBD probabilities with a hidden Markov model only for ploidy 2, 4 and 6 (this family: %s).", params$ploidy),
        "Choose QTLpoly: it uses the MAPpoly HMM genotype probabilities, which work at any even ploidy.")
-pkgs <- c("mappoly", if (engine == "polyqtlR") "polyqtlR" else if (engine != "none") "qtlpoly")
+pkgs <- c("mappoly", if (!is.null(a$counts)) c("updog", "vcfR"), if (engine == "polyqtlR") "polyqtlR" else if (engine != "none") "qtlpoly")
 results$versions <- pp_versions(pkgs)
 for (p in pkgs) if (!requireNamespace(p, quietly = TRUE))
   fail(paste("The R package", p, "is not installed on this server."), "Ask the site administrator to install it (see the Engines card of the page).")
@@ -86,24 +88,38 @@ if (is.na(ploidy) || ploidy < 2 || ploidy %% 2 != 0 || ploidy > 12)
 
 if (is.null(a$stored_map)) {
   # ---------------------------------------------------------------- genotypes
-  geno <- stage("genotypes", "Reading the genotypes", pp_read_geno(a$geno))
+  counts <- if (!is.null(a$counts)) stage("counts", "Reading the read counts", pp_read_counts(a$counts))
+  geno <- if (is.null(counts)) stage("genotypes", "Reading the genotypes", pp_read_geno(a$geno))
+  sampled <- if (is.null(counts)) colnames(geno$dose) else colnames(counts$ref)[colSums(counts$size, na.rm = TRUE) > 0]
   p1 <- params$parents$p1
   p2 <- params$parents$p2
-  missing_parents <- setdiff(c(p1, p2), colnames(geno$dose))
+  missing_parents <- setdiff(c(p1, p2), sampled)
   if (length(missing_parents))
     fail(paste("The genotyping protocol has no genotypes for the parent(s):", paste(missing_parents, collapse = ", ")),
          "A linkage map needs the dosages of both parents: genotype them in the same protocol, or choose another protocol.")
-  bad <- pp_check_dosage(geno$dose, ploidy)
+  bad <- if (is.null(counts)) pp_check_dosage(geno$dose, ploidy)
   if (length(bad)) fail(paste("The dosages do not fit ploidy", ploidy, ":", paste(bad, collapse = "; ")),
                         "Check the ploidy you set: the calls hold more alleles than that.")
 
-  offspring <- intersect(params$progeny, colnames(geno$dose))
+  offspring <- intersect(params$progeny, sampled)
   results$samples <- list(progeny_requested = length(params$progeny), progeny_genotyped = length(offspring),
-                          progeny_without_genotypes = setdiff(params$progeny, colnames(geno$dose)),
+                          progeny_without_genotypes = setdiff(params$progeny, sampled),
                           unmatched_samples = report$unmatched_samples)
   if (length(offspring) < 30) fail(sprintf("Only %d progeny have genotypes; a linkage map needs at least 30.", length(offspring)),
                                    "Genotype more progeny of this family in the protocol (100 or more is better).")
   if (length(offspring) < 100) warn(sprintf("Only %d progeny have genotypes: map distances and QTL positions will be imprecise.", length(offspring)))
+
+  if (!is.null(counts)) {
+    min_prob <- as.numeric(params$dosage$min_prob %||% 0.95)
+    if (counts$multi > 0) warn(sprintf("%d multi-allelic count(s) were ignored (only biallelic SNPs).", counts$multi))
+    geno <- stage("dosage", sprintf("Calling dosages with updog (F1 model): %d markers, %d progeny, %d core(s)", nrow(counts$ref), length(offspring), ncpus),
+                  pp_call_f1(counts, p1, p2, offspring, ploidy, min_prob = min_prob, max_missing = as.numeric(params$filters$marker_missing %||% 0.2), ncpus = ncpus))
+    if (!nrow(geno$dose)) fail("No marker could be called reliably in this family.", "Check the parents, the ploidy and the read depth of the VCF.")
+    results$dosage <- list(engine = "updog", model = "f1", min_prob = min_prob, markers_input = geno$n_input, few_reads = geno$n_low,
+                           misclassified = geno$n_mis, markers_called = nrow(geno$dose), call_rate = mean(!is.na(geno$dose)))
+    pp_write_calls(paste0(out, ".calls.vcf"), geno$dose, geno$info, ploidy, paste("updog", results$versions[["updog"]]))
+    results$files$calls <- basename(paste0(out, ".calls.vcf"))
+  }
 
   # optional: progeny that are not an F1 of P1 x P2 (by their dosages)
   pop_check <- NULL
@@ -153,6 +169,15 @@ if (is.null(a$stored_map)) {
                           markers_informative = n0, markers_after_missing = dat$n.mrk,
                           markers_after_segregation = length(seg$seq$seq.mrk.names), individuals = dat$n.ind,
                           segregation_p = seg$p)
+  # a chromosome that loses many markers to the filter may be really distorted
+  # (an S locus in a half-compatible 2x cross, a lethal allele): say it, since
+  # no QTL can be found there
+  dist <- pp_distorted_chromosomes(dat$mrk.names, dat$chrom, seg$seq$seq.mrk.names)
+  if (!is.null(seg$p) && nrow(dist)) {
+    results$filters$distorted <- dist
+    warn(sprintf("The segregation filter removed many markers of chromosome %s. This can be real distortion (the S locus in a diploid cross, a lethal allele) and not bad markers: QTL there cannot be found. Run again without 'Remove distorted markers' to look at it.",
+                 paste(sprintf("%s (%d of %d)", dist$chrom, dist$removed, dist$markers), collapse = ", ")))
+  }
   if (length(seg$seq$seq.mrk.names) < 20) fail("Fewer than 20 markers are left after filtering: no map can be built.",
                                                "Allow more missing data per marker, or switch off the segregation filter.")
 
@@ -219,6 +244,8 @@ if (is.null(a$stored_map)) {
     tables[[gname]] <- tb
     summ[[gname]] <- list(group = gname, n_markers = nrow(tb), length_cM = max(tb$cM),
                           max_gap_cM = if (nrow(tb) > 1) max(diff(tb$cM)) else 0, markers_in = length(groups[[gname]]))
+    if (nrow(tb) < 0.5 * min(length(groups[[gname]]), as.integer(params$map$max_markers %||% 150)))
+      warn(sprintf("Group %s: only %d of %d markers could be phased. Its map may cover part of the chromosome only.", gname, nrow(tb), length(groups[[gname]])))
     if (nrow(tb) > 1 && max(diff(tb$cM)) > 20) warn(sprintf("Group %s has a gap of %.0f cM: it may be two groups, or markers are missing there.", gname, max(diff(tb$cM))))
   }
   if (!length(maps)) fail("No linkage group could be mapped.")

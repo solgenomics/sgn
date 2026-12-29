@@ -307,6 +307,13 @@ sub chromosome :Path("/cview/view_chromosome.pl") :Args(0) {
 	$c->stash->{$param}= $c->req->param($param);
     }
 
+    # the viewer dies when the configured default map is not in this database:
+    # any current map will do, it is only loaded, not shown
+    if (!CXGN::Cview::Map::Tools::find_current_version($c->stash->{dbh}, $c->stash->{default_map_id})) {
+        my ($map_id) = $c->stash->{dbh}->selectrow_array("SELECT min(map_id) FROM sgn.map_version WHERE current_version = 't'");
+        $c->stash->{default_map_id} = $map_id if $map_id;
+    }
+
     $c->stash->{template} = '/cview/chr/index.mas';
     $c->forward("View::Mason");
 }

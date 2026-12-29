@@ -76,25 +76,8 @@ info <- NULL      # data.frame(marker, chrom, pos, ref, alt)
 
 if (engine == "updog") {
   if (!requireNamespace("vcfR", quietly = TRUE)) fail("The R package vcfR is not installed on this server.")
-  vcf <- stage("read", "Reading the VCF", vcfR::read.vcfR(a$input, verbose = FALSE))
-  fix <- as.data.frame(vcf@fix, stringsAsFactors = FALSE)
-  ids <- ifelse(is.na(fix$ID) | fix$ID == ".", paste0(fix$CHROM, "_", fix$POS), fix$ID)
-  counts <- stage("counts", "Reading the read counts (AD, or RA and AO)", {
-    fmt <- strsplit(vcf@gt[1, "FORMAT"], ":")[[1]]
-    if ("AD" %in% fmt) {
-      ad <- vcfR::extract.gt(vcf, element = "AD")
-      r <- suppressWarnings(matrix(as.numeric(sub(",.*$", "", ad)), nrow(ad), dimnames = list(ids, colnames(ad))))
-      alt <- suppressWarnings(matrix(as.numeric(sub("^[^,]*,", "", ad)), nrow(ad)))
-      multi <- grepl(",.*,", ad)
-      if (any(multi, na.rm = TRUE)) { r[multi] <- NA; alt[multi] <- NA; warn(sum(multi, na.rm = TRUE), "multi-allelic count(s) were ignored (only biallelic SNPs).") }
-    } else if (all(c("RA", "AO") %in% fmt)) {
-      r <- suppressWarnings(matrix(as.numeric(vcfR::extract.gt(vcf, element = "RA")), nrow(vcf@gt), dimnames = list(ids, colnames(vcf@gt)[-1])))
-      alt <- suppressWarnings(matrix(as.numeric(vcfR::extract.gt(vcf, element = "AO")), nrow(vcf@gt)))
-    } else {
-      stop("the VCF has no AD (or RA and AO) read counts; updog needs reference and alternative read counts per sample")
-    }
-    list(ref = r, size = r + alt)
-  })
+  counts <- stage("counts", "Reading the read counts (AD, or RA and AO)", pp_read_counts(a$input))
+  if (counts$multi > 0) warn(counts$multi, "multi-allelic count(s) were ignored (only biallelic SNPs).")
   model <- if (o$model %in% c("norm", "hw", "bb", "f1", "s1", "flex", "uniform")) o$model else "norm"
   p1 <- if (nzchar(o$p1 %||% "")) o$p1 else NULL
   p2 <- if (nzchar(o$p2 %||% "")) o$p2 else NULL
@@ -106,8 +89,7 @@ if (engine == "updog") {
   pp <- updog::format_multidog(mout, varname = "maxpostprob")
   g[pp < min_prob] <- NA
   dose <- ploidy - g                      # updog counts the REF allele
-  m <- match(rownames(dose), ids)
-  info <- data.frame(marker = rownames(dose), chrom = fix$CHROM[m], pos = fix$POS[m], ref = fix$REF[m], alt = fix$ALT[m])
+  info <- counts$info[match(rownames(dose), counts$info$marker), ]
   results$marker_fit <- utils::head(mout$snpdf[, intersect(c("snp", "bias", "seq", "od", "prop_mis"), names(mout$snpdf))], 2000)
 } else if (engine == "fitpoly") {
   dat <- stage("read", "Reading the intensities", {
@@ -162,20 +144,7 @@ bad <- pp_check_dosage(dose, ploidy)
 if (length(bad)) warn(paste(bad, collapse = "; "))
 utils::write.csv(data.frame(info, dose, check.names = FALSE), paste0(out, ".dosage.csv"), row.names = FALSE, na = "NA")
 
-# VCF with polyploid GT: dosage d -> (ploidy - d) zeros and d ones
-gt <- function(d) ifelse(is.na(d), paste(rep(".", ploidy), collapse = "/"),
-                         vapply(d, function(x) if (is.na(x)) "" else paste(c(rep("0", ploidy - x), rep("1", x)), collapse = "/"), ""))
-vcf_lines <- c("##fileformat=VCFv4.2", sprintf("##source=Breedbase Tools for polyploids (%s %s)", pkg, results$versions[[pkg]]),
-               sprintf("##ploidy=%d", ploidy), '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
-               '##FORMAT=<ID=DS,Number=1,Type=Float,Description="ALT allele dosage">',
-               paste(c("#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", colnames(dose)), collapse = "\t"))
-body <- vapply(seq_len(nrow(dose)), function(i) {
-  d <- dose[i, ]
-  paste(c(ifelse(is.na(info$chrom[i]), "0", info$chrom[i]), ifelse(is.na(info$pos[i]), i, info$pos[i]), info$marker[i],
-          ifelse(is.na(info$ref[i]), "A", info$ref[i]), ifelse(is.na(info$alt[i]), "B", info$alt[i]), ".", "PASS", ".", "GT:DS",
-          paste(gt(d), ifelse(is.na(d), ".", d), sep = ":")), collapse = "\t")
-}, "")
-writeLines(c(vcf_lines, body), paste0(out, ".calls.vcf"))
+pp_write_calls(paste0(out, ".calls.vcf"), dose, info, ploidy, paste(pkg, results$versions[[pkg]]))
 if (all(is.na(info$chrom))) warn("The input has no chromosome or position: the VCF uses chromosome 0 and the row number; add them before loading the genotypes if you need positions (GWAS, maps by genome order).")
 
 # figures: dosage classes, call rates and the engine's own plots

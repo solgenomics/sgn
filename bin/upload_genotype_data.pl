@@ -136,8 +136,10 @@ try {
     $params = upload_params();
     upload_genotype_data();
 } catch {
-    push @error_messages, $_;
-    $result = { error => $_ };
+    # an exception object cannot be stored in the job: keep its text
+    my $error = "$_";
+    push @error_messages, $error;
+    $result = { error => $error };
 };
 
 finish();

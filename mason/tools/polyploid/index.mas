@@ -22,10 +22,12 @@ Chris Simoes <ccs263@cornell.edu>
 $run_id => ''
 $dataset_id => ''
 $tool => ''
+$facilities => []
+$can_upload => 0
 </%args>
 
 <& /util/app_layout.mas &>
-<& /util/import_javascript.mas, classes => ['jquery', 'CXGN.Login', 'CXGN.List', 'CXGN.BreedersToolbox.HTMLSelect'], entries => ['polyploid_tools'] &>
+<& /util/import_javascript.mas, classes => ['jquery', 'jquery.iframe-post-form', 'CXGN.Login', 'CXGN.List', 'CXGN.BreedersToolbox.HTMLSelect'], entries => ['polyploid_tools'] &>
 
 <div id="pp-app" class="bb-app pp-app" data-run-id="<% $run_id |h %>" data-dataset-id="<% $dataset_id |h %>" data-tool="<% $tool |h %>">
 
@@ -34,6 +36,7 @@ $tool => ''
     <div class="btn-group">
       <button class="btn btn-default" id="pp_new"><span class="glyphicon glyphicon-file"></span> New analysis</button>
       <button class="btn btn-default" id="pp_open_runs"><span class="glyphicon glyphicon-folder-open"></span> My runs <span class="badge" id="pp_runs_badge"></span></button>
+      <button class="btn btn-default pp-cat-open"><span class="glyphicon glyphicon-tags"></span> Trait markers</button>
       <button class="btn btn-default" id="pp_open_engines"><span class="glyphicon glyphicon-cog"></span> Engines</button>
     </div>
   </&>
@@ -49,6 +52,14 @@ $tool => ''
           <h3>What do you want to do?</h3>
           <p class="bb-help">All tools work on allele dosages (0 to the ploidy), not on diploid-style 0/1/2 codes. A VCF call <code>0/0/1/1</code> is used as ALT dosage 2 at ploidy 4; missing calls stay missing.</p>
           <div class="bb-choices" id="pp_workflows">
+            <button type="button" class="bb-choice" data-wf="crossplan"><span class="glyphicon glyphicon-grain"></span>
+              <b>Plan a mapping cross</b><span>Potato 2x and 4x: which parents can be crossed (from your crossing records), which cross is informative for QTL mapping, and how many progeny.</span></button>
+            <button type="button" class="bb-choice" data-wf="dihaploid"><span class="glyphicon glyphicon-resize-small"></span>
+              <b>Induce dihaploids</b><span>Potato 4x clones &times; Phureja inducer: which clones to use, how many dihaploids and flowers, and the S alleles they will carry. The dihaploids are then parents of 2x crosses.</span></button>
+            <button type="button" class="bb-choice" data-wf="dhselect"><span class="glyphicon glyphicon-filter"></span>
+              <b>Select dihaploids</b><span>2x genotypes of the dihaploids obtained: which are free of inducer DNA and carry <i>Sli</i> and your other wanted alleles. The selected ones go to the planner of 2x crosses.</span></button>
+            <button type="button" class="bb-choice" data-wf="mas"><span class="glyphicon glyphicon-tags"></span>
+              <b>Marker-assisted selection</b><span>A few markers of known genes (<i>Sli</i>, disease resistance): which accessions carry the wanted alleles, in how many copies, and whether each marker follows the trait in your own trials.</span></button>
             <button type="button" class="bb-choice" data-wf="linkage_qtl"><span class="glyphicon glyphicon-random"></span>
               <b>Linkage map &amp; QTL</b><span>Biparental family: phased map with MAPpoly, then multiple-QTL mapping with QTLpoly or polyqtlR.</span></button>
             <button type="button" class="bb-choice" data-wf="gwas"><span class="glyphicon glyphicon-stats"></span>
@@ -80,15 +91,86 @@ $tool => ''
       <!-- ===================== 2. data ===================== -->
       <section class="pp-step" data-step="2" style="display:none">
 
+        <!-- crossplan: candidate parents -->
+        <div class="bb-card pp-wf pp-wf-crossplan">
+          <h3>Candidate parents</h3>
+          <p class="bb-help">Choose a list of accessions (2 to 60), or leave the list empty and add a dataset. Every pair is compared in both directions. Four things are checked: <b>ploidy level</b>, <b>EBN</b> (endosperm balance number), <b>S alleles</b> and the <b>crosses</b> already made with these parents, with their pedigree.</p>
+          <p class="bb-help">EBN and S alleles are optional accession properties (<code>endosperm_balance_number</code>, <code>s_locus_genotype</code>, e.g. S1S2). A dihaploid without its own EBN takes half that of its 4x clone. The EBN of <i>S. tuberosum</i> (4x: 4, 2x: 2), <i>S. chacoense</i> (2x: 2) and <i>S. commersonii</i> (2x: 1) is known; for other species record it. Without S alleles, the crossing records are used.</p>
+          <p class="bb-help"><b>Dihaploids:</b> choose 2x. An accession at 2x whose female parent is 4x is read as a dihaploid of that clone; the inducer recorded as its male parent is not counted as a relative.</p>
+          <div class="form-inline pp-form-row">
+            <label>Accession list <select class="form-control pp-x-lists" id="pp_x_list"><option value="">Loading...</option></select></label>
+            <label>Ploidy of the parents <select class="form-control" id="pp_x_ploidy"><option value="4">4x (tetraploid)</option><option value="2">2x (diploid)</option></select></label>
+          </div>
+          <div class="form-inline pp-form-row">
+            <label>Genotyping protocol (optional) <select class="form-control" id="pp_x_protocol"><option value="">None: crossing records only</option></select></label>
+          </div>
+          <div class="pp-muted">With genotypes, the crosses are also compared by the markers that segregate in each parent. The protocol must hold calls at the ploidy chosen.</div>
+        </div>
+
+        <!-- dihaploid: 4x clones and inducers -->
+        <div class="bb-card pp-wf pp-wf-dihaploid">
+          <h3>4x clones and haploid inducer</h3>
+          <p class="bb-help"><b>EBN:</b> the seed of an induction cross develops when the clone has twice the EBN of the inducer (4 and 2 in <i>S. tuberosum</i>). It is read from the accession property <code>endosperm_balance_number</code>, or from the species when known.</p>
+          <p class="bb-help">The 4x clones are the females, pollinated with a 2x inducer of the Phureja group. A dihaploid (2x) carries two of the four chromosome sets of the clone and, with rare exceptions, nothing of the inducer.</p>
+          <div class="form-inline pp-form-row">
+            <label>List of 4x clones <select class="form-control pp-x-lists" id="pp_h_list"><option value="">Loading...</option></select></label>
+            <label>Inducer(s) <input class="form-control" id="pp_h_inducers" size="34" placeholder="accession names, e.g. IVP101, PL-4" /></label>
+          </div>
+          <div class="pp-muted">No list yet? Create one with <b>Lists</b> in the menu (type <i>accessions</i>, up to 60 clones). Leave the inducer empty to see those found in this database.</div>
+          <div class="form-inline pp-form-row">
+            <label>Genotyping protocol, 4x calls (optional) <select class="form-control" id="pp_h_protocol"><option value="">None</option></select></label>
+          </div>
+        </div>
+
+        <!-- dhselect: dihaploids, their clones and inducers -->
+        <div class="bb-card pp-wf pp-wf-dhselect">
+          <h3>Dihaploids to select from</h3>
+          <p class="bb-help">The putative dihaploids (2x) of your 4x clones. Their female parent (the 4x clone) and male parent (the inducer) are read from the pedigree.</p>
+          <div class="form-inline pp-form-row">
+            <label>List of dihaploids <select class="form-control pp-x-lists" id="pp_s_list"><option value="">Loading...</option></select></label>
+            <label>Inducer(s), where the pedigree has none <input class="form-control" id="pp_s_inducers" size="26" placeholder="accession names, e.g. IVP101" /></label>
+          </div>
+          <div class="form-inline pp-form-row">
+            <label>Genotyping protocol, 2x calls <select class="form-control" id="pp_s_protocol"><option value="">Choose a protocol</option></select></label>
+          </div>
+          <div class="pp-muted">Dihaploids and, to recognise its DNA, the inducer.</div>
+          <div class="form-inline pp-form-row">
+            <label>Genotyping protocol of the 4x clones, 4x calls (optional) <select class="form-control" id="pp_s_protocol4"><option value="">None: inducer DNA is not tested</option></select></label>
+          </div>
+          <div class="pp-muted">The markers are matched by name, with the same REF and ALT alleles.</div>
+        </div>
+
+        <!-- mas: accessions and genotypes -->
+        <div class="bb-card pp-wf pp-wf-mas">
+          <h3>Accessions to select from</h3>
+          <div class="form-inline pp-form-row">
+            <label>List of accessions <select class="form-control pp-x-lists" id="pp_k_list"><option value="">Loading...</option></select></label>
+            <label>Ploidy <select class="form-control" id="pp_k_ploidy"><option value="2">2x</option><option value="4" selected>4x</option><option value="6">6x</option><option value="8">8x</option></select></label>
+          </div>
+          <div class="form-inline pp-form-row">
+            <label>Genotyping protocol <select class="form-control" id="pp_k_protocol"><option value="">Choose a protocol</option></select></label>
+          </div>
+          <p class="bb-help">The markers must be in this protocol. Results of a KASP or PCR assay can be used once they are loaded in Breedbase as a genotyping protocol.</p>
+        </div>
+
+        <!-- workflows that work without a dataset -->
+        <div class="bb-card" id="pp_dataset_ask" style="display:none">
+          <button type="button" class="btn btn-default"><span class="glyphicon glyphicon-plus"></span> <b></b></button> <span class="pp-muted"></span>
+        </div>
+
         <!-- 1. dataset: GWAS panel, phenotypes of the family, accessions to call -->
-        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas pp-wf-dosage" id="pp_dataset_card">
+        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas pp-wf-dosage pp-wf-crossplan pp-wf-dhselect pp-wf-mas" id="pp_dataset_card">
+          <button type="button" class="btn btn-default btn-xs pull-right" id="pp_dataset_close" style="display:none">Do not use a dataset</button>
           <h3>Choose the dataset</h3>
           <p class="bb-help pp-wf pp-wf-gwas">Tick one dataset: its accessions are the GWAS panel, its trials and traits give the phenotypes, and its genotyping protocol is chosen below.</p>
           <p class="bb-help pp-wf pp-wf-linkage_qtl">Tick the dataset with the trials where the family was phenotyped: the families with progeny in it are listed below. Leave it empty to build the map only.</p>
           <p class="bb-help pp-wf pp-wf-dosage"><b>Optional.</b> Tick a dataset to call only its accessions; leave it empty to call every sample of the genotyping protocol chosen below.</p>
+          <p class="bb-help pp-wf pp-wf-crossplan"><b>Optional with a list.</b> The dataset gives the trait values of the parents, and the candidate parents when no list is chosen.</p>
+          <p class="bb-help pp-wf pp-wf-dhselect"><b>Only without a list.</b> The 2x accessions of the dataset are the putative dihaploids.</p>
+          <p class="bb-help pp-wf pp-wf-mas"><b>Optional with a list.</b> Tick a dataset and its traits to test whether the markers follow the trait. Without a list, its accessions are also the ones to select from.</p>
           <div id="pp_dataset_select"></div>
           <div class="pp-muted">No suitable dataset? <a href="/breeders/search/?dsp=genotyping_protocols,trials|traits,accessions&amp;dsr=/tools/polyploid">Create one with the Wizard</a> (genotyping protocol, trials, traits, accessions).</div>
-          <div class="checkbox pp-wf pp-wf-linkage_qtl pp-wf-gwas"><label><input type="checkbox" id="pp_validated" /> <b>Use validated trials</b>: leave out the values marked as outliers in <a href="/tools/validatedtrials" target="_blank">Quality Control</a>, as in the other analysis tools</label></div>
+          <div class="checkbox pp-wf pp-wf-linkage_qtl pp-wf-gwas pp-wf-crossplan pp-wf-mas"><label><input type="checkbox" id="pp_validated" <% $c->get_conf('exclude_phenotype_outliers') ? 'checked' : '' %> /> <b>Use validated trials</b>: leave out the values marked as outliers in <a href="/tools/validatedtrials" target="_blank">Quality Control</a>, as in the other analysis tools</label></div>
           <div id="pp_dataset_info"></div>
         </div>
 
@@ -97,10 +179,15 @@ $tool => ''
         <div class="bb-card pp-wf pp-wf-linkage_qtl" id="pp_mapsrc_card">
           <h3>Linkage map</h3>
           <div class="bb-segs" id="pp_map_source">
-            <button type="button" class="bb-seg on" data-v="new">Build a new map (MAPpoly)</button>
+            <button type="button" class="bb-seg on" data-v="reference">Use a reference map</button>
+            <button type="button" class="bb-seg" data-v="new">Build a new map (MAPpoly)</button>
             <button type="button" class="bb-seg" data-v="stored">Use a map stored in Breedbase</button>
           </div>
           <p class="bb-help pp-map-new">The map is built from the genotypes of the family. When the run finishes, <b>Save map</b> on its results stores it in Breedbase (map viewer and BrAPI /maps) so later QTL runs can start from it.</p>
+          <div class="pp-map-ref" style="display:none">
+            <p class="bb-help">A published map gives the linkage groups and the marker order; MAPpoly then estimates the phases and distances in your family. Your markers are placed by name, or by chromosome and position on the same assembly.</p>
+            <div id="pp_ref_pick"><span class="bb-spin"></span> Loading the reference maps...</div>
+          </div>
           <div class="pp-map-stored" style="display:none">
             <p class="bb-help">The genotypes are not read again: the QTL run starts from the stored MAPpoly result (phases and genotype probabilities), with the progeny and parents of the map. The dataset above gives the phenotypes of the progeny.</p>
             <div id="pp_stored_maps"><span class="bb-spin"></span> Loading the stored maps...</div>
@@ -110,6 +197,9 @@ $tool => ''
         <!-- linkage: family -->
         <div class="bb-card pp-wf pp-wf-linkage_qtl pp-newmap">
           <h3>Mapping population and parents</h3>
+          <div id="pp_pop_line" style="display:none"></div>
+          <div id="pp_pop_full">
+          <div id="pp_pop_note"></div>
           <div class="bb-segs" id="pp_pop_source">
             <button type="button" class="bb-seg on" data-v="family">Cross or family in Breedbase</button>
             <button type="button" class="bb-seg" data-v="dataset">Two parents + progeny of the dataset</button>
@@ -134,12 +224,27 @@ $tool => ''
             <p class="bb-help">MAPpoly and the QTL tools assume an F1 full-sib family of two outcrossing parents. Before the job: the cross type recorded in Breedbase (self, open pollination, polycross, bulk or doubled haploids are reported) and the progeny whose recorded parents are not P1 &times; P2 are left out. In the job: each progeny is tested against the parental dosages (a parent of dosage <i>d</i> passes only some numbers of copies); progeny with too many incompatible markers are removed, and told apart as a self of a parent or another cross.</p>
             <div class="form-inline pp-form-row"><label>Remove progeny with more than <input class="form-control pp-num" id="pp_pop_max" value="5" size="4" /> % incompatible markers</label></div>
           </div>
+          </div>
         </div>
 
         <!-- genotyping protocol -->
         <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas pp-newmap">
           <h3>Genotyping protocol and ploidy</h3>
-          <p class="bb-help">The protocol must hold dosage calls: every allele in GT (e.g. <code>0/0/1/1</code> for a tetraploid). Diploid-style calls of a polyploid are refused before the job starts.</p>
+          <div class="bb-segs pp-wf pp-wf-linkage_qtl" id="pp_geno_from">
+            <button type="button" class="bb-seg on" data-v="calls">Dosage calls in a protocol</button>
+            <button type="button" class="bb-seg" data-v="counts">Read counts in a protocol: call dosages and phase</button>
+            <button type="button" class="bb-seg" data-v="newvcf">Load a new VCF</button>
+          </div>
+          <div class="pp-geno-newvcf" style="display:none">
+            <p class="bb-help">The VCF is loaded with the Upload Genotypes tool of Breedbase, in a genotyping project and protocol, new or existing. The protocol is then chosen here. With reads (AD, or RA and AO) the dosages can be called in this run; with polyploid GT (<code>0/0/1/1</code>) the calls are used as they are.</p>
+            <button type="button" class="btn btn-primary pp-newvcf-go" data-msg="#pp_m_newvcf_msg"><span class="glyphicon glyphicon-cloud-upload"></span> Upload Genotypes</button>
+          </div>
+          <div id="pp_m_newvcf_msg"></div>
+          <div class="pp-geno-counts" style="display:none">
+            <p class="bb-help"><b>1. Dosages:</b> updog, F1 model with both parents, the caller whose results MAPpoly imports. <b>2. Phases:</b> MAPpoly (Mollinari and Garcia, 2019) estimates the parental haplotypes while it builds the map. The called dosages are kept as a VCF that you can load as a new protocol.</p>
+            <div class="form-inline pp-form-row"><label>Keep calls with probability of at least <input class="form-control pp-num" id="pp_m_minp" value="0.95" /></label></div>
+          </div>
+          <p class="bb-help pp-geno-calls">The protocol must hold dosage calls: every allele in GT (e.g. <code>0/0/1/1</code> for a tetraploid). Diploid-style calls of a polyploid are refused before the job starts.</p>
           <div class="form-inline pp-form-row">
             <label>Protocol <select class="form-control" id="pp_protocol"><option value="">Loading...</option></select></label>
             <label>Ploidy <select class="form-control" id="pp_ploidy">
@@ -151,7 +256,7 @@ $tool => ''
         </div>
 
         <!-- traits -->
-        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas" id="pp_traits_card" style="display:none">
+        <div class="bb-card pp-wf pp-wf-linkage_qtl pp-wf-gwas pp-wf-crossplan" id="pp_traits_card" style="display:none">
           <div class="bb-card-head">
             <h3>Traits</h3>
             <div class="bb-segs" id="pp_trait_filter">
@@ -185,18 +290,17 @@ $tool => ''
               <button type="button" class="bb-seg on" data-v="protocol">A genotyping protocol in Breedbase</button>
               <button type="button" class="bb-seg" data-v="newvcf">A new VCF: load it into Breedbase first</button>
             </div>
-            <p class="bb-help">The read counts (AD, or RA and AO) are read from a genotyping protocol. A new VCF is first stored by the standard genotype loader in a genotyping project and protocol, then called from that protocol, so the raw counts stay in Breedbase with their samples and markers.</p>
+            <p class="bb-help">The read counts (AD, or RA and AO) are read from a genotyping protocol. A new VCF is first loaded into a genotyping project and protocol, then called from that protocol, so the raw counts stay in Breedbase with their samples and markers.</p>
           </div>
           <div class="pp-d-src-protocol">
             <label class="pp-label">Genotyping protocol with read counts</label>
             <select class="form-control" id="pp_d_counts_protocol"><option value="">Loading...</option></select>
           </div>
           <div class="pp-d-src-newvcf" style="display:none">
-            <label class="pp-label">New VCF with read counts (.vcf)</label>
-            <div class="form-inline"><input type="file" id="pp_d_newvcf" accept=".vcf" /> <button type="button" class="btn btn-default btn-sm" id="pp_d_newvcf_go"><span class="glyphicon glyphicon-cloud-upload"></span> Prepare the loading</button></div>
-            <div class="pp-muted">Sample names must be accessions (or tissue samples) of the database. The loader validates the file and stores it as a background job; when it is done, choose its protocol under <i>A genotyping protocol in Breedbase</i>.</div>
-            <div id="pp_d_newvcf_load"></div>
+            <p class="bb-help">The Upload Genotypes tool of Breedbase asks for the genotyping project and protocol, checks the file and stores it. The protocol is then chosen here.</p>
+            <button type="button" class="btn btn-primary pp-newvcf-go" data-msg="#pp_d_newvcf_msg"><span class="glyphicon glyphicon-cloud-upload"></span> Upload Genotypes</button>
           </div>
+          <div id="pp_d_newvcf_msg"></div>
           <div class="pp-d-src-file">
             <label class="pp-label">File</label>
             <input type="file" id="pp_dosage_file" />
@@ -282,6 +386,74 @@ $tool => ''
 
       <!-- ===================== 3. settings ===================== -->
       <section class="pp-step" data-step="3" style="display:none">
+        <div class="bb-card pp-wf pp-wf-dihaploid">
+          <h3>Dihaploids wanted</h3>
+          <div class="form-inline pp-form-row">
+            <label>Good dihaploids wanted per clone <input class="form-control pp-num" id="pp_h_n" value="5" /></label>
+            <label>Dihaploids good enough as parents (%) <input class="form-control pp-num" id="pp_h_usable" value="100" /></label>
+          </div>
+          <p class="bb-help">Good enough: vigorous, flowering and female fertile. Many dihaploids are not, so lower the 100% to what you see in your material.</p>
+          <div class="form-inline pp-form-row"><label>Dihaploids per 100 flowers, if you have no records <input class="form-control pp-num" id="pp_h_rate" placeholder="unknown" /></label></div>
+          <p class="bb-help">The rate comes first from your own induction crosses (flowers, and progeny with <code>ploidy_level</code>). It changes a lot with the clone, the inducer and the season, so no published value is filled in.</p>
+          <label class="pp-label">Alleles the dihaploids must carry (optional)</label>
+          <textarea class="form-control" id="pp_h_targets" rows="2" placeholder="marker names; the ALT allele is wanted, or write marker=REF"></textarea>
+          <button type="button" class="btn btn-default btn-xs pp-cat-open" data-target="#pp_h_targets" data-protocol="#pp_h_protocol"><span class="glyphicon glyphicon-tags"></span> Choose from the trait marker catalogue</button>
+          <div class="pp-muted">Needs the 4x protocol. One copy in the clone passes to 1 in 2 dihaploids, two copies to 5 in 6, three or four to all.</div>
+        </div>
+        <div class="bb-card pp-wf pp-wf-mas">
+          <h3>Markers</h3>
+          <div class="form-inline pp-form-row"><label>Saved set <select class="form-control" id="pp_k_set"><option value="">None</option></select></label> <a href="#" id="pp_k_set_del" style="display:none">Delete this set</a></div>
+          <label class="pp-label">Markers and wanted alleles</label>
+          <textarea class="form-control" id="pp_k_markers" rows="3" placeholder="marker names; the ALT allele is wanted, or write marker=REF"></textarea>
+          <button type="button" class="btn btn-default btn-xs pp-cat-open" data-target="#pp_k_markers" data-protocol="#pp_k_protocol"><span class="glyphicon glyphicon-tags"></span> Choose from the trait marker catalogue</button>
+          <div class="pp-muted">Names as in the genotyping protocol; up to 50.</div>
+          <div id="pp_k_rules"></div>
+          <div class="form-inline pp-form-row" id="pp_k_set_save" style="display:none">
+            <label>Save these markers, copies and rules as <input class="form-control" id="pp_k_set_name" size="24" placeholder="name of the set" /></label>
+            <label><input type="checkbox" id="pp_k_set_default" /> my default</label> <label><input type="checkbox" id="pp_k_set_public" /> share with everyone</label>
+            <button type="button" class="btn btn-default" id="pp_k_set_store"><span class="glyphicon glyphicon-floppy-disk"></span> Save set</button>
+          </div>
+          <div id="pp_k_set_msg"></div>
+          <p class="bb-help"><b>Required:</b> an accession with fewer copies, or without a call, is not selected. <b>Preferred:</b> it only moves the accession up in the ranking. Each required marker leaves fewer accessions, so keep them few.</p>
+          <p class="bb-help">One copy is enough for a dominant gene. In a 4x clone, more copies pass the allele to more of the progeny: 1 copy to 1 in 2, 2 copies to 5 in 6, 3 or 4 to all.</p>
+        </div>
+        <div class="bb-card pp-wf pp-wf-dhselect">
+          <h3>Wanted alleles</h3>
+          <label class="pp-label"><i>Sli</i> markers (self-compatibility, optional)</label>
+          <textarea class="form-control" id="pp_s_sli" rows="2" placeholder="marker names; the ALT allele is the one linked to Sli, or write marker=REF"></textarea>
+          <button type="button" class="btn btn-default btn-xs pp-cat-open" data-target="#pp_s_sli" data-protocol="#pp_s_protocol"><span class="glyphicon glyphicon-tags"></span> Choose from the trait marker catalogue</button>
+          <div class="pp-muted">Use markers proven to follow <i>Sli</i> in your material, with the names of the 2x protocol. Give several and a dihaploid counts as a carrier only when all the called ones agree.</div>
+          <label class="pp-label">Other alleles wanted (optional)</label>
+          <textarea class="form-control" id="pp_s_targets" rows="2" placeholder="marker names; the ALT allele is wanted, or write marker=REF"></textarea>
+          <button type="button" class="btn btn-default btn-xs pp-cat-open" data-target="#pp_s_targets" data-protocol="#pp_s_protocol"><span class="glyphicon glyphicon-tags"></span> Choose from the trait marker catalogue</button>
+        </div>
+        <div class="bb-card pp-wf pp-wf-dhselect">
+          <h3>Inducer DNA</h3>
+          <div class="form-inline pp-form-row"><label>Tolerated share of markers with an inducer allele (%) <input class="form-control pp-num" id="pp_s_max" value="5" /></label></div>
+          <p class="bb-help">Tested where the 4x clone has one allele only (0 or 4 copies) and the inducer has the other: a dihaploid cannot carry the inducer allele there. A few such calls are genotyping errors, so set the limit above the error rate of your protocol. A share counts only when it is significantly above the limit, and a chromosome with inducer alleles at half of its markers or more is reported even below it.</p>
+        </div>
+        <div class="bb-card pp-wf pp-wf-crossplan">
+          <h3>Crossing records</h3>
+          <div class="form-inline pp-form-row"><label>Flowers without seed for a clear failure <input class="form-control pp-num" id="pp_x_min" value="10" /></label></div>
+          <p class="bb-help">A cross with nothing recorded (no fruits, seeds or progeny) is ignored, never counted as a failure. A failed cross without a flower count is worth a third of this number.</p>
+          <p class="bb-help pp-x-2x"><b>2x:</b> two fertile clones that fail together probably carry the same S genotype; they form an incompatibility group. Self-compatible clones (e.g. with <i>Sli</i>) are not grouped. Half-compatible crosses set seed, so only S alleles show them.</p>
+          <div class="pp-x-2x"><label class="pp-label">S-locus markers in the genotyping protocol (optional)</label>
+            <textarea class="form-control" id="pp_x_smarkers" rows="2" placeholder="marker names, on chromosome 1 at the S locus"></textarea>
+          <button type="button" class="btn btn-default btn-xs pp-cat-open" data-target="#pp_x_smarkers" data-protocol="#pp_x_protocol" data-plain="1"><span class="glyphicon glyphicon-tags"></span> Choose from the trait marker catalogue</button>
+            <div class="pp-muted">Two parents with the same dosages at 3 or more of these markers may carry the same S genotype: their untested cross is placed lower. A difference speaks against it.</div></div>
+          <p class="bb-help pp-x-4x"><b>4x:</b> pollen with two different S alleles is not rejected, so S alleles seldom block a cross. Failures point to male sterility, poor flowering or pollination conditions.</p>
+        </div>
+        <div class="bb-card pp-wf pp-wf-crossplan">
+          <h3>Mapping family</h3>
+          <div class="form-inline pp-form-row">
+            <label>Progeny wanted <input class="form-control pp-num" id="pp_x_n" value="200" /></label>
+            <label>Seeds that become a plant in the trial (%) <input class="form-control pp-num" id="pp_x_germ" value="70" /></label>
+          </div>
+          <label class="pp-label">Markers that should segregate (optional)</label>
+          <textarea class="form-control" id="pp_x_targets" rows="2" placeholder="marker names, e.g. the peaks of a GWAS or QTL run"></textarea>
+          <button type="button" class="btn btn-default btn-xs pp-cat-open" data-target="#pp_x_targets" data-protocol="#pp_x_protocol" data-plain="1"><span class="glyphicon glyphicon-tags"></span> Choose from the trait marker catalogue</button>
+          <div class="pp-muted">Crosses where more of them segregate are placed first. Names as in the genotyping protocol; up to 50.</div>
+        </div>
         <div class="bb-card pp-wf pp-wf-refmap">
           <h3>How the map is prepared</h3>
           <p class="bb-help">The job downloads or reads the map, recognises its columns, and normalises it for MAPpoly: one position per marker (a duplicated marker keeps its first position), rows without a position left out, linkage groups named the same way (<code>LG01</code>, <code>chr01</code> and <code>1</code> all become <code>1</code>), markers sorted by cM. It reports what it changed. Nothing is stored until you click <b>Store the map</b> on the results.</p>
@@ -492,6 +664,26 @@ $tool => ''
   </div></div>
 </div>
 
+<!-- ===================== trait marker catalogue ===================== -->
+<div class="modal fade" id="pp_cat_modal" tabindex="-1" role="dialog">
+  <div class="modal-dialog modal-lg" role="document" style="width:92%"><div class="modal-content">
+    <div class="modal-header"><button type="button" class="close" data-dismiss="modal">&times;</button>
+      <h4 class="modal-title"><span class="glyphicon glyphicon-tags"></span>&nbsp; Trait marker catalogue</h4></div>
+    <div class="modal-body">
+      <p class="bb-help">Markers to select with, or to test: the gene and trait, the allele to select and where it was shown to work. A marker published in other germplasm can fail in yours: test it with <b>Marker-assisted selection</b> before you discard plants.</p>
+      <div class="form-inline pp-form-row">
+        <input class="form-control" id="pp_cat_q" size="30" placeholder="gene, trait, marker or species" />
+        <label>Protocol <select class="form-control" id="pp_cat_protocol"><option value="">Any</option></select></label>
+        <button type="button" class="btn btn-default" id="pp_cat_add" style="display:none"><span class="glyphicon glyphicon-plus"></span> Add a marker</button>
+        <button type="button" class="btn btn-default" id="pp_cat_upload" style="display:none"><span class="glyphicon glyphicon-upload"></span> Load from a template</button>
+      </div>
+      <div id="pp_cat_msg"></div><div id="pp_cat_form"></div><div id="pp_cat_list"></div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
+      <button type="button" class="btn btn-primary" id="pp_cat_use" style="display:none">Use the ticked markers</button></div>
+  </div></div>
+</div>
+
 <!-- ===================== engines modal ===================== -->
 <div class="modal fade" id="pp_engines_modal" tabindex="-1" role="dialog">
   <div class="modal-dialog" role="document"><div class="modal-content">
@@ -501,6 +693,10 @@ $tool => ''
       <p class="pp-muted">Missing packages make the matching option unavailable. Parallel workers: the cores of the job minus 2 (sgn.conf <code>polyploid_ncpus</code> sets a fixed number).</p></div>
   </div></div>
 </div>
+
+% if ($can_upload) {
+<& /breeders_toolbox/genotyping_trials/upload_genotyping_data_dialogs.mas, facilities => $facilities &>
+% }
 
 <style>
 .pp-r-list .bb-option { min-width: 0; max-width: 100%; }
@@ -534,6 +730,7 @@ $tool => ''
 .pp-check-list { list-style: none; padding: 0; margin: 8px 0; }
 .pp-check-list li { padding: 5px 0; border-top: 1px solid var(--bb-border); }
 .pp-check-list .glyphicon { margin-right: 6px; }
+#pp_dh_table th, #pp_dh_table td, .pp-mk-table th, .pp-mk-table td { padding: 6px 8px; vertical-align: top; }
 .pp-err { color: #b91c1c; } .pp-warn { color: #b45309; } .pp-okc { color: var(--bb-accent); }
 .pp-notify { display: block; margin-top: 12px; font-weight: normal; }
 .pp-log { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 10px 14px; font-family: Menlo, Consolas, monospace; font-size: 12px; white-space: pre-wrap; max-height: 280px; overflow: auto; }
@@ -559,6 +756,16 @@ $tool => ''
 .pp-q-box { border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; min-height: 150px; }
 .pp-q-box h4 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
 .pp-plot svg text { font-size: 10px; fill: #4b5563; }
+.pp-x-cell { display: inline-block; min-width: 28px; padding: 1px 4px; text-align: center; font-size: 11px; border: 1px solid #d1d5db; border-radius: 3px; }
+.pp-x-key { display: inline-block; margin: 0 12px 6px 0; font-size: 12px; }
+.pp-x-matrix { max-height: 640px; overflow: auto; }
+.pp-x-matrix table { border-collapse: collapse; font-size: 11px; }
+.pp-x-matrix td { border: 1px solid #fff; width: 30px; min-width: 30px; height: 24px; text-align: center; }
+.pp-x-matrix td.pp-x-self { background: #e5e7eb; color: #4b5563; }
+.pp-x-matrix tbody th { padding: 0 8px 0 0; text-align: right; white-space: nowrap; font-weight: 600; }
+.pp-x-matrix thead th span { writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; max-height: 140px; }
+div.pp-seq { max-width: 340px; margin: 4px 0; }
+.pp-seq { font-family: Menlo, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; }
 .pp-files a { margin-right: 10px; }
 .pp-run-row { cursor: pointer; }
 </style>

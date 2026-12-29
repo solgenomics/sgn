@@ -18,6 +18,9 @@ database_species() finds what the database is for: the configured
 preferred_species alone when it is set, otherwise the species of its
 accessions by count.
 
+bin/load_reference_maps.pl stores the maps of a species in the database, so
+users find them ready; an entry with superseded_by is not loaded.
+
 An entry is only added after its address and layout were checked; the
 date is in 'checked'.
 
@@ -40,6 +43,7 @@ my @CATALOGUE = (
         doi => '10.1534/g3.119.400378',
         license => 'GPL-3 (MAPpoly R package data)',
         source => { type => 'mappoly', object => 'solcap.err.map' },
+        superseded_by => 'potato_b2721_pereira2021',    # same family, more markers
         checked => '2026-12-23',
     },
     {
@@ -69,6 +73,19 @@ my @CATALOGUE = (
         source => { type => 'url', format => 'csv',
                     url => 'https://raw.githubusercontent.com/jendelman/polyBreedR/91f35d689cba55b89997698b638d97e48dc6885d/inst/vignette_data/diallel_phased_parents.csv' },
         checked => '2026-12-23',
+    },
+    {
+        id => 'potato_diallel_diaqtl',
+        name => 'Potato 3-parent diallel map (W6511-1R, Villetta Rose, W9914-1R)',
+        species => ['Solanum tuberosum'], ploidy => 4,
+        population => 'Half-diallel of W6511-1R, Villetta Rose and W9914-1R (diaQTL vignette data)',
+        markers => 'SolCAP SNP names, with potato DM v4.03 positions',
+        n_markers => 5334, n_groups => 12,
+        citation => 'Amadeu RR, Munoz PR, Zheng C, Endelman JB (2021) QTL mapping in outbred tetraploid (and diploid) diallel populations. Genetics 219:iyab124.',
+        doi => '10.1093/genetics/iyab124', license => 'GPL-3 (diaQTL R package data)',
+        source => { type => 'url', format => 'csv',
+                    url => 'https://raw.githubusercontent.com/jendelman/diaQTL/9526a6d991074822b638f6673a16c100c8cdf242/inst/vignette_data/potato_phased_parents.csv' },
+        checked => '2026-12-28',
     },
     {
         id => 'sweetpotato_bt_mollinari2020',
@@ -144,6 +161,7 @@ my @CATALOGUE = (
         species => ['Manihot esculenta'], ploidy => 2,
         population => 'Composite of 10 mapping populations (International Cassava Genetic Map Consortium)',
         markers => 'Markers named by their position on the old cassava v4/v5 scaffolds (scaffold08873:231922): genotypes on the v6/v8 chromosome assemblies do not match them; use it for reference and viewing, or with genotypes on the same scaffolds',
+        warning => 'Markers are named by position on the old v4/v5 scaffolds: genotypes on the v6 or v8 chromosomes do not match this map.',
         n_markers => 11884, n_groups => 18,
         citation => 'International Cassava Genetic Map Consortium (2015) High-resolution linkage map and chromosome-scale genome assembly for cassava (Manihot esculenta Crantz) from 10 populations. G3 5:133-144.',
         doi => '10.1534/g3.114.015008', license => 'Cassavabase public FTP',
@@ -186,6 +204,24 @@ sub database_species {
            JOIN cvterm t ON t.cvterm_id = s.type_id AND t.name = 'accession'
           WHERE NOT s.is_obsolete GROUP BY o.species ORDER BY 2 DESC LIMIT 20") || [];
     return [ map { { species => $_->[0], n_accessions => $_->[1] + 0, preferred => 0 } } grep { defined $_->[0] } @$rows ];
+}
+
+=head2 shown($setting, $catalogue_id)
+
+1 if a stored map may be offered: $setting is polyploid_reference_maps of
+the configuration, catalogue ids or species names separated by commas (an
+array ref if the key is given several times); empty shows every map. A map
+without catalogue_id (uploaded by a user) is always offered.
+
+=cut
+
+sub shown {
+    my ($class, $setting, $catalogue_id) = @_;
+    return 1 if !defined $catalogue_id || $catalogue_id eq '';
+    my %want = map { lc($_) => 1 } grep { $_ ne '' } map { s/^\s+|\s+$//gr } map { split /,/ } grep { defined } ref $setting ? @$setting : ($setting);
+    return 1 if !%want;
+    my ($e) = grep { $_->{id} eq $catalogue_id } @CATALOGUE;
+    return (grep { $want{ lc($_) } } $catalogue_id, $e ? @{ $e->{species} } : ()) ? 1 : 0;
 }
 
 =head2 for_species(\@species)

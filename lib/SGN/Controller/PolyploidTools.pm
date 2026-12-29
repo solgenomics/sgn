@@ -38,7 +38,10 @@ sub polyploid_index :Path('/tools/polyploid') Args(0) {
     my $ds = $c->req->param('dataset_id') // '';
     $c->stash->{dataset_id} = $ds =~ /^\d+$/ ? $ds : '';
     my $tool = $c->req->param('tool') // '';
-    $c->stash->{tool} = $tool =~ /^(linkage_qtl|gwas|dosage|tubar)$/ ? $tool : '';
+    $c->stash->{tool} = $tool =~ /^(linkage_qtl|gwas|dosage|tubar|mas)$/ ? $tool : '';
+    # the Upload Genotypes wizard of the page
+    $c->stash->{facilities} = [ split ',', $c->config->{genotyping_facilities} // '' ];
+    $c->stash->{can_upload} = ($c->user->get_object->get_user_type() // '') =~ /^(?:submitter|curator)$/ ? 1 : 0;
     $c->stash->{template} = '/tools/polyploid/index.mas';
 }
 

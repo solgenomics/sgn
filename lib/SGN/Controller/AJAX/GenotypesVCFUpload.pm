@@ -36,6 +36,7 @@ use CXGN::Tools::ShellQuote qw(shell_quote);
 use File::Basename qw | basename dirname|;
 use JSON;
 use Encode qw(decode FB_CROAK);
+use HTML::Entities qw(encode_entities);
 
 BEGIN { extends 'Catalyst::Controller::REST' }
 
@@ -165,6 +166,16 @@ sub upload_genotype_verify_POST : Args(0) {
         my $associated_protocol  = $protocol_info->get_associated_protocol();
         if ((defined $associated_protocol) && (scalar(@$associated_protocol) > 0)) {
             $c->stash->{rest} = { error => "The selected genotyping project is already associated with a protocol. Each project should be associated with only one protocol" };
+            $c->detach();
+        }
+    }
+
+    # Without a protocol_id a new protocol is made, and protocol names are unique. Said here, before
+    # the file is archived, rather than as a database error of the background job.
+    if (!$protocol_id && defined $protocol_name && $protocol_name ne '') {
+        my ($name_exists) = $schema->storage->dbh()->selectrow_array("SELECT nd_protocol_id FROM nd_protocol WHERE name = ?", undef, $protocol_name);
+        if ($name_exists) {
+            $c->stash->{rest} = { error => "A protocol with the name '".encode_entities($protocol_name)."' already exists. Select that protocol, or give the new protocol another name." };
             $c->detach();
         }
     }
