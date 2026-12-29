@@ -128,7 +128,7 @@ has 'marker_name_list' => (
 has 'genotypeprop_hash_select' => (
     isa => 'ArrayRef[Str]',
     is => 'ro',
-    default => sub {['GT', 'AD', 'DP', 'GQ', 'DS', 'PL', 'NT']} #THESE ARE THE GENERIC AND EXPECTED VCF ATRRIBUTES
+    default => sub {['GT', 'AD', 'DP', 'GQ', 'DS', 'PL', 'NT']} #THESE ARE THE GENERIC AND EXPECTED VCF ATTRIBUTES
 );
 
 has 'protocolprop_top_key_select' => (
@@ -159,6 +159,14 @@ has 'forbid_cache' => (
     isa => 'Bool',
     is => 'ro',
     default => 0
+);
+
+# Workers for the fast VCF path, see CXGN::Genotype::Search parallel_vcf_workers
+# (0 = standard code only, 1 = fast path in-process, N > 1 = N forked workers).
+has 'parallel_vcf_workers' => (
+    isa => 'Int',
+    is => 'ro',
+    default => 1
 );
 
 has 'limit' => (
@@ -232,7 +240,8 @@ sub download {
         end_position=>$end_position,
         limit=>$limit,
         offset=>$offset,
-        forbid_cache=>$forbid_cache
+        forbid_cache=>$forbid_cache,
+        parallel_vcf_workers=>$self->parallel_vcf_workers
     });
     my @required_config = (
         $cluster_shared_tempdir_config,
