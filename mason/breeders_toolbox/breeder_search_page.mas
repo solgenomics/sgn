@@ -804,13 +804,32 @@ $dataset_id => undef
   var SELECTED_GENOTYPING_PROTOCOL = undefined;
   var SELECTED_GENOTYPING_PROJECT = undefined;
   var SELECTED_ACCESSIONS = undefined;
+  var CURRENT_GENOTYPE_SELECTION = undefined;
   var num_markers = 0;
   var download_units = 0;
+  var SLOW_DOWNLOAD_UNITS = 10; // warn at this many million values (markers x accessions)
   window.sWizard.wizard.on_change(function(categories, selections, operations) {
     var selected_genotyping_protocols = selections.hasOwnProperty('genotyping_protocols') ? selections.genotyping_protocols : [];
     var selected_genotyping_projects = selections.hasOwnProperty('genotyping_projects') ? selections.genotyping_projects : [];
     var selected_accessions = selections.hasOwnProperty('accessions') ? selections.accessions : [];
     selected_accessions = selected_accessions.length;
+
+    // Start over when the genotype selection changes. Responses to requests made for an earlier selection are ignored.
+    var genotype_selection = 'default';
+    if ( selected_genotyping_protocols.length >= 1 ) {
+      genotype_selection = 'protocols:' + selected_genotyping_protocols.map((p) => p.id).join(',');
+    } else if ( selected_genotyping_projects.length >= 1 ) {
+      genotype_selection = 'project:' + selected_genotyping_projects[0].id;
+    }
+    if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) {
+      CURRENT_GENOTYPE_SELECTION = genotype_selection;
+      SELECTED_GENOTYPING_PROTOCOL = undefined;
+      SELECTED_GENOTYPING_PROJECT = undefined;
+      num_markers = 0;
+      updateChromosomeNames();
+      $(".wizard-download-genotypes-info2, .wizard-download-genotypes-info3").hide();
+    }
+
     if ( selected_genotyping_protocols.length >= 1 ) {
       $(".wizard-download-genotypes-info3").hide();
       var selected_genotyping_protocol = selected_genotyping_protocols.length === 1 ? selected_genotyping_protocols[0].id : "";
@@ -821,11 +840,13 @@ $dataset_id => undef
           method: "GET",
           data: { 'genotyping_protocol': SELECTED_GENOTYPING_PROTOCOL },
           error: function(response) {
+            if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
             console.log("ERROR: Could not get chromosome names for genotyping protocol #" + SELECTED_GENOTYPING_PROTOCOL);
             console.log(response);
             updateChromosomeNames();
           },
           success: function(response) {
+            if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
             if (response.error) {
               console.log("ERROR: Server returned an error trying to get the chromosome names for genotyping protocol #" + SELECTED_GENOTYPING_PROTOCOL);
               console.log(response.error);
@@ -840,15 +861,18 @@ $dataset_id => undef
           method: "GET",
           data: { 'protocol_ids': SELECTED_GENOTYPING_PROTOCOL },
           error: function(response) {
+            if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
             console.log("ERROR: Could not get markers for genotyping protocol #" + SELECTED_GENOTYPING_PROTOCOL);
             console.log(response);
           },
           success: function(response) {
+            if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
             if (response.error) {
               console.log("ERROR: Server returned an error trying to get markers for genotyping protocol #" + SELECTED_GENOTYPING_PROTOCOL);
               console.log(response.error);
             } else {
               num_markers = response.data;
+              updateDownloadWarning();
             }
           }
         });
@@ -868,10 +892,12 @@ $dataset_id => undef
           method: "GET",
           data: { 'genotyping_project_id': SELECTED_GENOTYPING_PROJECT },
           error: function(response) {
+            if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
             console.log("ERROR: Could not get protocol for genotyping project #" + SELECTED_GENOTYPING_PROJECT);
             console.log(response);
           },
           success: function(response) {
+            if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
             if (response.error) {
               console.log("ERROR: Server returned an error trying to get protocol for genotyping project #" + SELECTED_GENOTYPING_PROJECT);
               console.log(response.error);
@@ -891,11 +917,13 @@ $dataset_id => undef
               method: "GET",
               data: { 'genotyping_protocol': SELECTED_GENOTYPING_PROTOCOL },
               error: function(response) {
+                if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
                 console.log("ERROR: Could not get chromosome names for genotyping protocol #" + SELECTED_GENOTYPING_PROTOCOL);
                 console.log(response);
                 updateChromosomeNames();
               },
               success: function(response) {
+                if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
                 if (response.error) {
                   console.log("ERROR: Server returned an error trying to get the chromosome names for genotyping protocol #" + SELECTED_GENOTYPING_PROTOCOL);
                   console.log(response.error);
@@ -911,15 +939,18 @@ $dataset_id => undef
               method: "GET",
               data: { 'protocol_ids': SELECTED_GENOTYPING_PROTOCOL },
               error: function(response) {
+                if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
                 console.log("ERROR: Could not get markers for genotyping protocol #" + SELECTED_GENOTYPING_PROTOCOL);
                 console.log(response);
               },
               success: function(response) {
+                if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
                 if (response.error) {
                   console.log("ERROR: Server returned an error trying to get markers for genotyping protocol #" + SELECTED_GENOTYPING_PROTOCOL);
                   console.log(response.error);
                 } else {
                   num_markers = response.data;
+                  updateDownloadWarning();
                 }
              }
             });
@@ -935,10 +966,12 @@ $dataset_id => undef
           method: "POST",
           dataType: "json",
           error: function(response) {
+            if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
             console.log("ERROR: Could not get genotyping protocol");
             console.log(response);
           },
           success: function(response) {
+            if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
            if (response.error) {
               console.log("ERROR: Server returned an error trying to get genotyping protocol #" + SELECTED_GENOTYPING_PROTOCOL);
               console.log(response.error);
@@ -949,15 +982,18 @@ $dataset_id => undef
                 method: "GET",
                 data: { 'protocol_ids': SELECTED_GENOTYPING_PROTOCOL },
                 error: function(response) {
+                  if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
                   console.log("ERROR: Could not get markers for genotyping protocol #" + SELECTED_GENOTYPING_PROTOCOL);
                   console.log(response);
                 },
                 success: function(response) {
+                  if ( genotype_selection !== CURRENT_GENOTYPE_SELECTION ) return;
                   if (response.error) {
                     console.log("ERROR: Server returned an error trying to get markers for genotyping protocol #" + SELECTED_GENOTYPING_PROTOCOL);
                     console.log(response.error);
                   } else {
                     num_markers = response.data;
+                    updateDownloadWarning();
                   }
                }
               });
@@ -965,19 +1001,21 @@ $dataset_id => undef
           }
       });
     }
-    if ( selected_accessions !== SELECTED_ACCESSIONS ) {
-      SELECTED_ACCESSIONS = selected_accessions;
-      download_units = parseInt((num_markers * selected_accessions) / 1000000);
-      if (download_units > 1) {
-            $(".wizard-download-genotypes-info4").show();
-            $(".wizard-download-genotypes-info4").val(download_units + "M values, download will be slow");
-            // console.log("download units " + download_units);
-      } else {
-            $(".wizard-download-genotypes-info4").hide();
-            $(".wizard-download-genotypes-info4").val(download_units.toString());
-      }
-    }
+    SELECTED_ACCESSIONS = selected_accessions;
+    updateDownloadWarning();
   });
+
+  // Show a warning when the selected genotype download is large
+  function updateDownloadWarning() {
+    download_units = parseInt((num_markers * SELECTED_ACCESSIONS) / 1000000);
+    if (download_units >= SLOW_DOWNLOAD_UNITS) {
+      $(".wizard-download-genotypes-info4").show();
+      $(".wizard-download-genotypes-info4").val(download_units + "M values, download will be slow");
+    } else {
+      $(".wizard-download-genotypes-info4").hide();
+      $(".wizard-download-genotypes-info4").val(download_units.toString());
+    }
+  }
   // updateChromosomeNames();
 
   // Set the chromosome names for the select dropdown menu
