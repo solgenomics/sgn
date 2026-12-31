@@ -1524,7 +1524,10 @@ sub calculate_tool_compatibility {
         foreach my $location (@{$locations}){
             $total_obs += $obs_by_trait->{$trait->[0]}->{$location->[0]};
             push @location_counts, $obs_by_trait->{$trait->[0]}->{$location->[0]};
-            push @{$tool_compatibility->{"Data Summary"}->{"trait observations per location"}->{$location->[1]}}, $trait->[1]." : ".$obs_by_trait->{$trait->[0]}->{$location->[0]};
+            # Only list traits observed at this location: most trait/location combinations are empty, and storing them all can take tens of MB
+            if ($obs_by_trait->{$trait->[0]}->{$location->[0]}) {
+                push @{$tool_compatibility->{"Data Summary"}->{"trait observations per location"}->{$location->[1]}}, $trait->[1]." : ".$obs_by_trait->{$trait->[0]}->{$location->[0]};
+            }
         }
         
         my $num_accessions_phenotyped_for_this_trait = scalar(keys(%{$obs_by_trait->{$trait->[0]}->{'accessions'}}));
