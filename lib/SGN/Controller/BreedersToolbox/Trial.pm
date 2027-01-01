@@ -61,6 +61,7 @@ sub trial_init : Chained('/') PathPart('breeders/trial') CaptureArgs(1) {
     my $trial_type = $h->fetchrow_array();
     if ($trial_type eq "analysis_experiment"){
         $c->response->redirect($c->uri_for("/analyses/$trial_id"));
+        $c->detach();
     }
 
     $c->stash->{trial} = $trial;
@@ -808,14 +809,7 @@ sub search_trial : Private {
     # 1 MATCH FOUND - FORWARD TO VIEW TRIAL
     else {
         my $trial_id = $matches->first->project_id;
-        $c->stash->{trial_id} = $trial_id;
-
-        my $schema = $c->dbic_schema("Bio::Chado::Schema");
-        $c->stash->{schema} = $schema;
-
-        my $trial = CXGN::Trial->new( { bcs_schema => $schema, trial_id => $trial_id });
-        $c->stash->{trial} = $trial;
-
+        $c->forward('trial_init', [$trial_id]);
         $c->forward('trial_info');
     }
 }
