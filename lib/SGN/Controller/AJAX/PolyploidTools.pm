@@ -40,6 +40,7 @@ Endpoints (all need a login; a run is only visible to its owner):
   POST /ajax/polyploid/save_marker_tests   keeps the marker tests of a run in the catalogue
   POST /ajax/polyploid/upload_run          starts a dosage calling (updog, fitPoly, ClusterCall) or TubAR run on an uploaded file
   GET  /ajax/polyploid/status?run_id=      state of a run and the end of its log
+  POST /ajax/polyploid/stop                stops a run that is queued or running (run_id)
   GET  /ajax/polyploid/results?run_id=     results and manifest of a finished run
   GET  /ajax/polyploid/runs                the user's runs
   GET  /ajax/polyploid/file?run_id=&name=  a result file of a run (csv, json)
@@ -549,6 +550,8 @@ sub _check {
     my $proto = (grep { $_->{protocol_id} == $protocol_id } @{ $poly->protocols() })[0] || {};
     $facts{reference_genome} = $proto->{reference_genome};
     $facts{species} = $proto->{species};
+    my $sp_warning = CXGN::Polyploid::ReferenceMaps->species_warning($proto->{species}, $ploidy, $wf);
+    push @warnings, $sp_warning if $sp_warning;
     $facts{protocol} = $proto->{name};
     $facts{n_markers} = $proto->{n_markers};
     push @errors, 'This protocol has no marker details (old format): its read counts cannot be exported. Load the VCF again.' if _from_counts($p) && !$proto->{n_markers};
@@ -561,7 +564,8 @@ sub _check {
         }
     }
     if ($wf eq 'linkage_qtl' && ($p->{map}->{grouping} // '') eq 'reference') {
-        my $ref = CXGN::Polyploid::LinkageMap->new({ schema => $schema, archive_path => $c->config->{archive_path} })->get($p->{map}->{reference_map_id});
+        my $lm = CXGN::Polyploid::LinkageMap->new({ schema => $schema, archive_path => $c->config->{archive_path} });
+        my $ref = $lm->get($p->{map}->{reference_map_id});
         if (!$ref) {
             push @errors, 'Choose the reference linkage map that groups and orders the markers.';
         } else {
@@ -569,7 +573,21 @@ sub _check {
             $facts{reference_map} = { map_id => $ref->{map_id}, name => $ref->{name}, n_markers => $ref->{n_markers}, n_groups => $ref->{n_groups}, species => $ri->{species} };
             push @warnings, "The reference map is for $ri->{species}, the genotyping protocol for $proto->{species}."
                 if $ri->{species} && $proto->{species} && lc($ri->{species}) ne lc($proto->{species});
-            push @warnings, 'The markers are placed on the reference map by name, or by chromosome and position when both use the same genome assembly; markers not on the map are left out (the run reports how many).';
+            # the run places the markers by name, or by chromosome and position:
+            # count them now, not after the job has started
+            my $markers = $poly->protocol_markers($protocol_id);
+            my $hit = @$markers ? $lm->match_markers($ref->{map_id}, $markers) : undef;
+            $facts{reference_map}->{match} = $hit;
+            if (!$hit) {
+                push @warnings, 'The markers of this protocol are not listed in Breedbase: the run tells how many are on the reference map.';
+            } elsif ($hit->{placed} < 20) {
+                my ($best) = sort { $b->{placed} <=> $a->{placed} } grep { $_->{map_id} != $ref->{map_id} && $_->{placed} >= 20 } @{ _map_matches($c, $lm, $markers) };
+                push @errors, "Only $hit->{placed} of the $hit->{markers} markers of '" . ($proto->{name} // $protocol_id) . "' are on the reference map '$ref->{name}' (by name, or by chromosome and position); at least 20 are needed. "
+                    . ($best ? "Choose '$best->{name}' instead: $best->{placed} of $best->{markers} markers are on it."
+                             : 'No other reference map of this site fits: group the markers by chromosome or by recombination (step 3), or load a map with these markers.');
+            } elsif ($hit->{placed} < $hit->{markers}) {
+                push @warnings, "$hit->{placed} of the $hit->{markers} markers of the protocol are on the reference map; the other " . ($hit->{markers} - $hit->{placed}) . ' are left out.';
+            }
         }
     }
     push @warnings, 'The protocol has no reference assembly recorded: candidate genes cannot be looked up.' if !$proto->{reference_genome};
@@ -577,6 +595,23 @@ sub _check {
     _validated_facts($c, $schema, $poly, $p, \@traits, \@warnings, \%facts);
 
     return { ok => @errors ? 0 : 1, errors => \@errors, warnings => \@warnings, facts => \%facts, samples => \@samples };
+}
+
+# how many of these markers are on each reference map shown on this site
+sub _map_matches {
+    my ($c, $lm, $markers) = @_;
+    return [ map { { map_id => $_->{map_id}, name => $_->{name}, %{ $lm->match_markers($_->{map_id}, $markers) } } }
+             grep { $_->{kind} eq 'reference' && CXGN::Polyploid::ReferenceMaps->shown($c->config->{polyploid_reference_maps}, $_->{info}->{catalogue_id}) } @{ $lm->list() } ];
+}
+
+# for the map picker: the markers of a protocol on each reference map
+sub map_match : Path('/ajax/polyploid/map_match') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    my $schema = _schema($c);
+    my $markers = CXGN::Polyploid->new({ schema => $schema })->protocol_markers(scalar $c->req->param('protocol_id'));
+    my $lm = CXGN::Polyploid::LinkageMap->new({ schema => $schema, archive_path => $c->config->{archive_path} });
+    $c->stash->{rest} = { maps => @$markers ? _map_matches($c, $lm, $markers) : [] };
 }
 
 # a new linkage map from read counts: the job calls the dosages first
@@ -1346,6 +1381,8 @@ sub _check_stored_map {
                    { stock_id => $map->{parent2_stock_id}, name => $map->{parent2}, role => 'P2' },
                    map { { stock_id => $in_ds{$_}, name => $_, role => 'progeny' } } @progeny;
     $facts{$_} = $info->{$_} for qw(reference_genome species protocol_id);
+    my $sp_warning = CXGN::Polyploid::ReferenceMaps->species_warning($info->{species}, $ploidy, 'linkage_qtl');
+    push @warnings, $sp_warning if $sp_warning;
     $facts{protocol} = $info->{protocol_name};
     push @warnings, 'The map has no reference assembly recorded: candidate genes cannot be looked up.' if !$info->{reference_genome};
     _validated_facts($c, $schema, $poly, $p, \@traits, \@warnings, \%facts);
@@ -1821,10 +1858,14 @@ sub status : Path('/ajax/polyploid/status') Args(0) {
     my $base = "$dir/$run_id";
     my $exit = -e "$base.exit" ? (read_file("$base.exit") =~ /(\d+)/)[0] : undef;
     my $log = -e "$base.log" ? read_file("$base.log") : '';
-    my @lines = split /\n/, $log;
-    my @tail = @lines > 30 ? @lines[-30 .. -1] : @lines;
+    # the page shows the log without the messages of the libraries that say
+    # nothing about the analysis; the file keeps them
+    my @lines = grep { !/^(?:Any::Moose is deprecated|"my" variable .* masks earlier|Smartmatch is deprecated|Name "[^"]+" used only once|Fontconfig )/ } split /\n/, $log;
+    my @tail = @lines > 60 ? @lines[-60 .. -1] : @lines;
     my $state;
-    if (defined $exit) {
+    if (-e "$base.stopped") {
+        $state = 'stopped';
+    } elsif (defined $exit) {
         $state = $exit == 0 ? 'finished' : 'failed';
         _archive($c, $meta, $dir) if $state eq 'finished' || -e "$base.results.json";
     } else {
@@ -1832,8 +1873,104 @@ sub status : Path('/ajax/polyploid/status') Args(0) {
     }
     my ($progress) = reverse grep { /^\[polyploid\]/ } @lines;
     my @errors = grep { /^(ERROR|Error)/ } @lines;
+    # progress: the events of the run (time of each stage), the stages named in
+    # the log before R starts (or for runs without events) and what the QTL
+    # search says it found
+    my @events;
+    if (-e "$base.progress.jsonl") {
+        foreach my $l (split /\n/, read_file("$base.progress.jsonl", binmode => ':raw')) {
+            my $e = try { decode_json($l) } catch { undef };    # the last line may be half written
+            push @events, $e if ref($e) eq 'HASH';
+        }
+    }
+    my @labels = map { s/^\[polyploid\]\s*//r =~ s/\s+$//r } grep { /^\[polyploid\]/ } @lines;
+    my @search = grep { /^(?:REMIM for|Permutations for|Forward search|Model optimization|QTL profile|\s+(?:QTL was|No QTL|No more QTL|Excluding|Refining|Profiling))/ } @lines;
+    my $prm = $meta->{params} || {};
+    my $started = ($meta->{created} // '') =~ /^(\d+)-(\d+)-(\d+) (\d+):(\d+):(\d+)$/ ? POSIX::mktime($6, $5, $4, $3, $2 - 1, $1 - 1900, 0, 0, -1) : undef;
+    my $ended = !defined $exit ? undef : -e "$base.archived" ? (@events ? $events[-1]->{t} : undef) : (stat("$base.exit"))[9];
     $c->stash->{rest} = { run_id => $run_id, state => $state, progress => ($progress // '') =~ s/^\[polyploid\]\s*//r,
-                          log => join("\n", @tail), errors => \@errors, name => $meta->{name}, workflow => $meta->{workflow} };
+                          log => join("\n", @tail), errors => \@errors, name => $meta->{name}, workflow => $meta->{workflow},
+                          now => time, started => $started, ended => $ended, events => \@events, labels => \@labels,
+                          search => [ @search > 200 ? @search[-200 .. -1] : @search ],
+                          plan => { engine => ($prm->{qtl} || {})->{engine}, stored_map => $prm->{stored_map} ? 1 : 0, counts => $prm->{dosage} ? 1 : 0,
+                                    traits => $prm->{traits} || [] } };
+}
+
+# stops a run of the user. A run on the job queue is cancelled there; a run
+# started on the web server (no Slurm node) has a session of its own, and
+# all the processes of that session (parallel R workers too) are ended.
+sub stop : Path('/ajax/polyploid/stop') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    if ($c->req->method ne 'POST') { $c->stash->{rest} = { error => 'Use POST to stop a run.' }; return; }
+    my $run_id = $c->req->param('run_id');
+    my ($meta, $dir) = _run($c, $run_id);
+    if (!$meta) { $c->stash->{rest} = { error => 'Run not found.' }; return; }
+    my $base = "$dir/$run_id";
+    if (-e "$base.stopped") { $c->stash->{rest} = { success => 1, state => 'stopped' }; return; }
+    if (-e "$base.exit") { $c->stash->{rest} = { error => 'This run has already ended.' }; return; }
+
+    my $job = !$meta->{job_id} ? undef : try {
+        CXGN::Job->new({ schema => _schema($c), people_schema => _people_schema($c), sp_job_id => $meta->{job_id} })
+    } catch { print STDERR "Tools for polyploids: job of run $run_id: $_\n"; undef };
+    my $err;
+    if ($job && $job->backend_id()) {
+        try { $job->cancel() } catch { $err = "The job could not be cancelled: $_" };
+    } else {
+        my @left = _end_processes($base);
+        if (@left) { $err = 'Some processes of the run could not be ended (' . join(', ', @left) . '). Tell the site administrator.'; }
+        elsif ($job) {
+            try {
+                $job->finish_timestamp(strftime('%Y-%m-%d %H:%M:%S', localtime));
+                $job->update_status('canceled');
+            } catch { print STDERR "Tools for polyploids: status of the job of run $run_id: $_\n" };
+        }
+    }
+    if ($err) { $c->stash->{rest} = { error => $err }; return; }
+    write_file("$base.stopped", strftime('%Y-%m-%d %H:%M:%S', localtime));
+    write_file("$base.exit", "143\n") if !-e "$base.exit";
+    unlink(glob("$base*dbconf.json"));    # connection file of a step that did not start
+    $c->stash->{rest} = { success => 1, state => 'stopped' };
+}
+
+# processes of a run started on the web server: those in the session whose
+# leader (setsid) has the files of the run in its command. Never our own session.
+sub _run_processes {
+    my $base = shift;
+    my (%sid, %leader);
+    foreach my $d (glob('/proc/[0-9]*')) {
+        my ($pid) = $d =~ /(\d+)$/;
+        my $stat = read_file("$d/stat", err_mode => 'quiet') or next;
+        # after the name, in brackets: state ppid pgrp session
+        my ($st, $sid) = $stat =~ /^.*\)\s+(\S)\s+\d+\s+\d+\s+(\d+)/s or next;
+        next if $st eq 'Z';
+        $sid{$pid} = $sid;
+        next if $pid != $sid;
+        my $cmd = read_file("$d/cmdline", err_mode => 'quiet') // '';
+        $leader{$pid} = 1 if index($cmd, "$base.") >= 0;
+    }
+    delete $leader{$sid{$$}} if defined $sid{$$};
+    return sort { $a <=> $b } grep { $leader{$sid{$_}} } keys %sid;
+}
+
+# ends them, first the leader so that it does not go on with the next step;
+# returns the processes still alive
+sub _end_processes {
+    my $base = shift;
+    my @pids = _run_processes($base);
+    return () if !@pids;
+    kill('TERM', @pids);
+    for my $i (1 .. 20) {
+        @pids = grep { kill(0, $_) && _alive($_) } @pids or return ();
+        kill('KILL', @pids) if $i == 10;
+        select(undef, undef, undef, 0.3);
+    }
+    return @pids;
+}
+
+sub _alive {
+    my $stat = read_file("/proc/$_[0]/stat", err_mode => 'quiet') // '';
+    return $stat =~ /^.*\)\s+[^ZX\s]/s ? 1 : 0;
 }
 
 # copies a finished run (meta, params, manifest, results, csv) to the archive
@@ -1846,7 +1983,7 @@ sub _archive {
     try {
         make_path($to);
         opendir(my $D, $dir) or die "cannot read $dir";
-        foreach my $f (grep { /^\Q$run_id\E\.(meta\.json|params\.json|manifest\.json|results\.json|report\.json|log|exit|archived|\w+\.csv|plot_\w+\.png|calls\.vcf|genoprob\.rds|autosave\.json)$/ } readdir($D)) {
+        foreach my $f (grep { /^\Q$run_id\E\.(meta\.json|params\.json|manifest\.json|results\.json|report\.json|log|exit|archived|progress\.jsonl|\w+\.csv|plot_\w+\.png|calls\.vcf|genoprob\.rds|autosave\.json)$/ } readdir($D)) {
             copy("$dir/$f", "$to/$f");
         }
         closedir($D);
@@ -1889,7 +2026,7 @@ sub runs : Path('/ajax/polyploid/runs') Args(0) {
         my $base = "$d/$m->{run_id}";
         my $exit = -e "$base.exit" ? (read_file("$base.exit") =~ /(\d+)/)[0] : undef;
         $runs{$m->{run_id}} ||= { run_id => $m->{run_id}, name => $m->{name}, workflow => $m->{workflow}, created => $m->{created},
-                                  state => defined($exit) ? ($exit == 0 ? 'finished' : 'failed') : 'running',
+                                  state => -e "$base.stopped" ? 'stopped' : defined($exit) ? ($exit == 0 ? 'finished' : 'failed') : 'running',
                                   archived => -e "$base.archived" ? 1 : 0 };
     };
     my $wd = _work_dir($c);
@@ -2308,7 +2445,7 @@ sub maps : Path('/ajax/polyploid/maps') Args(0) {
             parent1 => $_->{parent1} // ($i->{parents} || {})->{p1}, parent2 => $_->{parent2} // ($i->{parents} || {})->{p2},
             population => $_->{population} // $i->{family_name},
             n_markers => $_->{n_markers}, n_groups => $_->{n_groups},
-            ploidy => $i->{ploidy}, species => $i->{species}, protocol => $i->{protocol_name}, reference_genome => $i->{reference_genome},
+            ploidy => $i->{ploidy}, ploidy_label => $i->{ploidy_label}, species => $i->{species}, protocol => $i->{protocol_name}, reference_genome => $i->{reference_genome},
             n_progeny => scalar(@{ $i->{progeny} || [] }), kind => $_->{kind},
             citation => $i->{citation}, doi => $i->{doi}, source => $i->{source_label}, with_physical => $i->{with_physical},
             warning => $warning{ $i->{catalogue_id} // '' },
@@ -2629,7 +2766,7 @@ sub reference_run : Path('/ajax/polyploid/reference_run') Args(0) {
         if (!$e) { $c->stash->{rest} = { error => 'This reference map is not for a species of this database.' }; return; }
         if ($e->{source}->{type} eq 'mappoly' && !package_versions($c)->{mappoly}) { $c->stash->{rest} = { error => 'MAPpoly is not installed on this server.' }; return; }
         %ref = (%{ $e->{source} }, source => $e->{source}->{type}, catalogue_id => $e->{id},
-                map { $_ => $e->{$_} } qw(name ploidy population parents citation doi license markers));
+                map { $_ => $e->{$_} } qw(name ploidy ploidy_label population parents citation doi license markers));
         $ref{species} = $e->{species}->[0];
         $fname = $e->{name};
     } else {
@@ -2667,6 +2804,79 @@ sub reference_run : Path('/ajax/polyploid/reference_run') Args(0) {
                  created => strftime('%Y-%m-%d %H:%M:%S', localtime), params => \%params };
     my $err = _submit($c, $run_id, $cmd, $meta->{name}, $meta);
     if ($err) { $c->stash->{rest} = { error => $err }; return; }
+    $c->stash->{rest} = { run_id => $run_id, job_id => $meta->{job_id} };
+}
+
+# combines stored maps, and the markers of a protocol, by chromosome position
+# in a background job; its result is stored like any reference map
+sub combine_run : Path('/ajax/polyploid/combine_run') Args(0) {
+    my ($self, $c) = @_;
+    return if !_require_login($c);
+    if (!_can_upload_genotypes($c)) { $c->stash->{rest} = { error => 'Storing a combined map needs a submitter or curator account.' }; return; }
+    my $stop = sub { $c->stash->{rest} = { error => $_[0] }; return; };
+    my %seen;
+    my @ids = grep { /^\d+$/ && !$seen{$_}++ } split /,/, ($c->req->param('map_ids') // '');
+    my $protocol_id = $c->req->param('protocol_id') // '';
+    my $name = $c->req->param('name') // '';
+    $name =~ s/^\s+|\s+$//g;
+    return $stop->('Give the combined map a name (at most 200 characters).') if $name eq '' || length($name) > 200;
+    return $stop->('Choose at least one map.') if !@ids;
+    return $stop->('Choose at most 6 maps.') if @ids > 6;
+    return $stop->('Choose a second map, or the genotyping protocol with your markers.') if @ids < 2 && $protocol_id !~ /^\d+$/;
+    my $schema = _schema($c);
+    my $lm = CXGN::Polyploid::LinkageMap->new({ schema => $schema, archive_path => $c->config->{archive_path} });
+    my $poly = CXGN::Polyploid->new({ schema => $schema });
+    my @maps;
+    foreach my $id (@ids) {
+        my $m = $lm->get($id) or return $stop->("Map $id was not found.");
+        push @maps, $m;
+    }
+    my %species = map { lc($_) => $_ } grep { $_ } map { $_->{info}->{species} } @maps;
+    my $proto;
+    if ($protocol_id =~ /^\d+$/) {
+        ($proto) = grep { $_->{protocol_id} == $protocol_id } @{ $poly->protocols() };
+        return $stop->('The genotyping protocol was not found.') if !$proto;
+        $species{ lc $proto->{species} } = $proto->{species} if $proto->{species};
+    }
+    return $stop->('The maps and the genotypes are of different species: ' . join(', ', sort values %species) . '.') if keys %species > 1;
+    my ($ploidy) = grep { $_ } map { $_->{info}->{ploidy} } @maps;
+
+    my $dir = _work_dir($c);
+    my $run_id = _new_run_id();
+    my $base = "$dir/$run_id";
+    my $table = sub {
+        my ($file, $cols, $rows) = @_;
+        my $csv = Text::CSV->new({ binary => 1, eol => "\n" });
+        open(my $F, '>:encoding(UTF-8)', $file) or die "Cannot write $file\n";
+        $csv->print($F, $cols);
+        $csv->print($F, $_) for @$rows;
+        close($F);
+    };
+    my %combine = (maps => []);
+    foreach my $m (@maps) {
+        my $file = "$base.in_$m->{map_id}.csv";
+        my $rows = $lm->positioned_rows($m->{map_id}, sub { $poly->protocol_markers($_[0]) });
+        $table->($file, [qw(group marker cM chrom bp)], [ map { [ @$_{qw(group marker cM chrom bp)} ] } @$rows ]);
+        push @{ $combine{maps} }, { map_id => $m->{map_id} + 0, name => $m->{name}, file => $file };
+    }
+    if ($proto) {
+        $combine{genotypes} = "$base.in_genotypes.csv";
+        $combine{genotypes_name} = $proto->{name};
+        $table->($combine{genotypes}, [qw(marker chrom bp)], [ map { [ @$_{qw(name chrom pos)} ] } @{ $poly->protocol_markers($protocol_id) } ]);
+    }
+    my %ref = (source => 'combined', name => $name, species => (values %species)[0] // '', ploidy => $ploidy,
+               combined_map_ids => [ map { $_->{map_id} + 0 } @maps ],
+               combined_from => join('; ', (map { $_->{name} } @maps), $proto ? "markers of $proto->{name}" : ()),
+               $proto ? (protocol_id => $proto->{protocol_id} + 0, protocol_name => $proto->{name}, reference_genome => $proto->{reference_genome}) : ());
+    my %params = (workflow => 'refmap', ploidy => ($ploidy // 0) + 0, input_name => $name, reference => \%ref, combine => \%combine,
+                  inputs => { source => 'combined', species => $ref{species} });
+    write_file("$base.params.json", { binmode => ':raw' }, _json()->encode(\%params));
+    my $cmd = '( Rscript ' . _shell_quote($c->config->{basepath} . '/R/polyploid/combine_maps.R') . ' --params=' . _shell_quote("$base.params.json")
+        . ' --out=' . _shell_quote($base) . ' ) > ' . _shell_quote("$base.log") . ' 2>&1; echo $? > ' . _shell_quote("$base.exit");
+    my $meta = { run_id => $run_id, workflow => 'refmap', name => "Combined linkage map: $name", sp_person_id => _person_id($c),
+                 created => strftime('%Y-%m-%d %H:%M:%S', localtime), params => \%params };
+    my $err = _submit($c, $run_id, $cmd, $meta->{name}, $meta);
+    return $stop->($err) if $err;
     $c->stash->{rest} = { run_id => $run_id, job_id => $meta->{job_id} };
 }
 

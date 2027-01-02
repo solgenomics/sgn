@@ -9,7 +9,8 @@
 # url, format (csv, tsv, xlsx, zip), member (file inside a zip, regular
 # expression), sheet, skip, columns (header of each column when it is not
 # one of the recognised names), filter (column + values: the rows of one
-# map in a multi-map file), and the description (name, species, ploidy,
+# map in a multi-map file), missing (text used for 'no value'), layout ('group_blocks': every sheet is a homology
+# group with blocks 'group <name>', then marker and cM), and the description (name, species, ploidy,
 # population, citation, doi, license).
 #
 # Writes <out>.map.csv, <out>.results.json and a plot.
@@ -109,6 +110,18 @@ if (src == "mappoly") {
           data.frame(linkage_group = names(obj)[i] %||% as.character(i), marker = names(obj[[i]]), position_cM = as.numeric(obj[[i]]), stringsAsFactors = FALSE)))
       }
     })
+  } else if (identical(ref$layout, "group_blocks")) {
+    stage("read", "Reading the linkage groups of every sheet", {
+      do.call(rbind, lapply(readxl::excel_sheets(file), function(s) {
+        x <- suppressMessages(as.data.frame(readxl::read_excel(file, sheet = s, col_names = FALSE, col_types = "text")))
+        if (ncol(x) < 2) return(NULL)
+        head <- !is.na(x[[1]]) & tolower(trimws(x[[1]])) == "group"
+        block <- cumsum(head)
+        keep <- block > 0 & !head & !is.na(x[[1]])
+        if (!any(keep)) return(NULL)
+        data.frame(linkage_group = paste0(s, "-", trimws(x[[2]][head])[block[keep]]), marker = x[[1]][keep], position_cM = x[[2]][keep], stringsAsFactors = FALSE)
+      }))
+    })
   } else if (!is.null(ref$header) && !as.logical(ref$header)) {
     stage("read", "Reading the map table", {
       t <- utils::read.table(file, header = FALSE, sep = if (identical(ref$sep, "tab")) "\t" else "", stringsAsFactors = FALSE, quote = "", comment.char = "")
@@ -119,6 +132,8 @@ if (src == "mappoly") {
     stage("read", "Reading the map table", pp_read_map_file(file, sheet = ref$sheet, skip = ref$skip))
   }
 }
+# text that stands for 'no value' in the file, such as '-'
+if (!is.null(ref$missing)) tab[] <- lapply(tab, function(v) { v[trimws(as.character(v)) %in% ref$missing] <- NA; v })
 # rows of one map in a file with several (catalogue entries)
 if (!is.null(ref$filter) && !is.null(ref$filter$column)) {
   col <- match(pp_norm_header(ref$filter$column), pp_norm_header(names(tab)))

@@ -218,10 +218,17 @@ if (is.null(a$stored_map)) {
       s <- pp_make_seq(dat, mrk)
       tpt <- est_pairwise_rf(s, ncpus = ncpus, verbose = FALSE)
       mat <- rf_list_to_matrix(tpt, verbose = FALSE)
-      eg <- as.integer(params$map$expected_groups %||% NA)
-      group_mappoly(mat, expected.groups = if (is.na(eg)) NULL else eg, inter = FALSE, comp.mat = FALSE, verbose = FALSE)
+      pp_group_markers(mat$rec.mat, mat$lod.mat, params$map$expected_groups %||% NA, chrom[match(rownames(mat$rec.mat), mrk)])
     })
-    for (i in seq_len(g$expected.groups)) groups[[paste0("LG", i)]] <- names(which(g$groups.snp == i))
+    groups <- g$groups
+    pp_log(sprintf("%d linkage groups (%s): %s", length(groups), if (g$auto) "number chosen from the data" else paste(g$expected, "expected"),
+                   paste(sprintf("%s %d markers", names(groups), lengths(groups)), collapse = ", ")))
+    if (!g$auto && length(groups) != g$expected)
+      warn(sprintf("%d linkage groups were expected, but the markers form %d.", g$expected, length(groups)))
+    if (length(g$stray))
+      warn(sprintf("%d marker(s) are not linked to any group of 5 or more markers and were left out: %s", length(g$stray), paste(utils::head(g$stray, 5), collapse = ", ")))
+    for (x in names(g$mixed))
+      warn(sprintf("%s has markers of chromosomes %s: these may be joined by mistake. Try a larger number of expected groups, or group by chromosome.", x, paste(g$mixed[[x]], collapse = ", ")))
     params$map$order <- "mds"
   }
   groups <- groups[order(suppressWarnings(as.numeric(gsub("\\D", "", names(groups)))), names(groups))]
@@ -229,6 +236,7 @@ if (is.null(a$stored_map)) {
   if (!length(groups)) fail("No chromosome or linkage group has 5 or more markers.", "Check the chromosome names of the markers, or group by recombination.")
 
   # ---------------------------------------------------------------- maps
+  pp_event("groups", names = I(names(groups)), markers = I(unname(pmin(lengths(groups), as.integer(params$map$max_markers %||% 150)))))
   maps <- list()
   tables <- list()
   summ <- list()
@@ -252,7 +260,7 @@ if (is.null(a$stored_map)) {
   map_table <- do.call(rbind, tables)
   utils::write.csv(map_table, paste0(out, ".map.csv"), row.names = FALSE)
   results$map <- list(groups = unname(summ), markers = map_table, order = params$map$order %||% "genome",
-                      grouping = if (use_genome) "chromosome" else "recombination")
+                      grouping = if (identical(params$map$grouping, "reference")) "reference map" else if (use_genome) "chromosome" else "recombination")
   results$files$map <- basename(paste0(out, ".map.csv"))
 
   genoprob <- stage("genoprob", "Computing genotype probabilities",
@@ -278,6 +286,8 @@ if (is.null(a$stored_map)) {
   utils::write.csv(map_table, paste0(out, ".map.csv"), row.names = FALSE)
   results$files$map <- basename(paste0(out, ".map.csv"))
 }
+
+pp_event("maps", names = I(names(maps)), length_cM = I(unname(vapply(names(maps), function(g) max(map_table$cM[as.character(map_table$group) == g]), 1))))
 
 # figures drawn by MAPpoly
 plots <- list()
@@ -376,12 +386,12 @@ if (engine != "none" && length(traits) && !is.null(a$pheno) && file.exists(a$phe
       poly_search <- isTRUE(qp$polygenes_search)
       n_rounds <- if (as.numeric(qp$n_rounds %||% 0) > 0) as.numeric(qp$n_rounds) else Inf
       qd <- stage("qtlpoly_data", "QTLpoly: preparing genotype probabilities and phenotypes",
-                  qtlpoly::read_data(ploidy = ploidy, geno.prob = genoprob, pheno = pheno, step = 1, verbose = FALSE), fatal = FALSE)
+                  pp_name_traits(qtlpoly::read_data(ploidy = ploidy, geno.prob = genoprob, pheno = pheno, step = 1, verbose = FALSE), names(pheno)), fatal = FALSE)
       # thresholds: pointwise p-values, or genome-wide score thresholds from permutations
       score_null <- NULL
       if (!is.null(qd) && identical(qp$threshold, "permutation")) {
         score_null <- stage("qtlpoly_perm", sprintf("QTLpoly: %d permutations of the score statistic (genome-wide thresholds)", as.integer(qp$n_sim %||% 1000)),
-                            qtlpoly::permutations(data = qd, n.sim = as.integer(qp$n_sim %||% 1000), n.clusters = ncpus, verbose = FALSE), fatal = FALSE)
+                            qtlpoly::permutations(data = qd, n.sim = as.integer(qp$n_sim %||% 1000), n.clusters = ncpus, verbose = TRUE), fatal = FALSE)
         if (is.null(score_null)) warn("The permutations failed: pointwise p-value thresholds were used instead.")
       }
       sig_fwd <- as.numeric(qp$sig_fwd %||% 0.01)
@@ -395,24 +405,24 @@ if (engine != "none" && length(traits) && !is.null(a$pheno) && file.exists(a$phe
       mod <- NULL
       if (!is.null(qd) && identical(qp$strategy, "stepwise")) {
         m0 <- stage("qtlpoly_null", "QTLpoly: null model (no QTL)",
-                    qtlpoly::null_model(data = qd, n.clusters = ncpus, plot = NULL, verbose = FALSE), fatal = FALSE)
+                    qtlpoly::null_model(data = qd, n.clusters = ncpus, plot = NULL, verbose = TRUE), fatal = FALSE)
         m1 <- if (!is.null(m0)) stage("qtlpoly_forward", sprintf("QTLpoly: forward search (window %s cM, %s)", qp$w_size %||% 15,
                                                                  if (is.finite(n_rounds)) paste(n_rounds, "round(s)") else "until no new QTL"),
                                       qtlpoly::search_qtl(data = qd, model = m0, w.size = as.numeric(qp$w_size %||% 15), sig.fwd = sig_fwd,
                                                           score.null = score_null, polygenes = poly_search, n.rounds = n_rounds,
-                                                          n.clusters = ncpus, plot = NULL, verbose = FALSE), fatal = FALSE)
+                                                          n.clusters = ncpus, plot = NULL, verbose = TRUE), fatal = FALSE)
         m2 <- if (!is.null(m1) && isTRUE(qp$optimize)) stage("qtlpoly_optimize", "QTLpoly: QTL optimization (backward elimination and position update)",
                                                              qtlpoly::optimize_qtl(data = qd, model = m1, sig.bwd = sig_bwd, score.null = score_null,
-                                                                                   polygenes = poly_search, n.clusters = ncpus, plot = NULL, verbose = FALSE),
+                                                                                   polygenes = poly_search, n.clusters = ncpus, plot = NULL, verbose = TRUE),
                                                              fatal = FALSE) else m1
         mod <- if (!is.null(m2)) stage("qtlpoly_profile", "QTLpoly: profiling and support intervals",
                                        qtlpoly::profile_qtl(data = qd, model = m2, d.sint = as.numeric(qp$d_sint %||% 1.5), polygenes = poly_search,
-                                                            n.clusters = ncpus, plot = NULL, verbose = FALSE), fatal = FALSE)
+                                                            n.clusters = ncpus, plot = NULL, verbose = TRUE), fatal = FALSE)
       } else if (!is.null(qd)) {
         mod <- stage("qtlpoly_remim", "QTLpoly: random-effect multiple-QTL search (REMIM: forward, backward and profiling)",
                      qtlpoly::remim(data = qd, w.size = as.numeric(qp$w_size %||% 15), sig.fwd = sig_fwd, sig.bwd = sig_bwd,
                                     score.null = score_null, d.sint = as.numeric(qp$d_sint %||% 1.5), polygenes = poly_search,
-                                    n.rounds = n_rounds, n.clusters = ncpus, plot = NULL, verbose = FALSE), fatal = FALSE)
+                                    n.rounds = n_rounds, n.clusters = ncpus, plot = NULL, verbose = TRUE), fatal = FALSE)
       }
       fit <- if (!is.null(mod)) stage("qtlpoly_fit", "QTLpoly: fitting the final model (variance components, h2)",
                                       qtlpoly::fit_model(data = qd, model = mod, probs = qp$probs %||% "joint", polygenes = qp$polygenes %||% "none", verbose = FALSE),
@@ -425,7 +435,8 @@ if (engine != "none" && length(traits) && !is.null(a$pheno) && file.exists(a$phe
       if (!is.null(mod)) {
         qtl <- stage("qtl_tables", "Summarising the QTL", {
           tb <- pp_qtlpoly_tables(list(data = qd, model = mod, fit = fit, effects = eff))
-          if (!is.null(eff)) tb$effects <- lapply(eff$results, function(x) lapply(x$effects, as.data.frame))
+          tb$thresholds <- pp_qtlpoly_thresholds(usable, if (identical(qp$strategy, "stepwise") && !isTRUE(qp$optimize)) sig_fwd else sig_bwd, score_null)
+          if (!is.null(eff)) tb$allele_effects <- pp_allele_effects(eff, ploidy)
           tb
         }, fatal = FALSE)
         if (!is.null(qtl) && is.null(qtl$qtls)) warn("QTLpoly found no QTL above the significance threshold for the selected trait(s).")
@@ -437,8 +448,14 @@ if (engine != "none" && length(traits) && !is.null(a$pheno) && file.exists(a$phe
         if (!is.null(eff)) for (i in seq_along(eff$results)) {
           t <- names(eff$results)[i] %||% usable[i]
           if (is.null(eff$results[[i]]$effects) || !length(eff$results[[i]]$effects)) next
-          addplot(pp_png(out, paste0("qtlpoly_effects_", i), sprintf("%s: additive allele effects of the parental homologs (QTLpoly)", t), "QTL effects",
-                         plot(eff, p = i), height = 700))
+          # QTLpoly draws a page per QTL and a PNG keeps the last one: with the
+          # first q QTL, the page kept is QTL q
+          for (q in seq_along(eff$results[[i]]$effects)) {
+            upto <- eff
+            upto$results[[i]]$effects <- eff$results[[i]]$effects[seq_len(q)]
+            addplot(pp_png(out, paste0("qtlpoly_effects_", i, "_", q), sprintf("%s, QTL %d: allele effects of the parental homologs (QTLpoly)", t, q), "QTL effects",
+                           plot(upto, pheno.col = i, p1 = p1, p2 = p2), height = 700))
+          }
         }
       }
     }

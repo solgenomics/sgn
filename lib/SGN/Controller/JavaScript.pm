@@ -82,7 +82,9 @@ sub default :Path('build') {
         }
         $c->res->headers->last_modified( $modtime );
         $c->res->headers->content_type( "application/javascript" );
-        $c->res->body(join("",read_file($full_file)));
+        # decoded here because Catalyst encodes the body as UTF-8: raw bytes
+        # would be encoded twice and every accent or symbol would be broken
+        $c->res->body(scalar read_file($full_file, binmode => ':encoding(UTF-8)'));
         $c->res->headers->remove_header('content-length');
     }
 }

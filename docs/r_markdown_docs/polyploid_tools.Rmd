@@ -1,0 +1,329 @@
+# Tools for Polyploids {#polyploid-tools}
+
+Many crops, such as potato, sweetpotato and blueberry, carry more than two copies of each chromosome. The Tools for Polyploids keep the **allele dosage** of every genotype (0 to the ploidy), instead of reducing it to the diploid codes 0, 1 and 2. They cover the whole path from choosing parents to selecting with markers, using the genotypes, pedigrees, crosses and phenotypes already stored in Breedbase.
+
+To open them, go to "Analyze" and click "Tools for Polyploids". You need to be logged in.
+
+```{r echo=FALSE, out.width='95%', fig.align='center'}
+knitr::include_graphics('assets/images/polyploid_workflows.png')
+```
+
+## Which Tool Do I Need?
+
+| I want to... | Workflow |
+|:------------------------------------------------|:---------------------------|
+| Choose two parents for a mapping family | Plan a mapping cross |
+| Get diploid plants from tetraploid potato clones | Induce dihaploids |
+| Check the dihaploids I obtained | Select dihaploids |
+| Select accessions with a few known markers | Marker-assisted selection |
+| Find QTL in a family of two parents | Linkage map & QTL |
+| Find marker-trait associations in a panel | GWAS |
+| Turn read counts or array intensities into dosages | Call dosages |
+| Measure tuber shape and skin from photos | Tuber images |
+| Store a published linkage map | Reference linkage map |
+
+The planner of crosses and the two dihaploid workflows use the biology of potato (EBN, S alleles, haploid inducers). The others work for other species with the ploidy levels listed in each section, when their chromosomes behave as the methods assume:
+
+| Species | Linkage map and QTL | GWAS |
+|:----------------------|:--------------------------------------------------|:------------------------------|
+| Potato, tetraploid blueberry | Ploidy 4 | Ploidy 4 |
+| Sweetpotato | Ploidy 6. Slower than a tetraploid | Ploidy 6 |
+| Strawberry | Octoploid, but its chromosomes pair mostly as in a diploid. Use subgenome-specific markers with diploid calls and ploidy 2 | Ploidy 2 with the same markers |
+| Sugarcane | Aneuploid: the number of copies differs between chromosomes, and the tools need one even ploidy. Not reliable | An approximation |
+
+The check before the run warns about strawberry maps above ploidy 2 and about sugarcane.
+
+## Before You Start {#polyploid-before}
+
+**Genotypes.** The genotyping protocol must hold polyploid calls, with every allele in the GT field of the VCF. For a tetraploid, `0/0/1/1` is dosage 2. Diploid-style calls (`0/1`) of a polyploid are refused before the job starts. Missing calls stay missing; they are never read as 0. If you only have read counts, see [Call Dosages](#polyploid-dosages).
+
+**Parents.** For a linkage map, both parents must be genotyped in the *same protocol* as their progeny.
+
+**Phenotypes.** Traits come from a dataset, created with the Search Wizard. Traits predicted from NIRS, drone imagery or image analysis can be used like field traits, and are marked in the trait list.
+
+**Accession properties.** Record the ploidy of your accessions (`ploidy_level`). The potato planners also use, when present, the endosperm balance number (`endosperm_balance_number`) and the S alleles (`s_locus_genotype`, for example `S1S2`).
+
+**Quality of the trials.** Tick "Use validated trials" to leave out the values marked as outliers in Quality Control. Your database may have it ticked by default. A warning lists the traits and trials that were not validated.
+
+## Running an Analysis
+
+Every workflow has the same five steps:
+
+1. **Workflow**: choose what you want to do.
+2. **Data**: choose the family, list, dataset or genotyping protocol.
+3. **Settings**: the default values are a good start.
+4. **Check & run**: Breedbase checks the data first. *Errors* must be corrected; *warnings* do not stop the run, but read them.
+5. **Results**: follow the progress and see the results.
+
+The panel "Your analysis", on the right, always shows what you have chosen.
+
+### Following a Run
+
+```{r echo=FALSE, out.width='95%', fig.align='center'}
+knitr::include_graphics('assets/images/polyploid_running.png')
+```
+
+The analysis runs on the server. You can close the page and come back later with the "My runs" button, or wait for the email if you left that option ticked. For a linkage and QTL run, the page shows each step with its time, the linkage group being mapped, and the QTL found so far.
+
+- **Stop run** ends the analysis after you confirm. The work done so far is lost.
+- **Log** shows the messages of the R packages.
+- If a run fails, the page says at which step, why, and what to change.
+
+### My Runs
+
+"My runs" lists all your analyses. Each one keeps its inputs, filters, settings, package versions and results, so that you can report exactly how a result was obtained. Only you can see your runs.
+
+## Plan a Mapping Cross {#polyploid-crossplan}
+
+This workflow answers three questions about potato parents, at 2x or 4x: which can be crossed, which cross is the most informative for QTL mapping, and how many progeny you need.
+
+1. In "Data", choose a list of 2 to 60 accessions, or a dataset. Choose the ploidy and, optionally, a genotyping protocol. Without genotypes, crosses are ordered by the crossing records only.
+2. In "Settings", give the number of progeny wanted and the percentage of seeds that become a plant in the trial. You can also list markers that should segregate, for example the peaks of an earlier QTL run.
+
+The results show:
+
+- **Crosses for a mapping family**: every pair in its better direction, ordered by whether the cross can be made, then by your markers that segregate, then by how much of the genome segregates in both parents.
+- **Which parents cross**: a table of females by males.
+- **Incompatibility groups** (2x): parents that probably carry the same S genotype. Cross between groups, not inside one.
+- **How many progeny**: the family size for 80% power, by the size of the QTL.
+
+| Status | Meaning |
+|:-----------------------------|:---------------------------------------------------|
+| Set seed before | These parents produced seed, in this direction |
+| Expected to work | Not tested in this direction, but both parents are fertile in other crosses |
+| Unknown | The records do not show yet that both parents are fertile |
+| Too few pollinations | No seed so far, but too few flowers were pollinated to be sure |
+| Same group: expected to fail | They probably share the same S genotype |
+| Incompatible (S) | The S alleles reject the pollen, or both parents are fertile elsewhere and the cross failed |
+| Fertility problem | One parent never gave seed with fertile partners |
+| Failed | Enough flowers were pollinated, without seed. The table gives the likely reason |
+| Different EBN | The endosperm is not expected to develop |
+| Different ploidy | The parents have different ploidy levels |
+
+A cross without any result recorded (fruits, seeds or progeny) is ignored. It is never counted as a failure, so record your failed crosses too.
+
+## Induce Dihaploids {#polyploid-dihaploid}
+
+A dihaploid is a diploid plant obtained from a tetraploid potato clone pollinated with a haploid inducer. This workflow plans that work.
+
+1. In "Data", choose a list of 4x clones (up to 60) and type the inducer or inducers. A genotyping protocol with 4x calls is optional.
+2. In "Settings", give the number of good dihaploids wanted per clone, and the percentage that will be good enough as parents. With genotypes, you can list alleles that the dihaploids must carry.
+
+The results give, for each clone, the number of dihaploids to produce and of flowers to pollinate, whether the cross is expected to work (EBN), and the S genotypes expected in the dihaploids.
+
+The number of flowers needs a success rate. It comes from your own induction crosses, when they have flowers and progeny with a recorded ploidy. Otherwise, type your own estimate. No published value is filled in, because the rate changes a lot with the clone, the inducer and the season.
+
+## Select Dihaploids
+
+After the plants are genotyped, this workflow checks each putative dihaploid.
+
+1. In "Data", choose the list of dihaploids and the protocol with their 2x calls. Add the protocol with the 4x calls of the clones: without it, inducer DNA cannot be tested.
+2. In "Settings", list the markers linked to *Sli* (self-compatibility) and any other wanted alleles.
+
+| Origin | Meaning |
+|:-------------------------|:-------------------------------------------------------|
+| No foreign DNA found | Agrees with a dihaploid of the clone |
+| Some inducer DNA | A few inducer alleles, or part of a chromosome |
+| Alleles not of the clone | Foreign alleles, but the inducer could not be confirmed |
+| Hybrid with the inducer | Not a dihaploid |
+| Not from this cross | Check the label or the pedigree |
+| Not tested | The clone has no 4x genotypes |
+
+Plants with nothing against them are ticked, and you can change the selection. "Save list and plan 2x crosses" stores them as an accession list and opens the cross planner. A marker only predicts *Sli*: confirm self-compatibility by selfing.
+
+## Marker-Assisted Selection {#polyploid-mas}
+
+Use this workflow to select accessions with a few markers of known genes, at 2x, 4x, 6x or 8x.
+
+1. In "Data", choose a list of accessions, the ploidy and the genotyping protocol. To test whether the markers follow the trait in your own material, also choose a dataset and its traits.
+2. In "Settings", type the markers (up to 50) or choose them from the [trait marker catalogue](#polyploid-markers). The ALT allele is wanted, unless you write `marker=REF`.
+3. For each marker, set the number of copies and the rule. **Required**: an accession with fewer copies, or without a call, is not selected. **Preferred**: it only moves the accession up in the ranking.
+
+You can save the markers, copies and rules as a set, make it your default, or share it with everyone.
+
+One copy is enough for a dominant gene. In a tetraploid clone, more copies pass the allele to more of the gametes:
+
+| Copies in the 4x parent | Gametes that receive the allele |
+|:------------------------|:--------------------------------|
+| 1 | 1 in 2 |
+| 2 | 5 in 6 |
+| 3 or 4 | all |
+
+The results list the accessions with the copies of each wanted allele. Save the ticked ones as a list. If you chose traits, a table shows the effect of each copy on the trait. For a disease score where low means resistant, a useful marker has a *negative* effect. One dataset is evidence, not proof.
+
+### Trait Marker Catalogue {#polyploid-markers}
+
+The "Trait markers" button opens a catalogue of markers with their gene, trait, allele to select, assay, position and publication. All users can search it. Breeders and curators can add markers, one by one or with the Excel template ("Load from a template"). The template needs the marker name, the species and the trait; a second sheet explains each column. The file is checked first, and nothing is stored until you load it.
+
+If a marker has another name in your genotyping protocol, use "link by hand". Check the strand: a C/T marker can be written G/A in another protocol.
+
+A marker published in other germplasm can fail in yours. Test it before you discard plants.
+
+## Linkage Map and QTL {#polyploid-qtl}
+
+This workflow builds a phased linkage map of a family of two parents with MAPpoly, and then finds QTL with QTLpoly or polyqtlR. It works for even ploidy levels.
+
+### Data
+
+1. **Dataset**: tick the dataset with the trials of the family. Leave it empty to build only the map.
+2. **Linkage map**: build a new map, or use a map stored in Breedbase. A stored map saves time, because only the QTL are computed.
+3. **Mapping population and parents**: search the cross or family name, or choose two parents and use the other accessions of the dataset as progeny. At least 30 progeny with genotypes are needed; 100 or more is better, and more progeny find smaller QTL.
+4. **Check the mapping population** (optional): leaves out progeny that do not descend from the two parents, by pedigree and by genotype.
+5. **Genotyping protocol and ploidy**: use dosage calls, or read counts that are called in the same run with updog.
+6. **Traits**: choose one or more.
+
+### Settings of the Map
+
+```{r echo=FALSE, out.width='95%', fig.align='center'}
+knitr::include_graphics('assets/images/polyploid_map_settings.png')
+```
+
+| Group and order markers by | When to use it |
+|:------------------------------|:--------------------------------------------------|
+| Reference genome | Your markers have chromosome and position. Fast, and the best first choice |
+| Recombination | There is no reference genome. Slower, and the order is less certain |
+| Reference linkage map | A published map has your markers, by name or by position on the same assembly |
+
+- **Expected groups** (only for recombination): leave it on "auto", or type the number of chromosomes of one set, for example 12 in potato.
+- **Reference map**: the list shows how many of your markers are on each map. At least 20 are needed.
+- **Markers per chromosome**: more markers give more detail and take longer.
+
+After a map built from recombination, look at the "Linkage map" tab. If many markers of a group were not mapped, or if a group mixes chromosomes, do not use that map for QTL.
+
+### Settings of the QTL Search
+
+| Engine | Description |
+|:--------------------|:------------------------------------------------------------|
+| QTLpoly (recommended) | Searches several QTL together. Gives the heritability of each QTL and the effect of each parental homolog. The slowest |
+| polyqtlR | Interval mapping with a permutation threshold. Ploidy 2, 4 and 6 |
+| Map only | Builds the map; look for QTL later |
+
+For QTLpoly, keep "REMIM: automatic" unless you need to control each stage. The default p-values are 0.01 to add a QTL and 0.0001 to keep it. "Genome-wide (permutations)" obtains the thresholds from simulations and takes longer.
+
+### Results
+
+The figures below are an example with simulated data.
+
+```{r echo=FALSE, out.width='95%', fig.align='center'}
+knitr::include_graphics('assets/images/polyploid_qtl_results.png')
+```
+
+**Genome scan.** The higher the line, the stronger the evidence that a gene for the trait is there. QTL are marked at their peaks. The shaded area is the support interval, where the gene is most likely to be. The dashed line is the threshold.
+
+**Parental homologs.** Click a QTL to see the chromosome copies of both parents. In a tetraploid, homologs a to d belong to the first parent and e to h to the second. Blue homologs raise the trait and red ones lower it. Below, the page lists which homologs to inherit to raise or to lower the trait.
+
+```{r echo=FALSE, out.width='95%', fig.align='center'}
+knitr::include_graphics('assets/images/polyploid_linkage_map.png')
+```
+
+The other tabs are:
+
+- **Linkage map**: the groups with their markers and QTL, and how many markers were kept at each step. "Save map" stores the map in Breedbase for later QTL runs (submitters and curators).
+- **Heritability & genes**: the heritability of each trait, the part explained by the QTL, and the candidate regions. "Genes" lists the annotated genes of a region and "Markers" lists the markers of the protocol there.
+- **Family check**: the progeny that were left out, if you asked for the check.
+- **R figures**: the original figures of the R packages.
+- **Run details**: settings, versions, warnings and the time of each step.
+
+"No QTL passed the threshold" does not mean that the trait has no genetic control. It may depend on many genes of small effect, or the family may be too small to detect them.
+
+## GWAS {#polyploid-gwas}
+
+GWAS looks for associations in a panel of accessions, with GWASpoly.
+
+1. In "Data", choose the dataset (its accessions are the panel), the genotyping protocol, the ploidy and the traits. At least 30 accessions with genotypes are needed, and 100 or more is better. The markers must have chromosome and position.
+2. In "Settings", choose the gene action models. "Additive" and "simplex dominant" are the defaults.
+3. Choose how to correct for population structure: the kinship of GWASpoly or of AGHmatrix, optionally leaving one chromosome out (LOCO), and principal components.
+4. Choose the threshold: M.eff, Bonferroni, FDR or permutation.
+
+The results have the significant markers with their effects, the figures, the genetic architecture of each trait and the candidate regions with their genes. All tables can be downloaded.
+
+For associations with diploid coding, see the GWAS tool of the Search Wizard in the chapter on data analysis tools.
+
+## Call Dosages {#polyploid-dosages}
+
+Dosage calling decides how many copies of the ALT allele each sample carries.
+
+| Engine | Data | Ploidy and population |
+|:------------|:------------------------------------------|:-------------------------------|
+| updog | Read counts in a genotyping protocol: AD, or RA and AO, in the VCF | Any population |
+| fitPoly | SNP-array table with MarkerName, SampleName, X and Y (or ratio) | Any population |
+| ClusterCall | Theta table of a SNP array (markers by samples) | Tetraploid family with both parents |
+
+New read counts are first loaded with the Upload Genotypes tool, and then called from that protocol. In this way the raw counts stay in Breedbase.
+
+For updog, choose the population model that fits your samples: "norm" works for any population, and F1 needs both parents. Calls below the minimum posterior probability (0.95 by default) become missing.
+
+Array files have no marker positions. Choose a protocol with the same marker names to take them from it. Otherwise all markers go to chromosome 0, and cannot be grouped by the reference genome.
+
+The results give a VCF, a dosage matrix and the call rate. "Load these genotypes" stores the calls in a genotyping protocol, ready for the other workflows. It needs a submitter or curator account, and the sample names must be accessions of the database.
+
+## Tuber Images {#polyploid-tubar}
+
+This workflow measures tubers with TubAR, in the photos already linked to your plots or plants. The photos must be JPEG files, taken on a light box.
+
+1. In "Data", choose a plot list or a dataset and, optionally, an image tag. Untick the photos that you do not want.
+2. If a plot has several photos, choose "Pool the tubers" (recommended) or "Average the photos".
+3. In "Settings", give the corner of the colour card, if there is one in the photos.
+4. To store the values, choose the Breedbase trait of each measurement. You can save them automatically at the end of the run, or later from the results. Saving needs a submitter or curator account, and only a curator can replace stored values.
+
+The traits include length, width, roundness, compactness, area, redness, lightness and skinning. Sizes are in pixels: compare them only between photos taken with the same camera height and zoom.
+
+## Reference Linkage Map {#polyploid-refmap}
+
+Store a published map to give new maps its linkage groups and marker order. The tool suggests published maps for the species of the database: potato, sweetpotato, blueberry, strawberry, sugarcane, alfalfa, peanut, apple and cassava. The sugarcane map is for viewing and comparison only.
+
+1. Choose a map suggested for your database, or upload your own file (CSV, tab-separated, Excel, or a zip with one of them). The page has a template.
+2. The columns `marker`, `linkage_group` and `position_cM` are required. Add `chromosome` and `position_bp` if you can, so that markers with other names can be placed by position.
+3. Give the name, species, ploidy, population and citation of the map.
+4. Review the result, and click "Store the map". Nothing is stored before that. It needs a submitter or curator account.
+
+The map then appears in the map viewer, and in "Group and order by a reference linkage map".
+
+### Combine Maps by Chromosome Position {#polyploid-combine}
+
+Use "Combine by chromosome position" to join stored maps, to add the markers of your VCF to a map, or both. The genome is the bridge: each map shows how cM rise with base pairs along a chromosome, and the average of the maps gives a cM position to every marker.
+
+1. In "Reference linkage map", choose "Combine by chromosome position".
+2. Tick 1 to 6 maps: published maps, or MAPpoly maps that you saved.
+3. Choose the genotyping protocol with your markers. It is optional when you combine two or more maps.
+4. Give the combined map a name, and run it.
+5. Review the result, and click "Store the map".
+
+The maps and the VCF must use the **same genome assembly**. If a map is on another assembly, or has no chromosome positions, only the markers with the same names as your VCF connect it to the genome. At least 5 are needed in each linkage group.
+
+| Result | Meaning |
+|:------------------------------|:--------------------------------------------------|
+| Markers of the maps | Markers that are on at least one of the maps |
+| Added between them | Markers of your VCF that got their cM from their base pairs |
+| Added beyond the maps | Outside the first or last mapped marker of a chromosome: the cM are a guess |
+| Conflicts | The place on a map differs from the genome by more than 5 cM, or is on another chromosome. The genome position is used |
+| Order agrees with the genome | Below 80%, check that the assembly is the same |
+
+To use it in an analysis, open "Linkage map and QTL" and group the markers by the combined map. The phases, the final distances and the QTL are still computed from the genotypes of each family. Combining maps does not analyse two families together: run each family, and compare their QTL by chromosome position.
+
+## Common Messages {#polyploid-problems}
+
+| Message | What to do |
+|:-----------------------------------------|:-------------------------------------------------|
+| No genotypes in this protocol for the parent(s) | Choose a protocol that has both parents and the progeny |
+| Only N of the markers are on the reference map | Choose the map that fits your markers, or group by the reference genome |
+| The calls have 2 alleles per genotype | The protocol has diploid-style calls. Load polyploid calls, or call the dosages from the reads |
+| Only N progeny have genotypes | Genotype more progeny. At least 30 are needed |
+| The reference map is for another species | A warning. It is safe if your markers are on that map |
+| Not validated in Quality Control | A warning. Check the trials in Quality Control before you rely on the results |
+| Markers could not be split into linkage groups | Type the number of expected groups, or group by the reference genome |
+
+If a package is missing on your server, its option is not available. The "Engines" button lists the installed R packages and their versions.
+
+## References
+
+Please cite the packages that you used:
+
+- MAPpoly: Mollinari and Garcia (2019).
+- QTLpoly: Pereira et al. (2020).
+- polyqtlR: Bourke et al. (2021).
+- updog: Gerard et al. (2018).
+- fitPoly: Zych et al. (2019).
+- ClusterCall: Schmitz Carley et al. (2017).
+- TubAR: Miller et al. (2023).
+- GWASpoly and AGHmatrix: see the documentation of each package.

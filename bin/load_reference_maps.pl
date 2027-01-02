@@ -74,7 +74,7 @@ my $failed = 0;
 foreach my $e (@load) {
     if ($stored{ $e->{id} }) { print "already stored: $e->{name}\n"; next; }
     my %ref = (%{ $e->{source} }, source => $e->{source}->{type}, catalogue_id => $e->{id}, species => $e->{species}->[0],
-               map { $_ => $e->{$_} } qw(name ploidy population parents citation doi license markers));
+               map { $_ => $e->{$_} } qw(name ploidy ploidy_label population parents citation doi license markers));
     my $base = "$tmp/$e->{id}";
     write_file("$base.params.json", { binmode => ':raw' }, encode_json({ workflow => 'refmap', ploidy => $e->{ploidy}, reference => \%ref }));
     my $ok = eval {

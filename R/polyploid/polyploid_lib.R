@@ -17,6 +17,12 @@ if (!interactive() && grDevices::dev.cur() == 1) grDevices::pdf(NULL)
 
 PP_VERSION <- "1.0"
 
+# The parallel workers (parallel::makeCluster) inherit these: one BLAS thread
+# each. OpenBLAS otherwise starts one thread per core in every worker, and the
+# QTLpoly search runs many times slower because they fight for the cores.
+for (v in c("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"))
+  if (!nzchar(Sys.getenv(v))) do.call(Sys.setenv, stats::setNames(list("1"), v))
+
 pp_log <- function(...) {
   cat("[polyploid]", ..., "\n", file = stderr())
 }
@@ -25,12 +31,30 @@ pp_warn <- function(...) {
   cat("WARNING:", ..., "\n", file = stderr())
 }
 
-# command line --key=value arguments as a named list
+# progress of a run for the page: one JSON object per line in
+# <out>.progress.jsonl (t = epoch seconds; event = start, end, groups, maps).
+# Never stops an analysis.
+pp_event <- function(event, ...) {
+  f <- getOption("pp.progress")
+  if (is.null(f)) return(invisible(NULL))
+  tryCatch(suppressWarnings(cat(as.character(jsonlite::toJSON(c(list(t = round(as.numeric(Sys.time()), 1), event = event), list(...)),
+                                                              auto_unbox = TRUE, null = "null", na = "null")), "\n", sep = "", file = f, append = TRUE)),
+           error = function(e) NULL)
+  invisible(NULL)
+}
+
+# command line --key=value arguments as a named list; --out also starts the
+# progress file of the run
 pp_args <- function(args = commandArgs(trailingOnly = TRUE)) {
   out <- list()
   for (a in args) {
     m <- regmatches(a, regexec("^--([^=]+)=(.*)$", a))[[1]]
     if (length(m) == 3) out[[m[2]]] <- m[3]
+  }
+  if (!is.null(out$out)) {
+    f <- paste0(out$out, ".progress.jsonl")
+    if (file.exists(f)) unlink(f)
+    options(pp.progress = f)
   }
   out
 }
@@ -155,6 +179,11 @@ pp_mappoly_data <- function(geno, p1, p2, offspring, ploidy, tmpdir = tempdir())
   dat <- utils::capture.output(res <- mappoly::read_geno_csv(f, ploidy = ploidy, filter.non.conforming = TRUE,
                                                               elim.redundant = TRUE, verbose = FALSE), type = "output")
   unlink(f)
+  # read_geno_csv reads the header with check.names = TRUE (A-001 becomes A.001):
+  # put the accession names back, or no phenotype matches
+  back <- setNames(names(df), make.names(names(df), unique = TRUE))
+  res$ind.names <- unname(back[res$ind.names])
+  colnames(res$geno.dose) <- unname(back[colnames(res$geno.dose)])
   list(data = res, n_no_parent = n_no_parent, n_input = nrow(dose))
 }
 
@@ -211,6 +240,67 @@ pp_distorted_chromosomes <- function(markers, chrom, kept) {
 pp_make_seq <- function(dat, mrk) {
   assign("pp_mappoly_dat", dat, envir = .GlobalEnv)
   eval(bquote(mappoly::make_seq_mappoly(pp_mappoly_dat, .(mrk))), envir = .GlobalEnv)
+}
+
+# linkage groups from the pairwise recombination fractions and LOD scores of the
+# markers (matrices named by marker). Groups of fewer than min_size markers are
+# stray markers, left out.
+# With 'expected' groups: average linkage of the recombination fractions, as
+# mappoly::group_mappoly, but stray markers are not counted: a marker that links
+# to nothing would otherwise take the place of a chromosome and two real
+# chromosomes would be joined.
+# Without it: markers linked by a chain of pairs above a LOD cutoff form a group;
+# the number of groups that holds over the widest range of cutoffs (3 to 20) is
+# taken, at its lowest cutoff. Chromosome arms or chance links do not last.
+# chrom (optional, one per marker) only names the groups in chromosome order.
+pp_group_markers <- function(rec, lod, expected = NA, chrom = NULL, min_size = 5) {
+  mrk <- rownames(rec)
+  n <- length(mrk)
+  if (n < 2 * min_size) stop(sprintf("only %d markers are left to group", n))
+  real <- function(cl) names(which(table(cl) >= min_size))
+  expected <- suppressWarnings(as.integer(expected))
+  auto <- !length(expected) || is.na(expected) || expected < 1
+  if (auto) {
+    lod[is.na(lod)] <- 0
+    diag(lod) <- 0
+    top <- max(lod)
+    tree <- stats::hclust(stats::as.dist(top - lod), method = "single")
+    cuts <- seq(3, 20, by = 0.5)
+    cuts <- cuts[cuts < top]
+    cls <- lapply(cuts, function(x) stats::cutree(tree, h = top - x))
+    # cutoffs that leave out more than a tenth of the markers say little
+    count <- vapply(cls, function(x) if (sum(table(x)[real(x)]) >= 0.9 * n) length(real(x)) else 0L, 1L)
+    runs <- rle(count)
+    first <- cumsum(c(1, runs$lengths))[seq_along(runs$lengths)]
+    span <- ifelse(runs$values > 0, runs$lengths, 0)
+    if (!length(cuts) || max(span) == 0) stop("no linkage group has a clear limit in these data")
+    cl <- cls[[first[which.max(span)]]]
+  } else {
+    rec[is.na(rec)] <- 0.5
+    diag(rec) <- 0
+    tree <- stats::hclust(stats::as.dist(rec), method = "average")
+    cl <- NULL
+    for (k in expected:min(expected + 50, n)) {
+      x <- stats::cutree(tree, k)
+      if (length(real(x)) == expected) { cl <- x; break }
+    }
+    if (is.null(cl)) cl <- stats::cutree(tree, min(expected, n))
+  }
+  groups <- lapply(real(cl), function(g) mrk[cl == as.integer(g)])
+  if (!length(groups)) stop(sprintf("no linkage group has %d or more markers", min_size))
+  mixed <- list()
+  if (!is.null(chrom)) {
+    chrom <- as.character(chrom)
+    count <- lapply(groups, function(g) sort(table(chrom[match(g, mrk)], exclude = c(NA, "")), decreasing = TRUE))
+    main <- vapply(count, function(x) if (length(x)) names(x)[1] else NA_character_, "")
+    o <- order(suppressWarnings(as.numeric(gsub("\\D", "", main))), main, -lengths(groups))
+    groups <- groups[o]
+    mixed <- lapply(count[o], function(x) names(x)[x >= 0.1 * sum(x)])
+  } else groups <- groups[order(-lengths(groups))]
+  names(groups) <- paste0("LG", seq_along(groups))
+  if (length(mixed)) names(mixed) <- names(groups)
+  list(groups = groups, stray = setdiff(mrk, unlist(groups)), auto = auto,
+       expected = if (auto) NA else expected, mixed = mixed[lengths(mixed) > 1])
 }
 
 # the same map read from its other end
@@ -294,11 +384,18 @@ pp_map_table <- function(map, group, ploidy) {
 # QTL mapping
 # ---------------------------------------------------------------------------
 
+# read_data() loses the trait name when there is only one trait, and every
+# result of QTLpoly is stored under that name: put it back
+pp_name_traits <- function(data, traits) {
+  if (is.null(colnames(data$pheno))) colnames(data$pheno) <- traits
+  data
+}
+
 # QTLpoly random-effect multiple-QTL model (REMIM). genoprob = list of
 # calc_genoprob_error() results; pheno = data.frame with rownames = progeny
 pp_qtlpoly <- function(genoprob, pheno, ploidy, w_size = 15, sig_fwd = 0.01, sig_bwd = 1e-4,
                        d_sint = 1.5, ncpus = 1) {
-  data <- qtlpoly::read_data(ploidy = ploidy, geno.prob = genoprob, pheno = pheno, step = 1, verbose = FALSE)
+  data <- pp_name_traits(qtlpoly::read_data(ploidy = ploidy, geno.prob = genoprob, pheno = pheno, step = 1, verbose = FALSE), names(pheno))
   mod <- qtlpoly::remim(data = data, w.size = w_size, sig.fwd = sig_fwd, sig.bwd = sig_bwd,
                         d.sint = d_sint, n.clusters = ncpus, plot = NULL, verbose = FALSE)
   fit <- tryCatch(qtlpoly::fit_model(data = data, model = mod, probs = "joint", polygenes = "none", verbose = FALSE),
@@ -328,13 +425,46 @@ pp_qtlpoly_tables <- function(res) {
       }
       qtls[[t]] <- q
     }
-    if (!is.null(r$pvalue)) {
-      prof[[t]] <- data.frame(trait = t, LG = lg[seq_along(r$pvalue)], cM = pos[seq_along(r$pvalue)],
-                              LOP = -log10(pmax(as.numeric(r$pvalue), 1e-300)))
+    p <- as.numeric(r[["pval"]])
+    if (length(p)) {
+      # positions QTLpoly did not test keep a statistic and a p-value of 0
+      p[p == 0 & as.numeric(r[["stat"]]) == 0] <- NA
+      ok <- !is.na(p)
+      prof[[t]] <- data.frame(trait = t, LG = lg[seq_along(p)], cM = pos[seq_along(p)], LOP = -log10(pmax(p, 1e-300)))[ok, , drop = FALSE]
     }
   }
   list(qtls = if (length(qtls)) do.call(rbind, lapply(qtls, function(x) x[, unique(c("trait", names(x)))])) else NULL,
        profile = if (length(prof)) do.call(rbind, prof) else NULL)
+}
+
+# the p-value a QTL of QTLpoly has to reach to stay in the model, per trait,
+# as -log10(p): the pointwise level, or the same quantile of the smallest
+# p-values of the permutations that remim() and optimize_qtl() use
+pp_qtlpoly_thresholds <- function(traits, sig, score_null = NULL) {
+  p <- sig
+  if (!is.null(score_null)) {
+    min_p <- vapply(score_null$results, function(r) as.numeric(r$pval[which.max(r$stat)]), 1)
+    p <- unname(stats::quantile(sort(min_p), sig))
+  }
+  data.frame(trait = traits, value = -log10(max(p, 1e-300)), p = p, stringsAsFactors = FALSE)
+}
+
+# additive effect of each parental homolog at each QTL, from qtl_effects():
+# trait, qtl (its number within the trait), homolog (a, b, ... over both
+# parents: the first 'ploidy' letters are P1), parent, effect
+pp_allele_effects <- function(eff, ploidy) {
+  out <- list()
+  for (t in names(eff$results)) {
+    e <- eff$results[[t]]$effects
+    for (q in seq_along(e)) {
+      a <- unlist(e[[q]][[1]])
+      i <- match(names(a), letters)
+      if (!length(a) || any(is.na(i))) next
+      out[[length(out) + 1]] <- data.frame(trait = t, qtl = q, homolog = names(a), parent = ifelse(i <= ploidy, "P1", "P2"),
+                                           effect = as.numeric(a), stringsAsFactors = FALSE)
+    }
+  }
+  if (length(out)) do.call(rbind, out) else NULL
 }
 
 # polyqtlR interval mapping on the phased MAPpoly maps. IBD probabilities
@@ -391,8 +521,11 @@ pp_polyqtlr_tables <- function(res) {
       }
     }
   }
+  thr <- lapply(names(res$scans), function(t) data.frame(trait = t, value = as.numeric(res$scans[[t]]$Perm.res$threshold %||% NA)[1]))
+  thr <- if (length(thr)) do.call(rbind, thr) else NULL
   list(qtls = if (length(qtls)) do.call(rbind, qtls) else NULL,
-       profile = if (length(prof)) do.call(rbind, prof) else NULL)
+       profile = if (length(prof)) do.call(rbind, prof) else NULL,
+       thresholds = if (!is.null(thr) && any(!is.na(thr$value))) thr[!is.na(thr$value), ] else NULL)
 }
 
 # ---------------------------------------------------------------------------
@@ -464,6 +597,7 @@ pp_agh_G <- function(dose, ploidy) {
 
 # known error messages of MAPpoly / QTLpoly / polyqtlR / GWASpoly -> hint
 PP_HINTS <- list(
+  list(re = "left to group|no linkage group (has|with)|expected.groups", hint = "The markers could not be split into linkage groups from their recombination fractions. Set the number of expected groups (the chromosome number of the parents' haploid set), allow more missing data per marker, or group by chromosome."),
   list(re = "cannot allocate|memory|vector memory", hint = "The server ran out of memory. Reduce 'markers per chromosome', map fewer chromosomes, or ask the administrator for a node with more memory."),
   list(re = "singular|not positive definite|chol|non-finite", hint = "The model could not be solved (singular matrix). Usually too few individuals with phenotypes, a trait with almost no variation, or many identical genotypes. Check the trait values and the number of progeny with both genotypes and phenotypes."),
   list(re = "duplicated markers|duplicated", hint = "Some markers appear twice. Remove duplicated marker names from the genotyping protocol."),
@@ -487,6 +621,7 @@ pp_hint <- function(msg) {
 pp_stage <- function(env, stage, label, expr, fatal = TRUE, on_fatal = NULL) {
   t0 <- Sys.time()
   pp_log(label)
+  pp_event("start", stage = stage, label = label)
   res <- tryCatch(list(ok = TRUE, value = force(expr)),
                   error = function(e) list(ok = FALSE, msg = conditionMessage(e), call = paste(deparse(conditionCall(e)), collapse = " ")))
   d <- list(stage = stage, label = label, seconds = round(as.numeric(difftime(Sys.time(), t0, units = "secs")), 1),
@@ -499,6 +634,7 @@ pp_stage <- function(env, stage, label, expr, fatal = TRUE, on_fatal = NULL) {
     cat("ERROR in stage '", stage, "': ", res$msg, "\n", "HINT: ", d$hint, "\n", sep = "", file = stderr())
   }
   env$diagnostics <- c(env$diagnostics, list(d))
+  pp_event("end", stage = stage, ok = res$ok, seconds = d$seconds)
   if (!res$ok && fatal && !is.null(on_fatal)) on_fatal(sprintf("%s failed: %s", label, res$msg))
   if (res$ok) res$value else NULL
 }

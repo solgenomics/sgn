@@ -320,10 +320,19 @@ $can_upload => 0
           <div class="bb-segs" id="pp_r_source">
             <button type="button" class="bb-seg on" data-v="catalogue">Suggested for this database</button>
             <button type="button" class="bb-seg" data-v="file">Upload a map (template)</button>
+            <button type="button" class="bb-seg" data-v="combine">Combine by chromosome position</button>
           </div>
           <div class="pp-r-catalogue">
             <p class="bb-help" id="pp_r_species"></p>
             <div id="pp_r_entries"><span class="bb-spin"></span> Loading...</div>
+          </div>
+          <div class="pp-r-combine" style="display:none">
+            <p class="bb-help">Joins stored maps, and the markers of your VCF, along the chromosomes. Each map tells how cM rise with base pairs; the average of the maps gives a cM position to every marker, also to those that are on no map. The maps and the VCF must use the <b>same genome assembly</b>, or share marker names.</p>
+            <label class="pp-label">Maps to combine (1 to 6)</label>
+            <div id="pp_r_maps"><span class="bb-spin"></span> Loading...</div>
+            <div class="form-inline pp-form-row"><label>Add the markers of the protocol <select class="form-control" id="pp_r_protocol"><option value="">None: only combine the maps</option></select></label></div>
+            <div class="form-inline pp-form-row"><label>Name of the combined map <input class="form-control" id="pp_r_combine_name" size="40" placeholder="e.g. Combined map 2026" /></label></div>
+            <p class="pp-muted">Use the result to group and order a new map, or to compare QTL. The phases and the QTL still come from the genotypes of each family.</p>
           </div>
           <div class="pp-r-file" style="display:none">
             <p class="bb-help">One row per marker. Required columns: <code>marker</code>, <code>linkage_group</code>, <code>position_cM</code>; optional: <code>chromosome</code> and <code>position_bp</code> (physical position, so markers named differently in your genotyping protocol can still be placed when they use the same genome assembly). CSV, tab-separated, Excel (.xlsx) or a zip holding one of them. Common other headers (SNP, LG, cM, chr, bp...) are recognised; markers named like <code>chr01_123456</code> get their chromosome and position from the name.</p>
@@ -768,4 +777,82 @@ div.pp-seq { max-width: 340px; margin: 4px 0; }
 .pp-seq { font-family: Menlo, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; }
 .pp-files a { margin-right: 10px; }
 .pp-run-row { cursor: pointer; }
+/* a run: steps, clock, time bar */
+.pp-run-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.pp-run-head > div:first-child { flex: 1 1 320px; }
+.pp-run-clock { text-align: right; }
+.pp-run-clock b { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; margin: 0 4px 0 10px; color: var(--bb-ink); vertical-align: middle; }
+#pp_run_stop { margin-top: 8px; }
+.pp-stop-q { margin-right: 6px; }
+.pp-run-log { margin-top: 14px; }
+.ppv-track { display: flex; gap: 6px; }
+.ppv-ph { flex: 1 1 0; min-width: 0; color: var(--bb-muted); }
+.ppv-bar { position: relative; height: 8px; border-radius: 4px; background: #e8ebef; overflow: hidden; }
+.ppv-bar b { position: absolute; left: 0; top: 0; bottom: 0; background: var(--bb-accent); border-radius: 4px; }
+.ppv-active .ppv-bar { background: #cfe5d7; }
+.ppv-failed .ppv-bar { background: #dc2626; }
+.ppv-bar em, .ppv-any em { position: absolute; top: 0; bottom: 0; width: 40%; border-radius: 4px; background: linear-gradient(90deg, transparent, rgba(43, 122, 75, .55), transparent); animation: ppv-slide 1.8s ease-in-out infinite; }
+.ppv-any { position: relative; height: 8px; border-radius: 4px; background: #cfe5d7; overflow: hidden; }
+@keyframes ppv-slide { from { left: -40%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .ppv-bar em, .ppv-any em { animation: none; left: 0; width: 100%; } }
+.ppv-l { font-size: 12px; margin-top: 7px; line-height: 1.25; }
+.ppv-n { display: inline-block; min-width: 16px; margin-right: 4px; font-weight: 600; }
+.ppv-done .ppv-n { color: var(--bb-accent); }
+.ppv-active .ppv-l { color: var(--bb-ink); font-weight: 600; }
+.ppv-failed .ppv-l { color: #b91c1c; font-weight: 600; }
+.ppv-t { font-size: 11px; font-variant-numeric: tabular-nums; padding-left: 20px; }
+.ppv-now { margin: 16px 0 10px; }
+.ppv-now b { font-size: 15px; }
+.ppv-now span { display: block; color: #4b5563; font-size: 13px; margin-top: 2px; }
+.ppv-now span b { font-size: 13px; color: var(--bb-ink); }
+.ppv-groups { display: flex; flex-wrap: wrap; gap: 5px; }
+.ppv-g { min-width: 30px; text-align: center; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; background: #eef0f3; color: #6b7280; }
+.ppv-g.ppv-done { background: var(--bb-accent); color: #fff; }
+.ppv-g.ppv-active { background: #cfe5d7; color: var(--bb-accent-dark); box-shadow: 0 0 0 2px var(--bb-accent); }
+.ppv-g.ppv-failed { background: #fee2e2; color: #991b1b; }
+.ppv-strip { display: flex; gap: 4px; margin-top: 10px; }
+.ppv-strip-g { min-width: 0; text-align: center; font-size: 11px; color: var(--bb-muted); }
+.ppv-strip-b { position: relative; height: 14px; border-radius: 7px; background: #e3efe7; margin-bottom: 3px; }
+.ppv-strip-b i { position: absolute; top: -3px; width: 6px; height: 20px; margin-left: -3px; border-radius: 3px; background: #f47230; border: 1px solid #fff; }
+.ppv-time-b { display: flex; gap: 2px; height: 10px; }
+.ppv-time-b i { min-width: 3px; }
+.ppv-time-b i:first-child { border-radius: 5px 0 0 5px; }
+.ppv-time-b i:last-child { border-radius: 0 5px 5px 0; }
+.ppv-time-l { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; font-size: 12px; color: #4b5563; }
+.ppv-time-l i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; }
+@media (max-width: 760px) { .ppv-track { flex-direction: column; gap: 8px; } }
+/* QTL results */
+.pp-qhead h3 { font-size: 24px; margin: 0 0 4px; }
+.pp-qline { font-size: 16px; color: #374151; max-width: 75ch; margin-bottom: 14px; }
+.pp-qhead .bb-stats { margin-bottom: 0; }
+.ppv-plot { position: relative; width: 100%; overflow-x: auto; }
+.ppv-plot svg { display: block; }
+.ppv-peak:focus { outline: none; }
+.ppv-peak:focus text { text-decoration: underline; }
+.ppv-cross { display: none; position: absolute; width: 0; border-left: 1px solid #6b7280; pointer-events: none; }
+.ppv-key { margin: 8px 0; }
+.ppv-key span { margin-right: 16px; white-space: nowrap; }
+.ppv-key i { display: inline-block; width: 16px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.ppv-key i.dash { height: 0; border-top: 2px dashed #6b7280; border-radius: 0; }
+.ppv-key i.dot { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid #6b7280; background: #fff; }
+.ppv-key i.dot.on { background: #1f2937; border-color: #1f2937; }
+.ppv-gams { display: flex; flex-wrap: wrap; gap: 12px 40px; margin: 12px 0 6px; }
+.ppv-gam > div { margin-top: 5px; }
+.ppv-hom { display: inline-block; min-width: 24px; text-align: center; margin-left: 5px; padding: 1px 6px; border-radius: 5px; background: #eef0f3; font-weight: 600; color: var(--bb-ink); }
+.pp-qrow { cursor: pointer; }
+.pp-qrow:hover, .pp-qrow:focus { background: var(--bb-bg); }
+.pp-qrow.on { background: #fdeee5; }
+.pp-qtable td { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pp-fail { border-top: 4px solid #dc2626; }
+.pp-fail h3 .glyphicon { color: #dc2626; }
+.pp-fail-msg { font-size: 15px; max-width: 80ch; }
+.ppv-funnel > div { display: grid; grid-template-columns: 190px 1fr 70px; align-items: center; gap: 10px; padding: 3px 0; font-size: 13px; }
+.ppv-funnel > div > div { height: 10px; background: #f1f3f5; border-radius: 0 4px 4px 0; }
+.ppv-funnel i { display: block; height: 10px; background: var(--bb-accent); border-radius: 0 4px 4px 0; }
+.ppv-funnel b { text-align: right; font-variant-numeric: tabular-nums; }
+.pp-app details > summary { display: list-item; cursor: pointer; margin: 8px 0; color: var(--bb-accent-dark); }
+#pp_results .bb-table { width: 100%; }
+#pp_results .bb-table th, #pp_results .bb-table td { padding: 7px 10px; }
+#pp_results .bb-table tbody tr + tr td { border-top: 1px solid var(--bb-border); }
+#pp_tip { display: none; position: fixed; z-index: 2000; pointer-events: none; background: #111827; color: #fff; font-size: 12px; line-height: 1.45; padding: 6px 10px; border-radius: 6px; max-width: 320px; }
 </style>

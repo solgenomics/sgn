@@ -437,6 +437,30 @@ sub protocols {
     } } @$rows ];
 }
 
+=head2 protocol_markers($protocol_id)
+
+The markers of a genotyping protocol: [{ name, chrom, pos }] (chrom and pos
+undef for old protocols, which only have the names).
+
+=cut
+
+sub protocol_markers {
+    my ($self, $protocol_id) = @_;
+    return [] if !defined $protocol_id || $protocol_id !~ /^\d+$/;
+    my $dbh = $self->schema->storage->dbh;
+    my $rows = $dbh->selectall_arrayref(
+        "SELECT m.key, m.value->>'chrom', m.value->>'pos'
+           FROM nd_protocolprop pp JOIN cvterm t ON t.cvterm_id = pp.type_id AND t.name = 'vcf_map_details_markers',
+                jsonb_each(pp.value) m
+          WHERE pp.nd_protocol_id = ?", undef, $protocol_id);
+    $rows = $dbh->selectall_arrayref(
+        "SELECT n, NULL, NULL
+           FROM nd_protocolprop pp JOIN cvterm t ON t.cvterm_id = pp.type_id AND t.name = 'vcf_map_details',
+                jsonb_array_elements_text(pp.value->'marker_names') n
+          WHERE pp.nd_protocol_id = ?", undef, $protocol_id) if !@$rows;
+    return [ map { { name => $_->[0], chrom => $_->[1], pos => $_->[2] } } @$rows ];
+}
+
 =head2 genotyped_accessions($protocol_id, \@stock_ids)
 
 The accessions (among @stock_ids) that have genotypes in the protocol,

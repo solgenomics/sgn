@@ -153,8 +153,10 @@ sub store_reference {
     my $info = {
         kind => 'reference', run_id => $a->{run_id}, created => $a->{created},
         catalogue_id => $ref->{catalogue_id}, source => $ref->{source}, url => $ref->{url}, file_name => $ref->{file_name},
-        source_label => $ref->{catalogue_id} ? ($ref->{source} eq 'mappoly' ? "MAPpoly R package ($ref->{object})" : $ref->{url}) : "uploaded file $ref->{file_name}",
-        (map { $_ => $ref->{$_} } qw(species ploidy population parents citation doi license markers)),
+        source_label => $ref->{catalogue_id} ? ($ref->{source} eq 'mappoly' ? "MAPpoly R package ($ref->{object})" : $ref->{url})
+            : $ref->{source} eq 'combined' ? "combined from: $ref->{combined_from}" : "uploaded file $ref->{file_name}",
+        combined_map_ids => $ref->{combined_map_ids}, protocol_id => $ref->{protocol_id}, protocol_name => $ref->{protocol_name}, reference_genome => $ref->{reference_genome},
+        (map { $_ => $ref->{$_} } qw(species ploidy ploidy_label population parents citation doi license markers)),
         n_markers => $map->{n_markers}, n_groups => $map->{n_groups}, with_physical => $map->{with_physical},
         columns => $map->{columns}, warnings => $a->{results}->{warnings},
     };
@@ -168,7 +170,7 @@ sub store_reference {
     my ($md_id) = $dbh->selectrow_array("SELECT metadata_id FROM metadata.md_files WHERE file_id = ?", undef, $file_id);
     $dbh->do("UPDATE metadata.md_files SET comment = ? WHERE file_id = ?", undef, JSON->new->utf8->canonical->encode($info), $file_id);
     my $abstract = ($a->{description} // '') =~ /\S/ ? $a->{description}
-        : "Reference linkage map of $ref->{species}" . ($ref->{ploidy} ? " (ploidy $ref->{ploidy})" : '')
+        : "Reference linkage map of $ref->{species}" . ($ref->{ploidy_label} ? " ($ref->{ploidy_label})" : $ref->{ploidy} ? " (ploidy $ref->{ploidy})" : '')
           . ($ref->{population} ? ", $ref->{population}" : '') . ". $info->{source_label}." . ($ref->{citation} ? " $ref->{citation}" : '')
           . ($ref->{doi} ? " doi:$ref->{doi}" : '');
     return try {
@@ -271,6 +273,77 @@ sub rows {
            JOIN sgn.marker_alias a ON a.marker_id = e.marker_id AND a.preferred
           WHERE mv.map_id = ? AND mv.current_version ORDER BY g.lg_order, l.position", undef, $map_id);
     return [ map { { group => $_->[0], marker => $_->[1], cM => $_->[2] + 0, chrom => undef, bp => undef } } @$r ];
+}
+
+=head2 positioned_rows($map_id, \&protocol_markers)
+
+rows() with the chromosome and base pair of the markers of a MAPpoly map,
+which are those of its genotyping protocol; protocol_markers is a function
+that returns the markers ([{ name, chrom, pos }]) of a protocol id.
+
+=cut
+
+sub positioned_rows {
+    my ($self, $map_id, $protocol_markers) = @_;
+    my $rows = $self->rows($map_id);
+    return $rows if grep { defined $_->{bp} } @$rows;
+    my $pid = (($self->get($map_id) || {})->{info} || {})->{protocol_id} or return $rows;
+    my %at = map { lc($_->{name}) => $_ } @{ $protocol_markers->($pid) || [] };
+    foreach my $r (@$rows) {
+        my $p = $at{ lc $r->{marker} } or next;
+        @$r{qw(chrom bp)} = @$p{qw(chrom pos)};
+    }
+    return $rows;
+}
+
+=head2 match_markers($map_id, \@markers)
+
+How many markers ([{ name, chrom, pos }]) are on a stored map: { markers,
+placed, by_name, by_position }. Same rule as pp_reference_match() of
+R/polyploid/polyploid_lib.R, which places them in the run: the marker name
+(upper or lower case), or the same chromosome and position.
+
+=cut
+
+sub match_markers {
+    my ($self, $map_id, $markers) = @_;
+    my (%name, %place);
+    foreach my $r (@{ $self->rows($map_id) }) {
+        $name{ lc $r->{marker} } = 1;
+        $place{ chrom_key($r->{chrom}) . ' ' . sprintf('%.0f', $r->{bp}) } = 1
+            if defined $r->{chrom} && defined $r->{bp} && $r->{bp} =~ /^[0-9.]+(?:[eE][+]?[0-9]+)?$/;
+    }
+    my ($by_name, $by_position) = (0, 0);
+    foreach my $m (@{ $markers || [] }) {
+        if ($name{ lc $m->{name} }) { $by_name++; next; }
+        next if !%place || !defined $m->{chrom} || !defined $m->{pos} || $m->{pos} !~ /^[0-9]+$/;
+        $by_position++ if $place{ chrom_key($m->{chrom}) . ' ' . $m->{pos} };
+    }
+    return { markers => scalar(@{ $markers || [] }), placed => $by_name + $by_position, by_name => $by_name, by_position => $by_position };
+}
+
+=head2 chrom_key($name)
+
+Chromosome or linkage group names written differently: 'chr01', 'ST4.03ch01',
+'LG1' => '1'; 'LG1a' => '1a'; 'LG1-1' => '1-1'; 'chromosomeIV' => '4'. The
+Perl twin of pp_chrom_key().
+
+=cut
+
+my %ROMAN = (i => 1, v => 5, x => 10, l => 50);
+
+sub chrom_key {
+    my $x = lc(shift // '');
+    $x =~ s/^\s+|\s+$//g;
+    if ($x =~ /^(?:chromosome|chrom|chr|lg|group)?[ _.-]*([ivxl]+)$/) {
+        my ($n, $prev) = (0, 0);
+        foreach my $v (map { $ROMAN{$_} } reverse split //, $1) { $n += $v < $prev ? -$v : $v; $prev = $v if $v > $prev; }
+        return "$n";
+    }
+    return $x if $x !~ /([0-9]+(?:[-.][0-9]+)?[a-z]?)$/;
+    my $k = $1;
+    $k =~ s/(^|[-.])0+(?=[0-9])/$1/g;
+    return $k;
 }
 
 =head2 get($map_id)

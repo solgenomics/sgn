@@ -11,7 +11,8 @@ catalogue() lists the reference maps the tool knows how to obtain and read:
 from an R package installed on the server (no download) or from a stable
 public address. Each entry says where the file is, which columns hold the
 marker, linkage group and cM (and chromosome and base pair when present),
-and how to cite it. The R script R/polyploid/reference_map.R downloads and
+and how to cite it; ploidy_label replaces the number for a species without one
+ploidy (sugarcane: aneuploid). The R script R/polyploid/reference_map.R downloads and
 normalises the file; the user then stores it as a genetic map.
 
 database_species() finds what the database is for: the configured
@@ -129,6 +130,120 @@ my @CATALOGUE = (
         checked => '2026-12-23',
     },
     {
+        id => 'strawberry_delnorte_hardigan2020',
+        name => 'Beach strawberry Del Norte parental map (FanaSNP array)',
+        species => ['Fragaria chiloensis'], ploidy => 8,
+        population => 'Camarosa x Del Norte, Del Norte parental map (182 individuals)', parents => 'Camarosa x Del Norte',
+        markers => 'Affymetrix FanaSNP / IStraw IDs (AX-...), with Camarosa v1 (Fvb) positions; 28 subgenome groups LG1-1 ... LG7-4',
+        n_markers => 2325, n_groups => 28,
+        citation => 'Hardigan MA, Feldmann MJ, Lorant A, et al. (2020) Genome synteny has been conserved among the octoploid progenitors of cultivated strawberry over millions of years of evolution. Front Plant Sci 10:1789.',
+        doi => '10.3389/fpls.2019.01789', license => 'CC0 (Zenodo 4945294, data doi 10.25338/B8R31Q)',
+        source => { type => 'url', format => 'zip', member => 'Dataset_S1\\.xlsx$', sheet => 'map.delnorte.FanaSNP',
+                    url => 'https://zenodo.org/api/records/4945294/files/genetic_maps.xlsx.zip/content',
+                    columns => { marker => 'Marker ID', group => 'Group', cM => 'cM', chrom => 'Chr', bp => 'Pos' } },
+        checked => '2026-12-31',
+    },
+    {
+        id => 'strawberry_pi552277_hardigan2020',
+        name => 'Fragaria virginiana PI552277 parental map (FanaSNP array)',
+        species => ['Fragaria virginiana'], ploidy => 8,
+        population => 'PI552277 x PI612493, PI552277 parental map', parents => 'PI552277 x PI612493',
+        markers => 'Affymetrix FanaSNP / IStraw IDs (AX-...), with Camarosa v1 (Fvb) positions; 28 subgenome groups LG1-1 ... LG7-4',
+        n_markers => 1767, n_groups => 28,
+        citation => 'Hardigan MA, Feldmann MJ, Lorant A, et al. (2020) Genome synteny has been conserved among the octoploid progenitors of cultivated strawberry over millions of years of evolution. Front Plant Sci 10:1789.',
+        doi => '10.3389/fpls.2019.01789', license => 'CC0 (Zenodo 4945294, data doi 10.25338/B8R31Q)',
+        source => { type => 'url', format => 'zip', member => 'Dataset_S1\\.xlsx$', sheet => 'map.PI552277.FanaSNP',
+                    url => 'https://zenodo.org/api/records/4945294/files/genetic_maps.xlsx.zip/content',
+                    columns => { marker => 'Marker ID', group => 'Group', cM => 'cM', chrom => 'Chr', bp => 'Pos' } },
+        checked => '2026-12-31',
+    },
+    {
+        id => 'strawberry_pi612493_hardigan2020',
+        name => 'Fragaria virginiana PI612493 parental map (FanaSNP array)',
+        species => ['Fragaria virginiana'], ploidy => 8,
+        population => 'PI552277 x PI612493, PI612493 parental map', parents => 'PI552277 x PI612493',
+        markers => 'Affymetrix FanaSNP / IStraw IDs (AX-...), with Camarosa v1 (Fvb) positions; 28 subgenome groups LG1-1 ... LG7-4',
+        n_markers => 1844, n_groups => 28,
+        citation => 'Hardigan MA, Feldmann MJ, Lorant A, et al. (2020) Genome synteny has been conserved among the octoploid progenitors of cultivated strawberry over millions of years of evolution. Front Plant Sci 10:1789.',
+        doi => '10.3389/fpls.2019.01789', license => 'CC0 (Zenodo 4945294, data doi 10.25338/B8R31Q)',
+        source => { type => 'url', format => 'zip', member => 'Dataset_S1\\.xlsx$', sheet => 'map.PI612493.FanaSNP',
+                    url => 'https://zenodo.org/api/records/4945294/files/genetic_maps.xlsx.zip/content',
+                    columns => { marker => 'Marker ID', group => 'Group', cM => 'cM', chrom => 'Chr', bp => 'Pos' } },
+        checked => '2026-12-31',
+    },
+    {
+        id => 'strawberry_reikou_nagano2017',
+        name => 'Strawberry Reikou S1 map (IStraw90 array)',
+        species => ['Fragaria x ananassa', 'Fragaria ananassa'], ploidy => 8,
+        population => 'S1 family of Reikou (selfed)', parents => 'Reikou selfed',
+        markers => 'Affymetrix IStraw90 probe IDs (AX-...): placed by name; the SSR loci, without a probe ID, are left out; 31 groups 1A ... 7BIII',
+        n_markers => 11002, n_groups => 31,
+        citation => 'Nagano S, Shirasawa K, Hirakawa H, Maeda F, Ishikawa M, Isobe SN (2017) Discrimination of candidate subgenome-specific loci by linkage map construction with an S1 population of octoploid strawberry (Fragaria x ananassa). BMC Genomics 18:374.',
+        doi => '10.1186/s12864-017-3762-y', license => 'CC-BY 4.0',
+        source => { type => 'url', format => 'xlsx', skip => 2, missing => '-',
+                    url => 'https://static-content.springer.com/esm/art%3A10.1186%2Fs12864-017-3762-y/MediaObjects/12864_2017_3762_MOESM3_ESM.xlsx',
+                    columns => { marker => 'Probe ID', group => 'LG', cM => 'position' } },
+        checked => '2026-12-31',
+    },
+    {
+        id => 'blueberry_firmness_cappai2020',
+        name => 'Blueberry Sweetcrisp x Indigocrisp map',
+        species => ['Vaccinium corymbosum'], ploidy => 4,
+        population => 'Full-sib family of 237 individuals (Sweetcrisp x Indigocrisp)', parents => 'Sweetcrisp x Indigocrisp',
+        markers => 'SNPs named by their position on the Draper assembly: 4_12345 is VaccDscaff4, 12345 bp',
+        n_markers => 11292, n_groups => 12,
+        citation => 'Cappai F, Amadeu RR, Benevenuto J, et al. (2020) High-resolution linkage map and QTL analyses of fruit firmness in autotetraploid blueberry. Front Plant Sci 11:562171.',
+        doi => '10.3389/fpls.2020.562171', license => 'CC-BY 4.0 (Figshare 13239935)',
+        source => { type => 'url', format => 'xlsx', name_regex => '^([0-9]+)_([0-9]+)$',
+                    url => 'https://ndownloader.figshare.com/files/25499234',
+                    columns => { marker => 'SNP', group => 'LG', cM => 'Position' } },
+        checked => '2026-12-31',
+    },
+    {
+        id => 'blueberry_diploid_qi2021',
+        name => 'Diploid blueberry F1#10 x W85-23 map',
+        species => ['Vaccinium corymbosum'], ploidy => 2,
+        population => 'Interspecific pseudo-backcross: (V. darrowii Fla4B x diploid V. corymbosum W85-20) x diploid V. corymbosum W85-23', parents => 'F1#10 x W85-23',
+        markers => 'SNPs named by scaffold of a diploid assembly (s0032p44585): placed by name only',
+        warning => 'Diploid map, with markers named by the scaffolds of a diploid assembly: genotypes on the tetraploid Draper genome do not match it.',
+        n_markers => 17486, n_groups => 12,
+        citation => 'Qi X, Ogden EL, Bostan H, et al. (2021) High-density linkage map construction and QTL identification in a diploid blueberry mapping population. Front Plant Sci 12:692628.',
+        doi => '10.3389/fpls.2021.692628', license => 'CC-BY 4.0 (Figshare 14816325)',
+        source => { type => 'url', format => 'xlsx', skip => 2,
+                    url => 'https://ndownloader.figshare.com/files/28520160',
+                    columns => { marker => 'SNP ID', group => 'LG', cM => 'Genetic position' } },
+        checked => '2026-12-31',
+    },
+    {
+        id => 'sweetpotato_xushu18_shirasawa2017',
+        name => 'Sweetpotato Xushu 18 S1 map',
+        species => ['Ipomoea batatas'], ploidy => 6,
+        population => 'S1 family of 142 individuals (Xushu 18 selfed)', parents => 'Xushu 18 selfed',
+        markers => 'ddRAD SNPs named by Ipomoea trifida Itr_r1.0 scaffold and position (Itr_sc000310.1_237861)',
+        warning => 'One group for each homolog (96 groups, not 15), with markers on the scaffolds of Itr_r1.0: use it for viewing, or with genotypes on the same scaffolds.',
+        n_markers => 28087, n_groups => 96,
+        citation => 'Shirasawa K, Tanaka M, Takahata Y, et al. (2017) A high-density SNP genetic map consisting of a complete set of homologous groups in autohexaploid sweetpotato (Ipomoea batatas). Sci Rep 7:44207.',
+        doi => '10.1038/srep44207', license => 'CC-BY 4.0',
+        source => { type => 'url', format => 'xls', sheet => 'TableS3', skip => 1,
+                    url => 'https://static-content.springer.com/esm/art%3A10.1038%2Fsrep44207/MediaObjects/41598_2017_BFsrep44207_MOESM109_ESM.xls',
+                    columns => { marker => 'SNP ID', group => 'Linkage group', cM => 'Map position (cM)', chrom => 'Scaffold (Itr_r1.0)', bp => 'Scaffold position (bp)' } },
+        checked => '2026-12-31',
+    },
+    {
+        id => 'sugarcane_q165_aitken2014',
+        name => 'Sugarcane Q165 map',
+        species => ['Saccharum hybrid', 'Saccharum officinarum'], ploidy_label => 'aneuploid',
+        population => 'Q165 x IJ76-514 (227 individuals), Q165 parental map', parents => 'Q165 x IJ76-514',
+        markers => 'DArT, AFLP, SSR, RFLP and SNP names of the paper: placed by name; groups are homology group-linkage group (1-8 is LG8 of HG1)',
+        warning => 'Sugarcane is aneuploid (the number of copies differs between chromosomes): use this map for viewing and comparison, not to build a MAPpoly map.',
+        n_markers => 2227, n_groups => 146,
+        citation => 'Aitken KS, McNeil MD, Hermann S, et al. (2014) A comprehensive genetic map of sugarcane that provides enhanced map coverage and integrates high-throughput Diversity Array Technology (DArT) markers. BMC Genomics 15:152.',
+        doi => '10.1186/1471-2164-15-152', license => 'CC-BY 2.0',
+        source => { type => 'url', format => 'xlsx', layout => 'group_blocks',
+                    url => 'https://static-content.springer.com/esm/art%3A10.1186%2F1471-2164-15-152/MediaObjects/12864_2013_7014_MOESM1_ESM.xlsx' },
+        checked => '2026-12-31',
+    },
+    {
         id => 'peanut_tifrunner_gtc20',
         name => 'Peanut Tifrunner x GT-C20 map',
         species => ['Arachis hypogaea'], ploidy => 4,
@@ -178,6 +293,28 @@ sub entry {
     my ($class, $id) = @_;
     my ($e) = grep { $_->{id} eq ($id // '') } @CATALOGUE;
     return $e ? { %$e } : undef;
+}
+
+=head2 species_warning($species, $ploidy, $workflow)
+
+What to tell the user when the species does not follow the model of the
+workflow at this ploidy (linkage_qtl or gwas); undef when there is nothing.
+
+=cut
+
+sub species_warning {
+    my ($class, $species, $ploidy, $workflow) = @_;
+    $species //= '';
+    if ($species =~ /\b(?:Saccharum|sugarcane)\b/i) {
+        return $workflow eq 'gwas'
+            ? 'Sugarcane is aneuploid: the number of copies differs between chromosomes. One ploidy for all markers is an approximation, so take the dosage effects with care.'
+            : 'Sugarcane is aneuploid: the number of copies differs between chromosomes. MAPpoly and the QTL tools assume one even ploidy for the whole genome, so this map and its QTL are not reliable.';
+    }
+    if ($workflow eq 'linkage_qtl' && ($ploidy // 0) > 2 && $species =~ /\b(?:Fragaria|strawberry)\b/i) {
+        return "Strawberry is octoploid, but its chromosomes pair mostly as in a diploid. MAPpoly at ploidy $ploidy assumes that all the copies pair with each other: "
+            . 'use subgenome-specific markers with diploid calls (0/0, 0/1, 1/1) and ploidy 2.';
+    }
+    return;
 }
 
 =head2 database_species($dbh, $preferred)
